@@ -1,12 +1,12 @@
 # Mixtube
 
-> Mixtube is a free offline music player for Mac. Songs you save stay on the Mac and play without a connection. The same songs can be sent to Mixtube on iPhone over the same Wi-Fi. No account is required to play saved songs.
+> Mixtube is a free music and video player for iPhone, iPad, and Mac. Save songs on a Mac and send them to iPhone on the same Wi-Fi. Those songs play offline on both. No account is required to play saved songs.
 
-Mixtube is not a music subscription. A song plays offline after you save it in the app or import the audio file. There is also a free iPhone and iPad app on the App Store.
+Mixtube on iPhone and iPad is a free App Store download. Mixtube for Mac is a free download from the Mac page. It is not a music subscription. A song plays offline after you save it or import the audio file.
 
 ## Pages
 
-- [Mixtube for Mac](https://www.ytlite.cc/mac.html): free offline music player for Mac, including a comparison with Apple Music and VLC
+- [Mixtube for Mac](https://www.ytlite.cc/mac.html): save songs on Mac, play them offline, and send them to iPhone
 - [Send songs from Mac to iPhone](https://www.ytlite.cc/mac-to-iphone.html): ten steps, same Wi-Fi, no sign-in
 - [Mixtube](https://www.ytlite.cc/): music and video player for iPhone, iPad, Mac, and Android
 - [Support](https://www.ytlite.cc/support.html): help with the apps
