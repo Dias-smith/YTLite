@@ -28,6 +28,11 @@ struct PlaylistDetailView: View {
     @State private var cachedPlaylistId = ""
     @State private var cachedName = ""
     @State private var cachedSystemType: String?
+    @State private var isSelectionMode = false
+    @State private var selectedIds: Set<String> = []
+    @State private var showBatchPlaylistPicker = false
+    @State private var showRemoveConfirm = false
+    @State private var showDeleteConfirm = false
 
     init(playlist: LibraryPlaylist, onChange: @escaping () -> Void) {
         self.playlist = playlist
@@ -72,7 +77,15 @@ struct PlaylistDetailView: View {
                     ForEach(Array(cachedTracks.enumerated()), id: \.element.trackId) { index, row in
                         PlaylistDetailTrackRow(
                             row: row,
-                            onPlay: { play(at: index) },
+                            isSelectionMode: isSelectionMode,
+                            isSelected: selectedIds.contains(row.trackId),
+                            onPlay: {
+                                if isSelectionMode {
+                                    toggleSelection(row.trackId)
+                                } else {
+                                    play(at: index)
+                                }
+                            },
                             onMore: {
                                 trackActions.present(
                                     item: row.item,
@@ -87,7 +100,7 @@ struct PlaylistDetailView: View {
                         .listRowBackground(YTLiteColor.background)
                         .id("\(tracksVersion)-\(row.trackId)")
                     }
-                    .onMove(perform: canReorder ? moveTracks : nil)
+                    .onMove(perform: canReorder && !isSelectionMode ? moveTracks : nil)
                 }
             }
         }
@@ -95,7 +108,7 @@ struct PlaylistDetailView: View {
         .scrollContentBackground(.hidden)
         .background(YTLiteColor.background)
         .ytLiteMiniPlayerScrollInset()
-        .environment(\.editMode, .constant(canReorder && !cachedTracks.isEmpty ? .active : .inactive))
+        .environment(\.editMode, .constant(canReorder && !isSelectionMode && !cachedTracks.isEmpty ? .active : .inactive))
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("")
         .toolbar(.visible, for: .navigationBar)
@@ -125,6 +138,74 @@ struct PlaylistDetailView: View {
                 showSortSheet = false
             })
             .presentationDetents([.height(320)])
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(YTLiteColor.surfaceElevated)
+        }
+        .sheet(isPresented: $showBatchPlaylistPicker) {
+            LibraryPlaylistPickSheet(
+                playlists: batchTargetPlaylists,
+                title: L("library.add_to_playlist"),
+                displayName: playlistDisplayName,
+                onSelect: { target in
+                    addSelected(to: target)
+                    showBatchPlaylistPicker = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(YTLiteColor.surfaceElevated)
+        }
+        .sheet(isPresented: $showRemoveConfirm) {
+            VStack(spacing: 0) {
+                YTLiteSheetGrabHandle()
+                YTLiteSheetTitle(title: L("action.remove_from_playlist"))
+                Text(Lf("library.remove_n_from_playlist", selectedIds.count))
+                    .font(YTLiteType.body)
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, YTLiteLayout.screenPadding)
+                Spacer(minLength: 20)
+                VStack(spacing: 10) {
+                    YTLiteSheetPrimaryButton(title: L("action.remove_from_playlist"), destructive: true) {
+                        removeSelectedFromPlaylist()
+                        showRemoveConfirm = false
+                    }
+                    YTLiteSheetSecondaryButton(title: L("common.cancel")) {
+                        showRemoveConfirm = false
+                    }
+                }
+                .padding(.bottom, 28)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(YTLiteColor.surfaceElevated)
+            .presentationDetents([.height(260)])
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(YTLiteColor.surfaceElevated)
+        }
+        .sheet(isPresented: $showDeleteConfirm) {
+            VStack(spacing: 0) {
+                YTLiteSheetGrabHandle()
+                YTLiteSheetTitle(title: L("action.delete_from_library"))
+                Text(Lf("library.remove_songs", selectedIds.count))
+                    .font(YTLiteType.body)
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, YTLiteLayout.screenPadding)
+                Spacer(minLength: 20)
+                VStack(spacing: 10) {
+                    YTLiteSheetPrimaryButton(title: L("common.delete"), destructive: true) {
+                        deleteSelectedFromLibrary()
+                        showDeleteConfirm = false
+                    }
+                    YTLiteSheetSecondaryButton(title: L("common.cancel")) {
+                        showDeleteConfirm = false
+                    }
+                }
+                .padding(.bottom, 28)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(YTLiteColor.surfaceElevated)
+            .presentationDetents([.height(260)])
             .presentationDragIndicator(.hidden)
             .presentationBackground(YTLiteColor.surfaceElevated)
         }
@@ -206,20 +287,145 @@ struct PlaylistDetailView: View {
     }
 
     private var sortRow: some View {
-        Button {
-            showSortSheet = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: 16, weight: .medium))
-                Text(sort.label)
+        HStack(spacing: 8) {
+            if isSelectionMode {
+                Button {
+                    exitSelectionMode()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(YTLiteColor.onSurface)
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.plain)
+                Text(Lf("common.n_selected", selectedIds.count))
                     .font(YTLiteType.body)
-                Spacer()
+                    .foregroundStyle(YTLiteColor.onSurface)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                selectionIconButton("checklist") {
+                    selectedIds = Set(cachedTracks.map(\.trackId))
+                }
+                selectionIconButton("checklist.unchecked", disabled: selectedIds.isEmpty) {
+                    selectedIds.removeAll()
+                }
+                selectionIconButton("text.badge.plus", disabled: selectedIds.isEmpty) {
+                    showBatchPlaylistPicker = true
+                }
+                .accessibilityLabel(L("library.add_to_playlist"))
+                selectionIconButton("text.badge.minus", disabled: selectedIds.isEmpty) {
+                    showRemoveConfirm = true
+                }
+                .accessibilityLabel(L("action.remove_from_playlist"))
+                selectionIconButton("trash", disabled: selectedIds.isEmpty) {
+                    showDeleteConfirm = true
+                }
+                .accessibilityLabel(L("action.delete_from_library"))
+            } else {
+                Button {
+                    showSortSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 16, weight: .medium))
+                        Text(sort.label)
+                            .font(YTLiteType.body)
+                    }
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                if !cachedTracks.isEmpty {
+                    selectionIconButton("checkmark.circle") {
+                        enterSelectionMode()
+                    }
+                }
             }
-            .foregroundStyle(YTLiteColor.onSurfaceVariant)
-            .contentShape(Rectangle())
+        }
+    }
+
+    private func selectionIconButton(
+        _ systemName: String,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private var batchTargetPlaylists: [LibraryPlaylist] {
+        (store?.allPlaylists() ?? []).filter { playlist in
+            playlist.playlistId != cachedPlaylistId
+                && (playlist.systemType == nil || playlist.systemType == SystemPlaylistType.favorites)
+        }
+    }
+
+    private func playlistDisplayName(_ playlist: LibraryPlaylist) -> String {
+        switch playlist.systemType {
+        case SystemPlaylistType.favorites: return L("library.liked")
+        case SystemPlaylistType.watchLater: return L("library.watch_later")
+        default: return playlist.name
+        }
+    }
+
+    private func enterSelectionMode() {
+        selectedIds = []
+        isSelectionMode = true
+    }
+
+    private func exitSelectionMode() {
+        isSelectionMode = false
+        selectedIds = []
+    }
+
+    private func toggleSelection(_ id: String) {
+        if selectedIds.contains(id) {
+            selectedIds.remove(id)
+        } else {
+            selectedIds.insert(id)
+        }
+    }
+
+    private func addSelected(to playlist: LibraryPlaylist) {
+        guard let store else { return }
+        let chosen = cachedTracks.filter { selectedIds.contains($0.trackId) }
+        for row in chosen {
+            store.add(item: row.item, to: playlist, persist: false)
+        }
+        store.save()
+        trackActions.showToast(Lf("toast.saved_to", playlistDisplayName(playlist)))
+        trackActions.notifyListsChanged()
+        exitSelectionMode()
+    }
+
+    private func removeSelectedFromPlaylist() {
+        guard let store, let playlist = store.playlist(id: cachedPlaylistId) else { return }
+        for id in selectedIds {
+            store.remove(trackId: id, from: playlist)
+        }
+        trackActions.showToast(L("toast.removed_from_playlist"))
+        trackActions.notifyListsChanged()
+        onChange()
+        exitSelectionMode()
+    }
+
+    private func deleteSelectedFromLibrary() {
+        let ids = Array(selectedIds)
+        guard !ids.isEmpty else { return }
+        store?.removeTracksFromLocalLibrary(trackIds: ids)
+        playback.removeFromQueue(videoIds: Set(ids))
+        trackActions.showToast(L("toast.song_deleted"))
+        trackActions.notifyListsChanged()
+        onChange()
+        exitSelectionMode()
     }
 
     private func circleIconButton(systemName: String, action: @escaping () -> Void) -> some View {
@@ -406,6 +612,8 @@ struct PlaylistDetailView: View {
 
 private struct PlaylistDetailTrackRow: View, Equatable {
     let row: PlaylistDetailTrack
+    var isSelectionMode: Bool = false
+    var isSelected: Bool = false
     let onPlay: () -> Void
     let onMore: () -> Void
 
@@ -415,10 +623,17 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             && lhs.row.item.channelName == rhs.row.item.channelName
             && lhs.row.item.durationText == rhs.row.item.durationText
             && lhs.row.item.thumbnailURL == rhs.row.item.thumbnailURL
+            && lhs.isSelectionMode == rhs.isSelectionMode
+            && lhs.isSelected == rhs.isSelected
     }
 
     var body: some View {
         HStack(spacing: 12) {
+            if isSelectionMode {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(isSelected ? YTLiteColor.accent : YTLiteColor.onSurfaceVariant)
+            }
             Button(action: onPlay) {
                 HStack(spacing: 12) {
                     VideoThumbnail(
@@ -445,19 +660,21 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             }
             .buttonStyle(.plain)
 
-            MacSongCacheSlot(
-                videoId: row.trackId,
-                thumbnailURL: row.item.thumbnailURL,
-                isLive: row.item.isLive
-            ) {
-                Button(action: onMore) {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+            if !isSelectionMode {
+                MacSongCacheSlot(
+                    videoId: row.trackId,
+                    thumbnailURL: row.item.thumbnailURL,
+                    isLive: row.item.isLive
+                ) {
+                    Button(action: onMore) {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                 }
-                .buttonStyle(.borderless)
             }
         }
         .padding(.vertical, 2)
