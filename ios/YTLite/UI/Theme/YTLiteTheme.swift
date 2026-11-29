@@ -348,8 +348,7 @@ struct MacSongCacheButton: View {
             videoId: videoId,
             thumbnailURL: thumbnailURL,
             libraryStore: libraryStore,
-            playingSource: isCurrent ? playback.macPlaybackStreamSource() : nil,
-            requirePlayingSource: isCurrent
+            playingSource: isCurrent ? playback.macPlaybackStreamSource() : nil
         )
     }
 }

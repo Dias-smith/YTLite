@@ -160,22 +160,28 @@ enum MacSongCacheDownloads {
                 videoId: item.videoId,
                 thumbnailURL: item.thumbnailURL,
                 libraryStore: libraryStore,
-                playingSource: isCurrent ? playback.macPlaybackStreamSource() : nil,
-                requirePlayingSource: isCurrent
+                playingSource: isCurrent ? playback.macPlaybackStreamSource() : nil
             )
         }
+    }
+
+    /// Saved files are itag 18 when that muxed stream exists. The open player URL is reused only when it is already itag 18.
+    private static func savedFormat(in formats: [StreamFormat]) -> StreamFormat? {
+        if let itag18 = formats.first(where: { $0.itag == 18 && $0.isMuxed }) {
+            return itag18
+        }
+        return PlaybackFormatSelector.select(formats: formats, preferVideo: true)
     }
 
     static func start(
         videoId: String,
         thumbnailURL: URL?,
         libraryStore: LibraryStore?,
-        playingSource: MacPlaybackStreamSource? = nil,
-        requirePlayingSource: Bool = false
+        playingSource: MacPlaybackStreamSource? = nil
     ) {
         guard !videoId.isEmpty, !LocalTrackID.isLocal(videoId) else { return }
         let current = playingSource?.videoId == videoId ? playingSource : nil
-        if requirePlayingSource, current == nil { return }
+        let direct = current?.itag == 18 ? current : nil
         let index = MacCachedMediaIndex.shared
         guard !index.videoIds.contains(videoId), index.fractions[videoId] == nil else { return }
         let generation = index.beginDownload(videoId: videoId)
@@ -184,27 +190,27 @@ enum MacSongCacheDownloads {
             var saved = false
             var resolved: VideoPlayback?
             do {
-                if let current {
+                if let direct {
                     let stillCurrent = await MainActor.run { () -> Bool in
                         MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation)
                     }
                     guard stillCurrent else { return }
                     saved = await PlaybackMediaStore.shared.schedulePersist(
                         videoId: videoId,
-                        sourceURL: current.streamURL,
-                        itag: current.itag,
-                        mimeType: current.mimeType,
-                        thumbnailURL: thumbnailURL ?? current.thumbnailURL,
+                        sourceURL: direct.streamURL,
+                        itag: direct.itag,
+                        mimeType: direct.mimeType,
+                        thumbnailURL: thumbnailURL ?? direct.thumbnailURL,
                         generation: generation
                     )
                 } else {
-                let playback = try await StreamResolver.shared.resolvePlayback(videoId: videoId)
-                resolved = playback
-                let stillCurrent = await MainActor.run { () -> Bool in
-                    MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation)
-                }
-                guard stillCurrent else { return }
-                guard let format = PlaybackFormatSelector.select(formats: playback.formats, preferVideo: true) else {
+                    let playback = try await StreamResolver.shared.resolvePlayback(videoId: videoId)
+                    resolved = playback
+                    let stillCurrent = await MainActor.run { () -> Bool in
+                        MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation)
+                    }
+                    guard stillCurrent else { return }
+                    guard let format = savedFormat(in: playback.formats) else {
                         throw URLError(.unsupportedURL)
                     }
                     saved = await PlaybackMediaStore.shared.schedulePersist(
