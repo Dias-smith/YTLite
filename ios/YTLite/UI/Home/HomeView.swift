@@ -998,11 +998,21 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if viewModel.entries.isEmpty {
             ScrollView {
-                ContentUnavailableView(
-                    L("home.empty_title"),
-                    systemImage: "house",
-                    description: Text(viewModel.errorMessage ?? L("home.pull_to_refresh"))
-                )
+                Group {
+                    #if targetEnvironment(macCatalyst)
+                    ContentUnavailableView(
+                        L("home.empty_reload_or_filter"),
+                        systemImage: "house",
+                        description: viewModel.errorMessage.map { Text($0) }
+                    )
+                    #else
+                    ContentUnavailableView(
+                        L("home.empty_title"),
+                        systemImage: "house",
+                        description: Text(viewModel.errorMessage ?? L("home.pull_to_refresh"))
+                    )
+                    #endif
+                }
                 .foregroundStyle(YTLiteColor.onSurface)
                 .frame(maxWidth: .infinity, minHeight: 420)
             }
