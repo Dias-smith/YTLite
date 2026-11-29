@@ -1447,6 +1447,20 @@ final class LibraryStore {
         return true
     }
 
+    /// Point catalogue rows at cover JPEGs that were just saved beside downloaded songs.
+    func applyCachedCovers(videoIds: [String]) {
+        var changed = false
+        for videoId in videoIds {
+            guard let track = track(id: videoId) else { continue }
+            if rememberCachedCover(on: track) {
+                changed = true
+            }
+        }
+        if changed {
+            saveLocalOnly()
+        }
+    }
+
     /// A finished download with no catalogue row still belongs in Offline.
     private func ensureCachedOfflineTrack(
         videoId: String,

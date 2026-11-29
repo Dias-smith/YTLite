@@ -1756,6 +1756,28 @@ struct AlbumTracksView: View {
         libraryStore.save()
         trackActions.notifyListsChanged()
         MacSongCacheDownloads.start(items: tracks, libraryStore: libraryStore, playback: playback)
+        let coverJobs = tracks.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL ?? album.thumbnailURL) }
+        Task {
+            var savedIds: [String] = []
+            await withTaskGroup(of: String?.self) { group in
+                for job in coverJobs {
+                    group.addTask {
+                        let file = await PlaybackMediaStore.shared.ensureCover(
+                            videoId: job.videoId,
+                            thumbnailURL: job.thumbnailURL
+                        )
+                        return file == nil ? nil : job.videoId
+                    }
+                }
+                for await id in group {
+                    if let id { savedIds.append(id) }
+                }
+            }
+            await MainActor.run {
+                libraryStore.applyCachedCovers(videoIds: savedIds)
+                trackActions.notifyListsChanged()
+            }
+        }
         trackActions.showToast(Lf("toast.saved_to", name))
     }
     #endif
