@@ -1571,8 +1571,25 @@ enum VideoJSONParser {
             artistName: extractMusicAlbumArtist(from: subtitle),
             thumbnailURL: pickMusicThumbnail(from: renderer),
             releaseType: extractMusicReleaseType(from: subtitle),
-            playlistId: extractMusicPlaylistId(from: renderer)
+            playlistId: extractMusicPlaylistId(from: renderer),
+            songCountText: extractMusicSongCountText(from: subtitle)
         )
+    }
+
+    private static func extractMusicSongCountText(from subtitle: [String: Any]?) -> String? {
+        guard let runs = subtitle?["runs"] as? [[String: Any]] else { return nil }
+        for run in runs {
+            let text = ((run["text"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let lower = text.lowercased()
+            if lower.contains("song") || lower.contains("track") || lower.contains("video")
+                || text.contains("首") || text.contains("曲")
+            {
+                return text
+            }
+        }
+        return nil
     }
 
     private static func extractMusicAlbumArtist(from subtitle: [String: Any]?) -> String {
@@ -1959,8 +1976,24 @@ enum VideoJSONParser {
             playlistId: playlistId,
             title: title,
             subtitle: subtitle,
-            thumbnailURL: thumb
+            thumbnailURL: thumb,
+            videoCountText: playlistCountText(from: renderer)
         )
+    }
+
+    private static func playlistCountText(from renderer: [String: Any]) -> String? {
+        if let text = extractText(renderer["videoCountText"])?.nilIfEmpty {
+            return text
+        }
+        guard let overlays = renderer["thumbnailOverlays"] as? [[String: Any]] else { return nil }
+        for overlay in overlays {
+            if let side = overlay["thumbnailOverlaySidePanelRenderer"] as? [String: Any],
+               let text = extractText(side["text"])?.nilIfEmpty
+            {
+                return text
+            }
+        }
+        return nil
     }
 
     private static func isAd(_ node: [String: Any]) -> Bool {
@@ -2150,14 +2183,36 @@ enum VideoJSONParser {
         else { return nil }
         let metaParts = collectLockupMetadataTexts(metadata)
         let owner = metaParts.first(where: isChannelNameCandidate)
-        let videoCount = metaParts.first { $0.localizedCaseInsensitiveContains("video") }
+        let videoCount = extractLockupPlaylistBadge(from: lockup)
+            ?? metaParts.first { $0.localizedCaseInsensitiveContains("video") }
         let subtitle = [owner, videoCount].compactMap { $0 }.joined(separator: " · ")
         return PlaylistPreview(
             playlistId: playlistId,
             title: title,
             subtitle: subtitle,
-            thumbnailURL: pickLockupThumbnail(from: lockup)
+            thumbnailURL: pickLockupThumbnail(from: lockup),
+            videoCountText: videoCount
         )
+    }
+
+    private static func extractLockupPlaylistBadge(from lockup: [String: Any]) -> String? {
+        guard let contentImage = lockup["contentImage"] as? [String: Any],
+              let collection = contentImage["collectionThumbnailViewModel"] as? [String: Any],
+              let primary = collection["primaryThumbnail"] as? [String: Any],
+              let thumb = primary["thumbnailViewModel"] as? [String: Any],
+              let overlays = thumb["overlays"] as? [[String: Any]]
+        else { return nil }
+        for overlay in overlays {
+            guard let badges = (overlay["thumbnailOverlayBadgeViewModel"] as? [String: Any])?["thumbnailBadges"] as? [[String: Any]]
+            else { continue }
+            for badge in badges {
+                if let text = (badge["thumbnailBadgeViewModel"] as? [String: Any])?["text"] as? String {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+        }
+        return nil
     }
 
     private static func lockupMetadataViewModel(from lockup: [String: Any]) -> [String: Any]? {
@@ -2407,4 +2462,6 @@ struct PlaylistPreview: Identifiable, Hashable, Sendable {
     let title: String
     let subtitle: String
     let thumbnailURL: URL?
+    /// Cover badge, such as "98 videos" or "98".
+    var videoCountText: String? = nil
 }

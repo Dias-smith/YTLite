@@ -1733,7 +1733,7 @@ final class PlaybackController: ObservableObject {
         )
         let thumbnailURL = nowPlaying?.thumbnailURL
         Task {
-            await PlaybackMediaStore.shared.schedulePersist(
+            let saved = await PlaybackMediaStore.shared.schedulePersist(
                 videoId: videoId,
                 sourceURL: streamURL,
                 itag: itag,
@@ -1744,7 +1744,9 @@ final class PlaybackController: ObservableObject {
             await MainActor.run {
                 self.libraryStore?.syncOfflinePlaylist(cached: cached)
                 #if targetEnvironment(macCatalyst)
-                MacCachedMediaIndex.shared.replace(Set(cached.map(\.videoId)))
+                if saved {
+                    MacCachedMediaIndex.shared.includeSaved([videoId])
+                }
                 #endif
                 self.applyCachedCoverToNowPlayingIfNeeded(videoId: videoId)
             }

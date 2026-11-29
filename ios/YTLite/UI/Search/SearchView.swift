@@ -804,7 +804,14 @@ private struct SearchPlaylistResultRow: View {
 
     var body: some View {
         HStack(spacing: YTLiteLayout.stackLoose) {
-            RemoteImage(url: playlist.thumbnailURL)
+            ZStack(alignment: .bottomTrailing) {
+                RemoteImage(url: playlist.thumbnailURL)
+                    .frame(width: YTLiteLayout.searchThumbWidth, height: YTLiteLayout.searchThumbHeight)
+                if let label = CollectionCountText.label(from: playlist.videoCountText) {
+                    CollectionCountBadge(text: label)
+                        .padding(3)
+                }
+            }
             .frame(width: YTLiteLayout.searchThumbWidth, height: YTLiteLayout.searchThumbHeight)
             .clipShape(RoundedRectangle(cornerRadius: YTLiteLayout.thumbRadius))
 

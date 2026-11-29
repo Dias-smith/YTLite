@@ -241,12 +241,15 @@ actor PlaybackMediaStore {
 
         let boundGeneration: UInt?
         #if targetEnvironment(macCatalyst)
+        let ownsUI: Bool
         if let generation {
             boundGeneration = generation
+            ownsUI = false
         } else {
             boundGeneration = await MainActor.run {
                 MacCachedMediaIndex.shared.beginDownload(videoId: videoId)
             }
+            ownsUI = true
         }
         #else
         boundGeneration = nil
@@ -283,7 +286,7 @@ actor PlaybackMediaStore {
                 )
             }
             #if targetEnvironment(macCatalyst)
-            if !saved {
+            if !saved, ownsUI {
                 let id = videoId
                 let gen = boundGeneration
                 Task { @MainActor in

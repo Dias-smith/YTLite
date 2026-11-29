@@ -136,6 +136,40 @@ struct YTLiteChip: View {
     }
 }
 
+/// Playlist or album size shown on the cover, such as "98 videos".
+enum CollectionCountText {
+    static func label(from raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let compact = raw.filter { !$0.isWhitespace }
+        if compact.allSatisfy({ $0.isNumber || $0 == "," || $0 == "." }),
+           let count = Int(raw.filter(\.isNumber)),
+           count > 0
+        {
+            return Lf("common.n_songs", count)
+        }
+        return raw
+    }
+}
+
+struct CollectionCountBadge: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "list.bullet")
+                .font(.system(size: 8, weight: .bold))
+            Text(text)
+                .font(YTLiteType.badge)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .foregroundStyle(Color.white)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+}
+
 struct DurationBadge: View {
     let text: String
     var body: some View {
@@ -579,11 +613,22 @@ struct MediaTracksListPane: View, Equatable {
         } else {
             List {
                 ForEach(Array(tracks.enumerated()), id: \.element.videoId) { index, item in
-                    FeedVideoCard(
-                        item: item,
-                        onTap: { onPlay(index) },
-                        onMore: onMore.map { handler in { handler(item) } }
-                    )
+                    Group {
+                        #if targetEnvironment(macCatalyst)
+                        MacMediaTrackRow(
+                            index: index,
+                            item: item,
+                            onPlay: { onPlay(index) },
+                            onMore: onMore
+                        )
+                        #else
+                        FeedVideoCard(
+                            item: item,
+                            onTap: { onPlay(index) },
+                            onMore: onMore.map { handler in { handler(item) } }
+                        )
+                        #endif
+                    }
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     .listRowBackground(YTLiteColor.background)
                     .listRowSeparator(.hidden)
@@ -595,3 +640,86 @@ struct MediaTracksListPane: View, Equatable {
         }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Compact stand-in for the full-width feed card on Mac track lists.
+private struct MacMediaTrackRow: View {
+    let index: Int
+    let item: VideoItem
+    let onPlay: () -> Void
+    var onMore: ((VideoItem) -> Void)?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: onPlay) {
+                HStack(spacing: 12) {
+                    Text("\(index + 1)")
+                        .font(YTLiteType.meta)
+                        .monospacedDigit()
+                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                        .frame(width: 28, alignment: .trailing)
+                    VideoThumbnail(
+                        url: item.thumbnailURL,
+                        durationText: nil,
+                        width: 48,
+                        height: 48,
+                        cornerRadius: 4,
+                        badgePadding: 0
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(YTLiteType.rowTitleMedium)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                            .lineLimit(1)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(YTLiteType.meta)
+                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let onMore {
+                MacSongCacheSlot(
+                    videoId: item.videoId,
+                    thumbnailURL: item.thumbnailURL,
+                    isLive: item.isLive
+                ) {
+                    Button {
+                        onMore(item)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(L("common.more"))
+                }
+            } else {
+                MacSongCacheButton(
+                    videoId: item.videoId,
+                    thumbnailURL: item.thumbnailURL,
+                    isLive: item.isLive
+                )
+            }
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.vertical, 6)
+    }
+
+    private var subtitle: String {
+        let artist = item.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let duration = item.durationText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !artist.isEmpty, !duration.isEmpty { return "\(artist) • \(duration)" }
+        if !artist.isEmpty { return artist }
+        return duration
+    }
+}
+#endif

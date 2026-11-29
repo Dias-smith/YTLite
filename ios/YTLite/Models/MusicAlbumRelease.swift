@@ -9,6 +9,8 @@ struct MusicAlbumRelease: Identifiable, Hashable, Sendable {
     let thumbnailURL: URL?
     let releaseType: String
     let playlistId: String?
+    /// Shelf subtitle when it already includes a song count, such as "12 songs".
+    var songCountText: String? = nil
 
     var isSingle: Bool {
         let lower = releaseType.lowercased()

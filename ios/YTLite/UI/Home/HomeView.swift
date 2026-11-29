@@ -1472,12 +1472,25 @@ private struct CategoryReorderSheet: View {
 
 private struct HomeAlbumCard: View {
     let album: MusicAlbumRelease
+    @State private var loadedCount: String?
 
     var body: some View {
         HStack(alignment: .center, spacing: YTLiteLayout.feedAvatarTextGap) {
-            RemoteImage(url: album.thumbnailURL, maxPointSize: 88)
-                .frame(width: 88, height: 88)
-                .clipShape(RoundedRectangle(cornerRadius: YTLiteLayout.thumbRadius, style: .continuous))
+            ZStack(alignment: .bottomTrailing) {
+                RemoteImage(url: album.thumbnailURL, maxPointSize: 88)
+                    .frame(width: 88, height: 88)
+                if let label = CollectionCountText.label(from: loadedCount ?? album.songCountText) {
+                    CollectionCountBadge(text: label)
+                        .padding(4)
+                }
+            }
+            .frame(width: 88, height: 88)
+            .clipShape(RoundedRectangle(cornerRadius: YTLiteLayout.thumbRadius, style: .continuous))
+            .task(id: album.browseId) {
+                guard CollectionCountText.label(from: album.songCountText) == nil else { return }
+                guard let count = await AlbumSongCountCache.count(for: album), count > 0 else { return }
+                loadedCount = Lf("common.n_songs", count)
+            }
 
             VStack(alignment: .leading, spacing: YTLiteLayout.stackTight) {
                 Text(album.title)
@@ -1504,6 +1517,45 @@ private struct HomeAlbumCard: View {
         .padding(.horizontal, YTLiteLayout.feedInfoHorizontal)
         .padding(.vertical, YTLiteLayout.feedInfoTop)
         .contentShape(Rectangle())
+    }
+}
+
+/// One album browse per id, shared by every visible album card.
+private enum AlbumSongCountCache {
+    private static let lock = NSLock()
+    private static var values: [String: Int] = [:]
+    private static var tasks: [String: Task<Int?, Never>] = [:]
+
+    static func count(for album: MusicAlbumRelease) async -> Int? {
+        let browseId = album.browseId
+        lock.lock()
+        if let cached = values[browseId] {
+            lock.unlock()
+            return cached
+        }
+        if let existing = tasks[browseId] {
+            lock.unlock()
+            return await existing.value
+        }
+        let task = Task<Int?, Never> {
+            let tracks = try? await InnerTubeClient.fetchMusicAlbumTracks(
+                browseId: browseId,
+                albumTitle: album.title,
+                artistFallback: album.artistName,
+                thumbnailFallback: album.thumbnailURL
+            )
+            return tracks?.count
+        }
+        tasks[browseId] = task
+        lock.unlock()
+        let count = await task.value
+        lock.lock()
+        if let count {
+            values[browseId] = count
+        }
+        tasks[browseId] = nil
+        lock.unlock()
+        return count
     }
 }
 
