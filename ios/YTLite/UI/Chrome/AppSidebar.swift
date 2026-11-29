@@ -50,10 +50,19 @@ struct AppSidebar: View {
                     selected = tab
                     #endif
                 } label: {
-                    Label(title, systemImage: icon)
-                        .foregroundStyle(
-                            selected == tab ? YTLiteColor.accent : YTLiteColor.onSurface
-                        )
+                    let tint = selected == tab ? YTLiteColor.accent : YTLiteColor.onSurface
+                    Label {
+                        HStack(spacing: 6) {
+                            Text(title)
+                                .foregroundStyle(tint)
+                            if tab == .sendToIPhone {
+                                Text("🔥")
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: icon)
+                            .foregroundStyle(tint)
+                    }
                 }
                 .listRowBackground(
                     selected == tab
