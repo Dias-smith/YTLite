@@ -284,6 +284,64 @@ enum MacAppLifetime {
         window.perform(NSSelectorFromString("toggleFullScreen:"), with: nil)
     }
 
+    /// Video overlay control. Fills the Mac window and enters the fullscreen space.
+    /// A second call, Escape, or the window's fullscreen button leaves that space.
+    @MainActor
+    static func toggleVideoFullscreen() {
+        if MacWindowChrome.shared.isVideoFullscreen {
+            exitVideoFullscreen()
+        } else {
+            enterVideoFullscreen()
+        }
+    }
+
+    @MainActor
+    static func exitVideoFullscreen() {
+        guard MacWindowChrome.shared.isVideoFullscreen || videoFullscreenOwnsSpace else { return }
+        MacWindowChrome.shared.isVideoFullscreen = false
+        let ownsSpace = videoFullscreenOwnsSpace
+        videoFullscreenOwnsSpace = false
+        guard ownsSpace, let window = mainWindow(), isFullScreen(window) else { return }
+        toggleFullScreen(window)
+    }
+
+    @MainActor
+    private static func enterVideoFullscreen() {
+        guard !MacWindowChrome.shared.isMinimizedToPlayer else { return }
+        guard let window = mainWindow() else { return }
+        if maximizeLockArmed {
+            relaxMaximizeLock(on: window)
+            maximizeLockArmed = false
+            didMaximizeAtLaunch = true
+        }
+        MacWindowChrome.shared.isVideoFullscreen = true
+        watchVideoFullscreenExit(of: window)
+        guard !isFullScreen(window) else {
+            videoFullscreenOwnsSpace = false
+            return
+        }
+        videoFullscreenOwnsSpace = true
+        window.perform(NSSelectorFromString("makeKeyAndOrderFront:"), with: nil)
+        toggleFullScreen(window)
+    }
+
+    @MainActor
+    private static func watchVideoFullscreenExit(of window: NSObject) {
+        if let videoFullscreenExitObserver {
+            NotificationCenter.default.removeObserver(videoFullscreenExitObserver)
+        }
+        videoFullscreenExitObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("NSWindowDidExitFullScreenNotification"),
+            object: window,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                videoFullscreenOwnsSpace = false
+                MacWindowChrome.shared.isVideoFullscreen = false
+            }
+        }
+    }
+
     @MainActor
     private static func leaveFullScreen(_ window: NSObject, then: @escaping @MainActor () -> Void) {
         if !isFullScreen(window) {
@@ -374,6 +432,8 @@ enum MacAppLifetime {
     private static var relaxedMinimum: CGSize?
     private static var relaxedMaximum: CGSize?
     private static var fullscreenExitObserver: NSObjectProtocol?
+    private static var videoFullscreenOwnsSpace = false
+    private static var videoFullscreenExitObserver: NSObjectProtocol?
     private static weak var shrunkWindow: NSObject?
 
     /// Fill the screen under the menu bar. This stays a normal window, not a fullscreen space.
@@ -392,6 +452,15 @@ enum MacAppLifetime {
             return
         }
         if isFullScreen(window) {
+            // The video button owns this space. Do not pull the window back to a normal frame.
+            if MacWindowChrome.shared.isVideoFullscreen {
+                didMaximizeAtLaunch = true
+                if maximizeLockArmed {
+                    relaxMaximizeLock(on: window)
+                    maximizeLockArmed = false
+                }
+                return
+            }
             leaveFullScreen(window) {
                 applyMaximizedFrame(to: window)
             }
@@ -1044,6 +1113,8 @@ private final class MacAppDelegateProxy: NSObject {
 final class MacWindowChrome: ObservableObject {
     static let shared = MacWindowChrome()
     @Published var isMinimizedToPlayer = false
+    /// Video canvas fills the window. The window may also be in a fullscreen space.
+    @Published var isVideoFullscreen = false
     var hasNowPlaying = false
 }
 #endif

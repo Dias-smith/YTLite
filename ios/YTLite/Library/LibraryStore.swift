@@ -362,7 +362,7 @@ final class LibraryStore {
             if !artist.isEmpty {
                 existing.primaryArtistName = artist
             }
-            if let thumb {
+            if let thumb, shouldReplaceThumbnail(existing.thumbnailHigh, with: thumb) {
                 existing.thumbnailHigh = thumb
             }
             if resolvedDuration > 0 {
@@ -384,6 +384,12 @@ final class LibraryStore {
         )
         modelContext.insert(track)
         return track
+    }
+
+    /// A downloaded cover file stays. A later remote poster must not replace it.
+    private func shouldReplaceThumbnail(_ existing: String?, with incoming: String) -> Bool {
+        guard let existing, existing.hasPrefix("file:") else { return true }
+        return incoming.hasPrefix("file:")
     }
 
     @discardableResult

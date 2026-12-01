@@ -45,6 +45,21 @@ private struct AirPlayRoutePicker: UIViewRepresentable {
     }
 }
 
+private struct PlayerCanvasFrame: ViewModifier {
+    var fillsWindow: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if fillsWindow {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            content
+                .frame(maxWidth: .infinity)
+                .aspectRatio(16 / 9, contentMode: .fit)
+        }
+    }
+}
+
 struct PlayerDetailView: View {
     @EnvironmentObject private var playback: PlaybackController
     @EnvironmentObject private var progressClock: PlaybackProgressModel
@@ -68,6 +83,9 @@ struct PlayerDetailView: View {
     @State private var tab: PlayerTab = .upNext
     @State private var pipRequestID = 0
     @State private var fullscreenRequestID = 0
+    #if targetEnvironment(macCatalyst)
+    @ObservedObject private var macChrome = MacWindowChrome.shared
+    #endif
     @State private var related: [VideoItem] = []
     @State private var relatedOriginal: [VideoItem] = []
     /// Video id that `related` / `relatedOriginal` were fetched for (nil while stale / loading).
@@ -127,6 +145,13 @@ struct PlayerDetailView: View {
                 // leave_player is owned by the presenting host onDismiss —
                 // do not fire it here (nested sheets / host rebuilds can disappear briefly).
                 AdSceneLifecycle.setUIBlocked("player_detail_sheet", blocked: false)
+            }
+            .onChange(of: playerPresentation.isPresented) { _, presented in
+                #if targetEnvironment(macCatalyst)
+                if !presented {
+                    MacAppLifetime.exitVideoFullscreen()
+                }
+                #endif
             }
     }
 
@@ -228,7 +253,10 @@ struct PlayerDetailView: View {
                 sizeClass: horizontalSizeClass
             )
             Group {
-                if split {
+                if isMacVideoFullscreen {
+                    playerCanvas
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if split {
                     HStack(spacing: 0) {
                         playerCanvas
                             .frame(maxWidth: geo.size.width * 0.58)
@@ -486,8 +514,7 @@ struct PlayerDetailView: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity)
-        .aspectRatio(16 / 9, contentMode: .fit)
+        .modifier(PlayerCanvasFrame(fillsWindow: isMacVideoFullscreen))
         .clipped()
         // fullScreenCover (regular width) has no system pull-down — canvas swipe dismisses.
         // Compact sheets use system interactive dismiss (grabber stays hidden).
@@ -495,7 +522,27 @@ struct PlayerDetailView: View {
     }
 
     private var supportsInteractiveDismiss: Bool {
-        YTLiteAdaptive.isRegularWidth(horizontalSizeClass) && !isPresentingAdBlockingSheet
+        YTLiteAdaptive.isRegularWidth(horizontalSizeClass)
+            && !isPresentingAdBlockingSheet
+            && !isMacVideoFullscreen
+    }
+
+    private var isMacVideoFullscreen: Bool {
+        #if targetEnvironment(macCatalyst)
+        macChrome.isVideoFullscreen
+        #else
+        false
+        #endif
+    }
+
+    private var macFullscreenSymbol: String {
+        #if targetEnvironment(macCatalyst)
+        macChrome.isVideoFullscreen
+            ? "arrow.down.right.and.arrow.up.left"
+            : "arrow.up.left.and.arrow.down.right"
+        #else
+        "arrow.up.left.and.arrow.down.right"
+        #endif
     }
 
     private var dismissScale: CGFloat {
@@ -689,8 +736,12 @@ struct PlayerDetailView: View {
                     }
                 }
                 #endif
-                overlayPlainIcon("arrow.up.left.and.arrow.down.right") {
+                overlayPlainIcon(macFullscreenSymbol) {
+                    #if targetEnvironment(macCatalyst)
+                    MacAppLifetime.toggleVideoFullscreen()
+                    #else
                     fullscreenRequestID += 1
+                    #endif
                     bumpOverlayAutoHide()
                 }
             }

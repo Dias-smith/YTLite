@@ -827,6 +827,45 @@ enum InnerTubeClient {
         return VideoJSONParser.parseVideos(from: json)
     }
 
+    /// Every page of a playlist. Stops when a page adds nothing new or the continuation repeats.
+    static func fetchAllPlaylistVideos(playlistId: String, maxPages: Int = 30) async throws -> [VideoItem] {
+        let trimmed = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var videos: [VideoItem] = []
+        var seen = Set<String>()
+        var continuation: String?
+        for page in 0..<maxPages {
+            let body: [String: Any]
+            if let continuation, !continuation.isEmpty {
+                body = [
+                    "context": clientContext(),
+                    "continuation": continuation,
+                ]
+            } else {
+                let browseId = trimmed.hasPrefix("VL") ? trimmed : "VL\(trimmed)"
+                body = [
+                    "context": clientContext(),
+                    "browseId": browseId,
+                ]
+            }
+            let json = try await postJSON(
+                url: browseURL,
+                body: body,
+                label: page == 0 ? "playlist_all" : "playlist_all_cont"
+            )
+            let pageVideos = VideoJSONParser.parseVideos(from: json)
+            var added = 0
+            for item in pageVideos where seen.insert(item.videoId).inserted {
+                videos.append(item)
+                added += 1
+            }
+            let next = VideoJSONParser.parseContinuation(from: json)
+            guard added > 0, let next, !next.isEmpty, next != continuation else { break }
+            continuation = next
+        }
+        return videos
+    }
+
     /// Library playlists via InnerTube `FEmy_catalog` (+ Music liked playlists), using OAuth Bearer.
     static func browseLibraryPlaylists(oauthAccessToken: String) async -> [CatalogDataApiClient.PlaylistPreview] {
         var collected: [String: CatalogDataApiClient.PlaylistPreview] = [:]

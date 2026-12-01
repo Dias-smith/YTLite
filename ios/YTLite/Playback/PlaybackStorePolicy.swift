@@ -198,11 +198,21 @@ enum MacSongCacheDownloads {
         return PlaybackFormatSelector.select(formats: formats, preferVideo: true)
     }
 
-    /// One download at a time. A burst of album saves was failing some resolves and then
-    /// a stale cache snapshot could clear checkmarks for songs that had already finished.
-    private static var tail: Task<Void, Never>?
+    /// Up to three downloads at once. Later songs stay queued so a stall tap does not cancel them before they start.
+    private static let maxConcurrent = 3
+    private static var active = 0
+    private static var queue: [DownloadJob] = []
     private static var pending: Set<String> = []
     private static var cancelled: Set<String> = []
+
+    private struct DownloadJob {
+        let videoId: String
+        let thumbnailURL: URL?
+        let libraryStore: LibraryStore?
+        let direct: MacPlaybackStreamSource?
+        let metadataSource: MacPlaybackStreamSource?
+        let generation: UInt
+    }
 
     static func start(
         videoId: String,
@@ -218,28 +228,43 @@ enum MacSongCacheDownloads {
         let generation = index.beginDownload(videoId: videoId)
         index.hold(videoId: videoId)
         let current = playingSource?.videoId == videoId ? playingSource : nil
-        let direct = current?.itag == 18 ? current : nil
-        let previous = tail
-        let task = Task { @MainActor in
-            await previous?.value
-            pending.remove(videoId)
-            MacCachedMediaIndex.shared.releaseHold(videoId: videoId)
-            if cancelled.remove(videoId) != nil {
-                MacCachedMediaIndex.shared.clearFraction(videoId: videoId, generation: generation)
-                return
-            }
-            guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
-            guard !MacCachedMediaIndex.shared.videoIds.contains(videoId) else { return }
-            await runDownload(
+        queue.append(
+            DownloadJob(
                 videoId: videoId,
                 thumbnailURL: thumbnailURL,
                 libraryStore: libraryStore,
-                direct: direct,
+                direct: current?.itag == 18 ? current : nil,
                 metadataSource: current,
                 generation: generation
             )
+        )
+        pump()
+    }
+
+    private static func pump() {
+        while active < maxConcurrent, !queue.isEmpty {
+            let job = queue.removeFirst()
+            active += 1
+            Task { @MainActor in
+                pending.remove(job.videoId)
+                MacCachedMediaIndex.shared.releaseHold(videoId: job.videoId)
+                if cancelled.remove(job.videoId) != nil {
+                    MacCachedMediaIndex.shared.clearFraction(videoId: job.videoId, generation: job.generation)
+                } else if MacCachedMediaIndex.shared.owns(videoId: job.videoId, generation: job.generation),
+                          !MacCachedMediaIndex.shared.videoIds.contains(job.videoId) {
+                    await runDownload(
+                        videoId: job.videoId,
+                        thumbnailURL: job.thumbnailURL,
+                        libraryStore: job.libraryStore,
+                        direct: job.direct,
+                        metadataSource: job.metadataSource,
+                        generation: job.generation
+                    )
+                }
+                active -= 1
+                pump()
+            }
         }
-        tail = task
     }
 
     private static func runDownload(
@@ -291,6 +316,8 @@ enum MacSongCacheDownloads {
         let playback = resolved
         guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
         if saved {
+            let coverSource = thumbnailURL ?? metadataSource?.thumbnailURL ?? playback?.thumbnailURL
+            _ = await PlaybackMediaStore.shared.ensureCover(videoId: videoId, thumbnailURL: coverSource)
             MacCachedMediaIndex.shared.includeSaved([videoId])
         } else {
             MacCachedMediaIndex.shared.clearFraction(videoId: videoId, generation: generation)
@@ -324,12 +351,16 @@ enum MacSongCacheDownloads {
             )
             libraryStore.saveLocalOnly()
         }
+        if saved {
+            libraryStore?.applyCachedCovers(videoIds: [videoId])
+        }
         libraryStore?.syncOfflinePlaylist(cached: cached)
     }
 
     /// Stops the in-flight file so the row can show the download button again.
     static func cancel(videoId: String) {
         guard !videoId.isEmpty else { return }
+        queue.removeAll { $0.videoId == videoId }
         cancelled.insert(videoId)
         pending.remove(videoId)
         MacCachedMediaIndex.shared.cancelDownload(videoId: videoId)

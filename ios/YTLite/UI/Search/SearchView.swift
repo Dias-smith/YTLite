@@ -801,8 +801,33 @@ private struct SearchChannelResultRow: View {
 
 private struct SearchPlaylistResultRow: View {
     let playlist: PlaylistPreview
+    @Environment(\.libraryStore) private var libraryStore
+    @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var trackActions: TrackActionPresenter
+    @State private var isSaving = false
+    @State private var didSave = false
 
     var body: some View {
+        HStack(spacing: YTLiteLayout.stackLoose) {
+            NavigationLink {
+                PlaylistVideosBrowserView(playlist: playlist)
+            } label: {
+                playlistLabel
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded {
+                AppAnalytics.searchResultTap(type: "playlist")
+            })
+
+            #if targetEnvironment(macCatalyst)
+            savePlaylistButton
+            #endif
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.vertical, YTLiteLayout.rowVertical)
+    }
+
+    private var playlistLabel: some View {
         HStack(spacing: YTLiteLayout.stackLoose) {
             ZStack(alignment: .bottomTrailing) {
                 RemoteImage(url: playlist.thumbnailURL)
@@ -827,10 +852,121 @@ private struct SearchPlaylistResultRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, YTLiteLayout.screenPadding)
-        .padding(.vertical, YTLiteLayout.rowVertical)
         .contentShape(Rectangle())
     }
+
+    #if targetEnvironment(macCatalyst)
+    private var isSaved: Bool {
+        if didSave { return true }
+        guard let libraryStore else { return false }
+        if libraryStore.playlist(id: playlist.playlistId) != nil { return true }
+        let name = playlist.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return false }
+        return libraryStore.allPlaylists().contains {
+            $0.systemType == nil
+                && $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    private var savePlaylistButton: some View {
+        Button {
+            Task { await saveEntirePlaylist() }
+        } label: {
+            if isSaving {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 32, height: 32)
+            } else {
+                Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isSaved ? YTLiteColor.accent : YTLiteColor.onSurfaceVariant)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(isSaving)
+        .accessibilityLabel(L("common.save"))
+    }
+
+    /// Same as album save: a Library playlist of every track, then download those tracks.
+    @MainActor
+    private func saveEntirePlaylist() async {
+        guard !isSaving, let libraryStore else { return }
+        let name = playlist.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        isSaving = true
+        defer { isSaving = false }
+        let tracks: [VideoItem]
+        do {
+            tracks = try await InnerTubeClient.fetchAllPlaylistVideos(playlistId: playlist.playlistId)
+        } catch {
+            trackActions.showToast(L("error.load_playlist"))
+            return
+        }
+        let visible = libraryStore.filterNotInterested(tracks)
+        guard !visible.isEmpty else {
+            trackActions.showToast(L("error.load_playlist"))
+            return
+        }
+        let existing = libraryStore.playlist(id: playlist.playlistId)
+            ?? libraryStore.allPlaylists().first {
+                $0.systemType == nil
+                    && $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .caseInsensitiveCompare(name) == .orderedSame
+            }
+        let saved = existing ?? libraryStore.createPlaylist(name: name, playlistId: playlist.playlistId)
+        if existing == nil, let cover = playlist.thumbnailURL?.absoluteString, !cover.isEmpty {
+            saved.coverUrlOrPath = cover
+        }
+        for item in visible {
+            libraryStore.add(item: item, to: saved, persist: false)
+        }
+        libraryStore.save()
+        trackActions.notifyListsChanged()
+        didSave = true
+        MacSongCacheDownloads.start(items: visible, libraryStore: libraryStore, playback: playback)
+        let coverJobs = visible.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL) }
+        Task {
+            await saveSongCovers(coverJobs, libraryStore: libraryStore)
+        }
+        trackActions.showToast(Lf("toast.saved_to", name))
+    }
+
+    /// Each song keeps its own cover file, then the library row points at that file.
+    private func saveSongCovers(
+        _ jobs: [(videoId: String, thumbnailURL: URL?)],
+        libraryStore: LibraryStore
+    ) async {
+        var index = 0
+        while index < jobs.count {
+            let end = min(index + 3, jobs.count)
+            let slice = Array(jobs[index..<end])
+            index = end
+            var savedIds: [String] = []
+            await withTaskGroup(of: String?.self) { group in
+                for job in slice {
+                    group.addTask {
+                        let file = await PlaybackMediaStore.shared.ensureCover(
+                            videoId: job.videoId,
+                            thumbnailURL: job.thumbnailURL
+                        )
+                        return file == nil ? nil : job.videoId
+                    }
+                }
+                for await id in group {
+                    if let id { savedIds.append(id) }
+                }
+            }
+            guard !savedIds.isEmpty else { continue }
+            await MainActor.run {
+                libraryStore.applyCachedCovers(videoIds: savedIds)
+                trackActions.notifyListsChanged()
+            }
+        }
+    }
+    #endif
 }
 
 struct FlowChips: View {
@@ -1015,16 +1151,8 @@ private struct SearchResultsPane: View, Equatable {
             })
             .modifier(SearchGridSpan(columns: columns, enabled: !fullWidth))
         case .playlist(let playlist):
-            NavigationLink {
-                PlaylistVideosBrowserView(playlist: playlist)
-            } label: {
-                SearchPlaylistResultRow(playlist: playlist)
-            }
-            .buttonStyle(.plain)
-            .simultaneousGesture(TapGesture().onEnded {
-                AppAnalytics.searchResultTap(type: "playlist")
-            })
-            .modifier(SearchGridSpan(columns: columns, enabled: !fullWidth))
+            SearchPlaylistResultRow(playlist: playlist)
+                .modifier(SearchGridSpan(columns: columns, enabled: !fullWidth))
         }
     }
 }

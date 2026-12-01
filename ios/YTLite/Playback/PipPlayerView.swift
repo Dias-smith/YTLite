@@ -70,7 +70,11 @@ struct PipPlayerView: UIViewControllerRepresentable {
         }
         if fullscreenRequestID != context.coordinator.lastFullscreenRequestID {
             context.coordinator.lastFullscreenRequestID = fullscreenRequestID
+            // Mac presents nothing: AVPlayerViewController full-screen is rejected inside
+            // the player cover, so the button looked dead. The Mac control toggles the window.
+            #if !targetEnvironment(macCatalyst)
             uiViewController.enterFullscreen()
+            #endif
         }
     }
 
