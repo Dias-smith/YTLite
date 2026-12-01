@@ -76,7 +76,18 @@ struct AppChrome<Content: View>: View {
                 .background(YTLiteColor.background)
                 .environment(\.miniPlayerBottomInset, miniPlayerBottomInset)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
+                    #if targetEnvironment(macCatalyst)
+                    // Keep the bar's space in the column. The visible bar is overlaid
+                    // below so a pushed page cannot cover it.
+                    Color.clear.frame(height: miniPlayerBottomInset)
+                    #else
                     miniPlayerSlot(docked: docksMiniPlayer)
+                    #endif
+                }
+                .overlay(alignment: .bottom) {
+                    #if targetEnvironment(macCatalyst)
+                    miniPlayerSlot(docked: false)
+                    #endif
                 }
                 .coordinateSpace(name: BubbleGuideStore.coordinateSpaceName)
                 .bubbleGuideLayer(

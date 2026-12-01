@@ -317,6 +317,12 @@ struct PlaylistDetailView: View {
                     showRemoveConfirm = true
                 }
                 .accessibilityLabel(L("action.remove_from_playlist"))
+                #if targetEnvironment(macCatalyst)
+                selectionIconButton("arrow.down.circle", disabled: selectedIds.isEmpty) {
+                    downloadSelected()
+                }
+                .accessibilityLabel(L("mac.cache.download"))
+                #endif
                 selectionIconButton("trash", disabled: selectedIds.isEmpty) {
                     showDeleteConfirm = true
                 }
@@ -393,6 +399,16 @@ struct PlaylistDetailView: View {
             selectedIds.insert(id)
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private func downloadSelected() {
+        let items = cachedTracks
+            .filter { selectedIds.contains($0.trackId) }
+            .map(\.item)
+        guard !items.isEmpty else { return }
+        MacSongCacheDownloads.start(items: items, libraryStore: store, playback: playback)
+    }
+    #endif
 
     private func addSelected(to playlist: LibraryPlaylist) {
         guard let store else { return }
