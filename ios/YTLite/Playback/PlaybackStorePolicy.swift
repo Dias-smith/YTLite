@@ -318,10 +318,12 @@ enum MacSongCacheDownloads {
         if saved {
             let coverSource = thumbnailURL ?? metadataSource?.thumbnailURL ?? playback?.thumbnailURL
             _ = await PlaybackMediaStore.shared.ensureCover(videoId: videoId, thumbnailURL: coverSource)
+            guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
             MacCachedMediaIndex.shared.includeSaved([videoId])
         } else {
             MacCachedMediaIndex.shared.clearFraction(videoId: videoId, generation: generation)
         }
+        guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
         if saved, let metadataSource, let libraryStore {
             _ = libraryStore.upsertTrack(
                 from: VideoItem(

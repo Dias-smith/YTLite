@@ -652,6 +652,11 @@ final class LibraryStore {
     func removeTracksFromLocalLibrary(trackIds: [String]) {
         let ids = Set(trackIds)
         guard !ids.isEmpty else { return }
+        #if targetEnvironment(macCatalyst)
+        for id in ids {
+            MacSongCacheDownloads.cancel(videoId: id)
+        }
+        #endif
         let key = ownerKey
         var removedByPlaylist: [String: [String]] = [:]
         // Include Imported system playlist (excluded from `allPlaylists()` / Playlists tab).
