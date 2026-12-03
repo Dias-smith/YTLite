@@ -16,10 +16,40 @@ enum PlaybackCachedCover {
     static let fileName = "cover.jpg"
 
     static var rootDirectory: URL {
+        #if targetEnvironment(macCatalyst)
+        // Caches is purgeable. macOS deletes it between launches, then the offline
+        // list drops every row whose file is gone. Keep Mac downloads with app data.
+        macPersistentRoot()
+        #else
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent(SaltedLiteral.playbackMediaFolder, isDirectory: true)
+        #endif
     }
+
+    #if targetEnvironment(macCatalyst)
+    private static let migrationLock = NSLock()
+    private static var didMigrateLegacyCache = false
+
+    private static func macPersistentRoot() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL.applicationSupportDirectory
+        let directory = base.appendingPathComponent("PlaybackMedia", isDirectory: true)
+        migrationLock.lock()
+        defer { migrationLock.unlock() }
+        guard !didMigrateLegacyCache else { return directory }
+        didMigrateLegacyCache = true
+        let fm = FileManager.default
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let legacy = caches.appendingPathComponent(SaltedLiteral.playbackMediaFolder, isDirectory: true)
+            if fm.fileExists(atPath: legacy.path), !fm.fileExists(atPath: directory.path) {
+                try? fm.createDirectory(at: base, withIntermediateDirectories: true)
+                try? fm.moveItem(at: legacy, to: directory)
+            }
+        }
+        return directory
+    }
+    #endif
 
     static func fileURL(videoId: String) -> URL {
         rootDirectory
