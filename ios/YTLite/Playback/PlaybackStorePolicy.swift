@@ -214,11 +214,42 @@ enum MacSongCacheDownloads {
         let generation: UInt
     }
 
+    /// Save a track from a URL that was just resolved for upcoming playback.
+    static func startPrepared(
+        playback: VideoPlayback,
+        title: String,
+        channelName: String,
+        thumbnailURL: URL?,
+        libraryStore: LibraryStore?
+    ) {
+        guard PlaybackStorePolicy.isMediaCachePolicyEnabled else { return }
+        guard PlaybackStorePolicy.isStorableDuration(seconds: Double(playback.durationSeconds)) else { return }
+        guard let format = savedFormat(in: playback.formats) else { return }
+        let source = MacPlaybackStreamSource(
+            videoId: playback.videoId,
+            streamURL: format.url,
+            itag: format.itag,
+            mimeType: format.mimeType,
+            title: title,
+            channelName: channelName,
+            thumbnailURL: thumbnailURL ?? playback.thumbnailURL,
+            durationSeconds: playback.durationSeconds
+        )
+        start(
+            videoId: playback.videoId,
+            thumbnailURL: source.thumbnailURL,
+            libraryStore: libraryStore,
+            playingSource: source,
+            trustPlayingSource: true
+        )
+    }
+
     static func start(
         videoId: String,
         thumbnailURL: URL?,
         libraryStore: LibraryStore?,
-        playingSource: MacPlaybackStreamSource? = nil
+        playingSource: MacPlaybackStreamSource? = nil,
+        trustPlayingSource: Bool = false
     ) {
         guard !videoId.isEmpty, !LocalTrackID.isLocal(videoId) else { return }
         let index = MacCachedMediaIndex.shared
@@ -228,12 +259,18 @@ enum MacSongCacheDownloads {
         let generation = index.beginDownload(videoId: videoId)
         index.hold(videoId: videoId)
         let current = playingSource?.videoId == videoId ? playingSource : nil
+        let direct: MacPlaybackStreamSource?
+        if trustPlayingSource {
+            direct = current
+        } else {
+            direct = current?.itag == 18 ? current : nil
+        }
         queue.append(
             DownloadJob(
                 videoId: videoId,
                 thumbnailURL: thumbnailURL,
                 libraryStore: libraryStore,
-                direct: current?.itag == 18 ? current : nil,
+                direct: direct,
                 metadataSource: current,
                 generation: generation
             )

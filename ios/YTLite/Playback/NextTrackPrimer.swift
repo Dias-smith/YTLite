@@ -12,19 +12,52 @@ final class NextTrackPrimer {
         let playback: VideoPlayback
         let url: URL
         let playerItem: AVPlayerItem
+        let resolvedAt: Date
+        let expireAt: Date?
     }
 
     private var prepared: Prepared?
     private var primingVideoId: String?
     private var primeTask: Task<Void, Never>?
     private var generation = 0
+    /// Paused, muted player that pulls the next opening into memory. Not a saved file.
+    private var preloadPlayer: AVPlayer?
 
     private init() {}
 
     var readyVideoId: String? { prepared?.videoId }
 
+    /// True when the primed item is still young enough to open.
+    func isUsable(videoId: String) -> Bool {
+        guard let prepared, prepared.videoId == videoId else { return false }
+        guard prepared.playerItem.status != .failed else { return false }
+        return PlaybackPreparer.isUsable(
+            resolvedAt: prepared.resolvedAt,
+            expireAt: prepared.expireAt,
+            hasPlayableURL: true
+        )
+    }
+
+    /// True once the paused preload player is actually holding this item.
+    func isBuffering(videoId: String) -> Bool {
+        guard let prepared, prepared.videoId == videoId else { return false }
+        guard preloadPlayer?.currentItem === prepared.playerItem else { return false }
+        if prepared.playerItem.status == .readyToPlay { return true }
+        let buffered = prepared.playerItem.loadedTimeRanges.reduce(0.0) { partial, value in
+            partial + value.timeRangeValue.duration.seconds
+        }
+        return buffered >= 0.5
+    }
+
     /// Start (or reuse) asset load for `playback`. No-op when already ready for this id+url.
-    func prime(videoId: String, playback: VideoPlayback) {
+    /// `bufferAhead` attaches a muted paused player so the opening is buffered in memory.
+    func prime(
+        videoId: String,
+        playback: VideoPlayback,
+        resolvedAt: Date,
+        expireAt: Date?,
+        bufferAhead: Bool = false
+    ) {
         guard !videoId.isEmpty else { return }
         guard let url = playback.preferredStreamURL(preferVideo: true)
             ?? playback.preferredStreamURL(preferVideo: false)
@@ -36,8 +69,16 @@ final class NextTrackPrimer {
         if let prepared,
            prepared.videoId == videoId,
            prepared.url == url,
-           prepared.playerItem.status != .failed
+           prepared.playerItem.status != .failed,
+           PlaybackPreparer.isUsable(
+               resolvedAt: prepared.resolvedAt,
+               expireAt: prepared.expireAt,
+               hasPlayableURL: true
+           )
         {
+            if bufferAhead {
+                startBuffering(prepared.playerItem)
+            }
             return
         }
         if primingVideoId == videoId, primeTask != nil {
@@ -75,14 +116,19 @@ final class NextTrackPrimer {
                     return
                 }
                 let item = AVPlayerItem(asset: asset)
-                // Pull a little media ahead so auto-advance has buffered samples ready.
-                item.preferredForwardBufferDuration = 8
+                // Opening only. This stays in the player's memory buffer, not a file.
+                item.preferredForwardBufferDuration = bufferAhead ? 30 : 8
                 self.prepared = Prepared(
                     videoId: videoId,
                     playback: playback,
                     url: url,
-                    playerItem: item
+                    playerItem: item,
+                    resolvedAt: resolvedAt,
+                    expireAt: expireAt
                 )
+                if bufferAhead {
+                    self.startBuffering(item)
+                }
                 self.finishPriming(videoId: videoId)
                 PlayProbe.log(
                     "prime.ready",
@@ -107,12 +153,27 @@ final class NextTrackPrimer {
     func consume(videoId: String) -> Prepared? {
         guard let prepared, prepared.videoId == videoId else { return nil }
         defer {
+            if self.preloadPlayer?.currentItem === prepared.playerItem {
+                self.preloadPlayer?.replaceCurrentItem(with: nil)
+            }
             self.prepared = nil
             cancelPrimeTask()
             primingVideoId = nil
         }
         if prepared.playerItem.status == .failed {
             PlayProbe.log("prime.miss", videoId: videoId, "item failed")
+            return nil
+        }
+        guard PlaybackPreparer.isUsable(
+            resolvedAt: prepared.resolvedAt,
+            expireAt: prepared.expireAt,
+            hasPlayableURL: true
+        ) else {
+            PlayProbe.log(
+                "prime.stale",
+                videoId: videoId,
+                "age=\(Int(Date().timeIntervalSince(prepared.resolvedAt)))s"
+            )
             return nil
         }
         PlayProbe.log(
@@ -125,6 +186,9 @@ final class NextTrackPrimer {
 
     func invalidate(videoId: String) {
         if prepared?.videoId == videoId {
+            if preloadPlayer?.currentItem === prepared?.playerItem {
+                stopBuffering()
+            }
             prepared = nil
         }
         if primingVideoId == videoId {
@@ -135,6 +199,9 @@ final class NextTrackPrimer {
 
     func retainOnly(videoId: String) {
         if let prepared, prepared.videoId != videoId {
+            if preloadPlayer?.currentItem === prepared.playerItem {
+                stopBuffering()
+            }
             self.prepared = nil
         }
         if let primingVideoId, primingVideoId != videoId {
@@ -144,10 +211,34 @@ final class NextTrackPrimer {
     }
 
     func clear() {
+        stopBuffering()
         prepared = nil
         cancelPrimeTask()
         primingVideoId = nil
         generation += 1
+    }
+
+    /// Hold `item` on a muted paused player so AVFoundation fills its forward buffer.
+    private func startBuffering(_ item: AVPlayerItem) {
+        let player = preloadPlayer ?? AVPlayer()
+        preloadPlayer = player
+        player.isMuted = true
+        player.volume = 0
+        player.allowsExternalPlayback = false
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.audiovisualBackgroundPlaybackPolicy = .pauses
+        player.actionAtItemEnd = .pause
+        if player.currentItem !== item {
+            player.replaceCurrentItem(with: item)
+        }
+        player.pause()
+        let summary = (item.asset as? AVURLAsset).map { PlayProbe.streamSummary(url: $0.url) } ?? "host=-"
+        PlayProbe.log("prime.buffer", videoId: prepared?.videoId, summary)
+    }
+
+    private func stopBuffering() {
+        preloadPlayer?.pause()
+        preloadPlayer?.replaceCurrentItem(with: nil)
     }
 
     private func finishPriming(videoId: String) {

@@ -1,17 +1,23 @@
 import Foundation
 
-/// In-memory next-track stream prepare (Android PlaybackPreparer).
-/// Soft TTL + URL `expire` keep early prepare from serving stale googlevideo URLs.
+/// In-memory next-track stream prepare.
+/// googlevideo URLs go stale if they are resolved early and never downloaded.
+/// Without auto-cache, a URL fetched at the start of the current song is often
+/// dead by the time that song ends — so playback only accepts a recently resolved URL.
 @MainActor
 final class PlaybackPreparer {
     static let shared = PlaybackPreparer()
 
-    /// Aligns with Android PlaybackPreparer TTL.
-    private static let softTTL: TimeInterval = 5 * 60
-    /// Re-resolve while still "next" so long listens stay hot.
-    private static let refreshAge: TimeInterval = 4 * 60
+    /// Do not start playback from a resolve older than this.
+    static let playbackMaxAge: TimeInterval = 3 * 60
+    /// Re-resolve the upcoming track before `playbackMaxAge` elapses.
+    private static let refreshAge: TimeInterval = 150
+    /// In the final minute, replace a resolve older than this so handoff does not open a nearly expired URL.
+    static let handoffMaxAge: TimeInterval = 150
+    /// A resolve newer than this was just fetched for the end-of-track buffer.
+    static let imminentPlaybackMaxAge: TimeInterval = 12
     /// Refuse URLs that expire within this margin.
-    private static let expireSafetyMargin: TimeInterval = 90
+    static let expireSafetyMargin: TimeInterval = 90
 
     private enum Entry {
         case loading(UUID, Task<VideoPlayback?, Never>)
@@ -144,19 +150,78 @@ final class PlaybackPreparer {
         }
     }
 
-    /// If a ready entry is older than `refreshAge`, replace it with a new resolve.
+    /// Metadata for a fresh ready entry, including when the URL was resolved.
+    func readySnapshot(videoId: String) -> (playback: VideoPlayback, resolvedAt: Date, expireAt: Date?)? {
+        guard !videoId.isEmpty else { return nil }
+        guard case .ready(let stored) = entries[videoId], isFresh(stored) else { return nil }
+        return (stored.playback, stored.resolvedAt, stored.expireAt)
+    }
+
+    /// If a ready entry is aging out or already unusable, replace it with a new resolve.
+    /// Mac keeps the resolved URL and saves the file instead of refreshing it.
     func refreshIfStale(videoId: String, preferLiveHLS: Bool = false) {
+        #if targetEnvironment(macCatalyst)
+        return
+        #endif
         guard !videoId.isEmpty else { return }
         guard case .ready(let stored) = entries[videoId] else { return }
         let age = Date().timeIntervalSince(stored.resolvedAt)
-        guard age >= Self.refreshAge else { return }
+        guard age >= Self.refreshAge || !isFresh(stored) else { return }
         PlayProbe.log(
             "prepare.refresh",
             videoId: videoId,
-            "age=\(Int(age))s"
+            "age=\(Int(age))s fresh=\(isFresh(stored))"
         )
         entries.removeValue(forKey: videoId)
         NextTrackPrimer.shared.invalidate(videoId: videoId)
+        prepare(videoId: videoId, preferLiveHLS: preferLiveHLS)
+    }
+
+    /// Last-minute handoff: drop a resolve that is too old to open, then resolve again.
+    /// No-op while a refresh is already in flight or the current URL is still new.
+    func refreshForHandoff(videoId: String, preferLiveHLS: Bool = false) {
+        #if targetEnvironment(macCatalyst)
+        return
+        #endif
+        guard !videoId.isEmpty else { return }
+        if case .loading = entries[videoId] { return }
+        if case .ready(let stored) = entries[videoId] {
+            let age = Date().timeIntervalSince(stored.resolvedAt)
+            if isFresh(stored), age < Self.handoffMaxAge { return }
+            PlayProbe.log(
+                "prepare.handoff",
+                videoId: videoId,
+                "age=\(Int(age))s"
+            )
+            entries.removeValue(forKey: videoId)
+            NextTrackPrimer.shared.invalidate(videoId: videoId)
+        } else {
+            PlayProbe.log("prepare.handoff", videoId: videoId, "missing")
+        }
+        prepare(videoId: videoId, preferLiveHLS: preferLiveHLS)
+    }
+
+    /// Last few seconds: fetch a new URL so the player can buffer the next opening
+    /// without keeping a file on disk. Mac saves the file instead.
+    func refreshForImminentPlayback(videoId: String, preferLiveHLS: Bool = false) {
+        #if targetEnvironment(macCatalyst)
+        return
+        #endif
+        guard !videoId.isEmpty else { return }
+        if case .loading = entries[videoId] { return }
+        if case .ready(let stored) = entries[videoId] {
+            let age = Date().timeIntervalSince(stored.resolvedAt)
+            if isFresh(stored), age < Self.imminentPlaybackMaxAge { return }
+            PlayProbe.log(
+                "prepare.imminent",
+                videoId: videoId,
+                "age=\(Int(age))s"
+            )
+            entries.removeValue(forKey: videoId)
+            NextTrackPrimer.shared.invalidate(videoId: videoId)
+        } else {
+            PlayProbe.log("prepare.imminent", videoId: videoId, "missing")
+        }
         prepare(videoId: videoId, preferLiveHLS: preferLiveHLS)
     }
 
@@ -220,19 +285,23 @@ final class PlaybackPreparer {
 
     // MARK: - Freshness
 
+    static func isUsable(resolvedAt: Date, expireAt: Date?, hasPlayableURL: Bool, now: Date = Date()) -> Bool {
+        guard hasPlayableURL else { return false }
+        #if !targetEnvironment(macCatalyst)
+        if now.timeIntervalSince(resolvedAt) > playbackMaxAge { return false }
+        #endif
+        if let expireAt, expireAt.timeIntervalSince(now) < expireSafetyMargin { return false }
+        return true
+    }
+
     private func isFresh(_ stored: Stored) -> Bool {
-        let now = Date()
-        if now.timeIntervalSince(stored.resolvedAt) > Self.softTTL {
-            return false
-        }
-        if let expireAt = stored.expireAt,
-           expireAt.timeIntervalSince(now) < Self.expireSafetyMargin
-        {
-            return false
-        }
-        // Must still have a playable URL.
-        return stored.playback.preferredStreamURL(preferVideo: true) != nil
+        let hasURL = stored.playback.preferredStreamURL(preferVideo: true) != nil
             || stored.playback.preferredStreamURL(preferVideo: false) != nil
+        return Self.isUsable(
+            resolvedAt: stored.resolvedAt,
+            expireAt: stored.expireAt,
+            hasPlayableURL: hasURL
+        )
     }
 
     static func expireDate(from playback: VideoPlayback) -> Date? {

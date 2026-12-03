@@ -1656,14 +1656,44 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private func primeNextTrackIfPossible(videoId nextId: String, currentId: String) async {
+    private func primeNextTrackIfPossible(
+        videoId nextId: String,
+        currentId: String,
+        bufferAhead: Bool = false
+    ) async {
         guard let playback = await PlaybackPreparer.shared.waitUntilReady(videoId: nextId)
         else { return }
         guard !Task.isCancelled else { return }
         guard nowPlaying?.videoId == currentId else { return }
         guard nextPrepareQueueItem()?.videoId == nextId else { return }
-        NextTrackPrimer.shared.prime(videoId: nextId, playback: playback)
+        let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId)
+        let resolved = snapshot?.playback ?? playback
+        #if targetEnvironment(macCatalyst)
+        cachePreparedNextTrack(resolved)
+        #endif
+        NextTrackPrimer.shared.prime(
+            videoId: nextId,
+            playback: resolved,
+            resolvedAt: snapshot?.resolvedAt ?? Date(),
+            expireAt: snapshot?.expireAt ?? PlaybackPreparer.expireDate(from: playback),
+            bufferAhead: bufferAhead
+        )
     }
+
+    #if targetEnvironment(macCatalyst)
+    /// Mac keeps the resolved URL alive by writing the file immediately.
+    private func cachePreparedNextTrack(_ playback: VideoPlayback) {
+        guard PlaybackStorePolicy.allowsDirectKickoffPlayback else { return }
+        let item = nextPrepareQueueItem()
+        MacSongCacheDownloads.startPrepared(
+            playback: playback,
+            title: item?.title ?? playback.title,
+            channelName: item?.channelName ?? playback.channelName,
+            thumbnailURL: item?.thumbnailURL ?? playback.thumbnailURL,
+            libraryStore: libraryStore
+        )
+    }
+    #endif
 
     private func cancelScheduledNextPrepare() {
         nextPrepareScheduleTask?.cancel()
@@ -1671,6 +1701,9 @@ final class PlaybackController: ObservableObject {
     }
 
     private func refreshNextPrepareIfNeeded() {
+        #if targetEnvironment(macCatalyst)
+        return
+        #endif
         guard !isPlayingHLS else { return }
         guard let next = nextPrepareQueueItem(), !next.isLive else { return }
         let nextId = next.videoId
@@ -1799,10 +1832,37 @@ final class PlaybackController: ObservableObject {
         else { return }
 
         let nextId = next.videoId
-        if NextTrackPrimer.shared.readyVideoId == nextId {
+        let remaining = duration - position
+        #if targetEnvironment(macCatalyst)
+        let bufferAhead = false
+        if NextTrackPrimer.shared.isUsable(videoId: nextId) {
             nearEndPrepareVerifiedVideoId = nextId
             return
         }
+        #else
+        let bufferAhead = remaining <= 30
+        if bufferAhead {
+            // Fresh URL plus a muted paused player, so the next opening is in memory
+            // before this song ends. Nothing is written to disk.
+            PlaybackPreparer.shared.refreshForImminentPlayback(videoId: nextId, preferLiveHLS: false)
+            if let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId),
+               Date().timeIntervalSince(snapshot.resolvedAt) < PlaybackPreparer.imminentPlaybackMaxAge,
+               NextTrackPrimer.shared.isBuffering(videoId: nextId)
+            {
+                nearEndPrepareVerifiedVideoId = nextId
+                return
+            }
+        } else if remaining > 8 {
+            PlaybackPreparer.shared.refreshForHandoff(videoId: nextId, preferLiveHLS: false)
+            if let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId),
+               Date().timeIntervalSince(snapshot.resolvedAt) < PlaybackPreparer.handoffMaxAge,
+               NextTrackPrimer.shared.isUsable(videoId: nextId)
+            {
+                nearEndPrepareVerifiedVideoId = nextId
+                return
+            }
+        }
+        #endif
 
         let now = Date()
         if let last = lastNearEndPrepareCheckAt,
@@ -1815,15 +1875,25 @@ final class PlaybackController: ObservableObject {
         if PlaybackPreparer.shared.ensureCompletedAndValid(
             videoId: nextId,
             preferLiveHLS: false
-        ), let playback = PlaybackPreparer.shared.peekReady(videoId: nextId) {
-            NextTrackPrimer.shared.prime(videoId: nextId, playback: playback)
-            if NextTrackPrimer.shared.readyVideoId == nextId {
+        ), let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId) {
+            NextTrackPrimer.shared.prime(
+                videoId: nextId,
+                playback: snapshot.playback,
+                resolvedAt: snapshot.resolvedAt,
+                expireAt: snapshot.expireAt,
+                bufferAhead: bufferAhead
+            )
+            if NextTrackPrimer.shared.isUsable(videoId: nextId) {
                 nearEndPrepareVerifiedVideoId = nextId
             }
         } else if let currentId = nowPlaying?.videoId {
             nextPrepareScheduleTask?.cancel()
             nextPrepareScheduleTask = Task { [weak self] in
-                await self?.primeNextTrackIfPossible(videoId: nextId, currentId: currentId)
+                await self?.primeNextTrackIfPossible(
+                    videoId: nextId,
+                    currentId: currentId,
+                    bufferAhead: bufferAhead
+                )
             }
         }
     }
