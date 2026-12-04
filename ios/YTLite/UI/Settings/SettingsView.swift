@@ -330,30 +330,8 @@ struct SettingsView: View {
                     )
                 )
                 .tint(YTLiteColor.accent)
-                #if false
-                Toggle(
-                    isOn: Binding(
-                        get: { DebugPlaybackCacheStore.forceEnableMediaCache },
-                        set: { enabled in
-                            DebugPlaybackCacheStore.forceEnableMediaCache = enabled
-                            if !enabled {
-                                Task { await PlaybackMediaStore.shared.clearAll() }
-                            }
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Enable media cache (debug)")
-                        Text("Release builds never store streams")
-                        .font(YTLiteType.meta)
-                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                    }
-                }
-                #endif
             } header: {
                 Text("Debug")
-            } footer: {
-                Text("Debug-only. Media cache writes a local file after playback passes 10%.")
             }
             #elseif DEBUG
             Section {

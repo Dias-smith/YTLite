@@ -41,22 +41,16 @@ enum PlaybackStorePolicy {
         return "bin"
     }
 
-    /// iPhone Release never stores streams. iPhone Debug follows the debug switch.
-    /// Mac stores streams when its own switch is on.
+    /// iPhone never stores streams. Mac stores streams when its own switch is on.
     static var isMediaCachePolicyEnabled: Bool {
         #if targetEnvironment(macCatalyst)
         return MacPlaybackCacheStore.isEnabled
-        #elseif DEBUG
-        #if false
-        return DebugPlaybackCacheStore.forceEnableMediaCache
-        #endif
-        return false
         #else
         return false
         #endif
     }
 
-    /// iPhone Release always resolves a fresh stream. Mac and iPhone Debug may play a stored file.
+    /// iPhone always resolves a fresh stream. Mac may play a stored file.
     static var allowsDirectKickoffPlayback: Bool {
         isMediaCachePolicyEnabled
     }
@@ -424,7 +418,7 @@ enum MacPlaybackCacheStore {
         set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
     }
 
-    /// Playback progress, 5...100 in steps of 5, before an automatic download starts.
+    /// Playback progress, 5...100 in steps of 5, before the current song is saved.
     static var startPercent: Int {
         get { stepped(UserDefaults.standard.object(forKey: percentKey) == nil ? 10 : UserDefaults.standard.integer(forKey: percentKey), 5, 100, 5) }
         set { UserDefaults.standard.set(stepped(newValue, 5, 100, 5), forKey: percentKey) }
@@ -442,18 +436,4 @@ enum MacPlaybackCacheStore {
         return min(upper, max(lower, snapped))
     }
 }
-#endif
-
-#if DEBUG
-#if false
-/// DEBUG-only override so local media caching can be exercised without Remote Config.
-enum DebugPlaybackCacheStore {
-    private static let forceEnableKey = "debug.force_enable_media_cache.v1"
-
-    static var forceEnableMediaCache: Bool {
-        get { UserDefaults.standard.bool(forKey: forceEnableKey) }
-        set { UserDefaults.standard.set(newValue, forKey: forceEnableKey) }
-    }
-}
-#endif
 #endif

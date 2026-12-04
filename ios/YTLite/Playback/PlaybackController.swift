@@ -165,8 +165,8 @@ final class PlaybackController: ObservableObject {
     /// Throttle History progress writes (Android ticks every 1s; SwiftData is coarser).
     private var lastHistoryProgressPersistAt: Date = .distantPast
     private var lastHistoryProgressVideoId: String?
-    #if DEBUG || targetEnvironment(macCatalyst)
-    /// Progressive stream eligible for local persistence after the watch threshold.
+    #if targetEnvironment(macCatalyst)
+    /// Progressive URL open for the song that is playing, so a Mac download can reuse it.
     private struct PlaybackStoreContext {
         let videoId: String
         let streamURL: URL
@@ -174,6 +174,7 @@ final class PlaybackController: ObservableObject {
         let mimeType: String
     }
     private var playbackStoreContext: PlaybackStoreContext?
+    /// Set once the current song has passed the Mac save threshold, or is already a local file.
     private var playbackStoreThresholdMet = false
     #endif
     /// Caps auto-skip loops when every track in the queue fails.
@@ -882,7 +883,7 @@ final class PlaybackController: ObservableObject {
         AppAnalytics.playRequest(videoId: item.videoId, source: analyticsPlaySource)
         analyticsResolveStartedAt = PlayProbe.now()
         clearHLSQualityState()
-        #if DEBUG || targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst)
         playbackStoreContext = nil
         playbackStoreThresholdMet = false
         #endif
@@ -965,7 +966,7 @@ final class PlaybackController: ObservableObject {
                     }
                     lastError = nil
                     playingFromPrepare = false
-                    #if DEBUG || targetEnvironment(macCatalyst)
+                    #if targetEnvironment(macCatalyst)
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = true
                     #endif
@@ -990,7 +991,7 @@ final class PlaybackController: ObservableObject {
                     PlayProbe.log("play.ok", videoId: expectedVideoId, "source=import")
                     return
                 }
-                #if DEBUG || targetEnvironment(macCatalyst)
+                #if targetEnvironment(macCatalyst)
                 if !preferLiveHLS,
                    PlaybackStorePolicy.allowsDirectKickoffPlayback,
                    let localFileURL = await PlaybackMediaStore.shared.localFileURL(videoId: expectedVideoId)
@@ -1098,8 +1099,7 @@ final class PlaybackController: ObservableObject {
                 captionTracks = playback.captionTracks
                 refreshSubscribeState()
 
-                #if DEBUG || targetEnvironment(macCatalyst)
-                // A stored file is a playback source on Mac and in iPhone Debug. iPhone Release uses the URL just resolved.
+                #if targetEnvironment(macCatalyst)
                 if !preferLiveHLS,
                    PlaybackStorePolicy.allowsDirectKickoffPlayback,
                    let localFileURL = await PlaybackMediaStore.shared.localFileURL(videoId: expectedVideoId)
@@ -1152,13 +1152,9 @@ final class PlaybackController: ObservableObject {
                     videoId: expectedVideoId,
                     "\(playback.preferredStreamDescription()) \(PlayProbe.streamSummary(url: url)) prepare=\(usedPrepare) prime=\(primedPlayerItem != nil)"
                 )
-                #if DEBUG || targetEnvironment(macCatalyst)
                 #if targetEnvironment(macCatalyst)
                 let progressive = PlaybackFormatSelector.select(formats: playback.formats, preferVideo: true)
                     ?? PlaybackFormatSelector.select(formats: playback.formats, preferVideo: false)
-                #else
-                let progressive = PlaybackFormatSelector.select(formats: playback.formats, preferVideo: true)
-                #endif
                 if let fmt = progressive, url == fmt.url {
                     playbackStoreContext = PlaybackStoreContext(
                         videoId: expectedVideoId,
@@ -1742,8 +1738,8 @@ final class PlaybackController: ObservableObject {
     }
     #endif
 
-    #if DEBUG || targetEnvironment(macCatalyst)
-    /// ***
+    #if targetEnvironment(macCatalyst)
+    /// Save the song that is playing once it passes the Mac progress setting.
     private func checkPlaybackStoreThreshold(position: Double, duration: Double?) {
         guard PlaybackStorePolicy.allowsDirectKickoffPlayback,
               !playbackStoreThresholdMet,
@@ -1752,7 +1748,7 @@ final class PlaybackController: ObservableObject {
               duration.isFinite,
               duration > 0,
               position.isFinite,
-              Self.hasMetKickoffCacheGate(position: position, duration: duration),
+              position / duration >= Double(MacPlaybackCacheStore.startPercent) / 100,
               let ctx = playbackStoreContext,
               ctx.videoId == nowPlaying?.videoId,
               PlaybackStorePolicy.isStorableDuration(seconds: duration)
@@ -1780,17 +1776,15 @@ final class PlaybackController: ObservableObject {
             let cached = await PlaybackMediaStore.shared.cachedSnapshots()
             await MainActor.run {
                 self.libraryStore?.syncOfflinePlaylist(cached: cached)
-                #if targetEnvironment(macCatalyst)
                 if saved {
                     MacCachedMediaIndex.shared.includeSaved([videoId])
                 }
-                #endif
                 self.applyCachedCoverToNowPlayingIfNeeded(videoId: videoId)
             }
         }
     }
 
-    /// Swap remote artwork for the durable on-disk cover once kickoff cache finishes.
+    /// Swap remote artwork for the on-disk cover once the Mac save finishes.
     private func applyCachedCoverToNowPlayingIfNeeded(videoId: String) {
         guard nowPlaying?.videoId == videoId,
               let cover = PlaybackCachedCover.resolveURL(videoId: videoId),
@@ -1810,16 +1804,6 @@ final class PlaybackController: ObservableObject {
         loadArtworkIfNeeded(for: updated)
         updateNowPlayingInfo()
         publishPhoneWidgetSnapshot(force: true)
-    }
-
-    /// Automatic save starts once playback passes the user's progress threshold.
-    private static func hasMetKickoffCacheGate(position: Double, duration: Double) -> Bool {
-        #if targetEnvironment(macCatalyst)
-        let fraction = Double(MacPlaybackCacheStore.startPercent) / 100
-        #else
-        let fraction = 0.1
-        #endif
-        return position / duration >= fraction
     }
     #endif
 
@@ -2617,7 +2601,7 @@ final class PlaybackController: ObservableObject {
                     let position = time.seconds.isFinite ? time.seconds : 0
                     self.progress.setPosition(position)
                     self.checkNextPrepareNearEnd(position: position, duration: duration)
-                    #if DEBUG || targetEnvironment(macCatalyst)
+                    #if targetEnvironment(macCatalyst)
                     self.checkPlaybackStoreThreshold(position: position, duration: duration)
                     #endif
                     self.persistHistoryProgressIfNeeded(force: false)
