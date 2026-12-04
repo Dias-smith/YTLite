@@ -1450,6 +1450,10 @@ final class PlaybackController: ObservableObject {
                 "source=prime \(PlayProbe.streamSummary(url: assetURL))"
             )
         }
+        handoffProbe(
+            "play.item",
+            "video=\(nowPlaying?.videoId ?? "-") resume=\(resumePlaying) \(handoffItemSummary(avItem))"
+        )
         observePlayerItem(avItem, videoId: nowPlaying?.videoId)
         if let player {
             player.replaceCurrentItem(with: avItem)
@@ -1833,6 +1837,17 @@ final class PlaybackController: ObservableObject {
 
         let nextId = next.videoId
         let remaining = duration - position
+        if remaining <= 32 {
+            struct HandoffNearEndLog { static var last = Date.distantPast }
+            let now = Date()
+            if now.timeIntervalSince(HandoffNearEndLog.last) > 2 {
+                HandoffNearEndLog.last = now
+                handoffProbe(
+                    "nearEnd",
+                    "remaining=\(Int(remaining)) pos=\(Int(position)) dur=\(Int(duration)) next=\(nextId) \(handoffItemSummary(player?.currentItem))"
+                )
+            }
+        }
         #if targetEnvironment(macCatalyst)
         let bufferAhead = false
         if NextTrackPrimer.shared.isUsable(videoId: nextId) {
@@ -1919,6 +1934,11 @@ final class PlaybackController: ObservableObject {
                 guard let self else { return }
                 // Ignore callbacks that still belong to a previous track.
                 if let expectedVideoId, self.nowPlaying?.videoId != expectedVideoId { return }
+                let waiting = player.reasonForWaitingToPlay?.rawValue ?? "-"
+                self.handoffProbe(
+                    "timeControl",
+                    "status=\(player.timeControlStatus.rawValue) waiting=\(waiting) wantPlay=\(self.isPlaying) buffering=\(self.isBuffering) \(self.handoffItemSummary(player.currentItem))"
+                )
                 switch player.timeControlStatus {
                 case .playing:
                     self.externalPauseSyncTask?.cancel()
@@ -2704,11 +2724,48 @@ final class PlaybackController: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             Task { @MainActor in
-                self?.handlePlaybackEnded()
+                guard let self else { return }
+                // The muted preload player also owns an item. Only the item
+                // actually playing should advance the queue.
+                let ended = note.object as? AVPlayerItem
+                let isCurrent = ended === self.player?.currentItem
+                self.handoffProbe(
+                    "end.notify",
+                    "isCurrent=\(isCurrent) rate=\(self.player?.rate ?? -1) \(self.handoffItemSummary(ended))"
+                )
+                guard isCurrent else { return }
+                self.handlePlaybackEnded()
             }
         }
+    }
+
+    /// Diagnostic only. Filter Console with `YTLite.Handoff`.
+    private func handoffProbe(_ stage: String, _ detail: String) {
+        let videoId = nowPlaying?.videoId ?? "-"
+        print("[YTLite.Handoff] [\(stage)] id=\(videoId) \(detail)")
+    }
+
+    private func handoffItemSummary(_ item: AVPlayerItem?) -> String {
+        guard let item else { return "item=nil" }
+        let pos = item.currentTime().seconds
+        let dur = item.duration.seconds
+        let loaded = item.loadedTimeRanges.map { value -> String in
+            let range = value.timeRangeValue
+            let start = range.start.seconds
+            let end = start + range.duration.seconds
+            return String(format: "%.1f-%.1f", start, end)
+        }.joined(separator: ",")
+        let error = (item.error as NSError?).map { "\($0.domain)/\($0.code)" } ?? "-"
+        return String(
+            format: "pos=%.2f dur=%.2f status=%d loaded=[%@] err=%@",
+            pos,
+            dur,
+            item.status.rawValue,
+            loaded,
+            error
+        )
     }
 
     /// Android `GlobalPlaybackViewModel.handlePlaybackEnded`.
@@ -2730,6 +2787,10 @@ final class PlaybackController: ObservableObject {
     }
 
     private func advanceAfterPlaybackEnded() {
+        handoffProbe(
+            "end.advance",
+            "index=\(queueIndex)/\(queue.count) repeat=\(repeatMode.rawValue) buffering=\(isBuffering) \(handoffItemSummary(player?.currentItem))"
+        )
         if repeatMode == .one {
             seek(to: 0)
             isPlaying = true

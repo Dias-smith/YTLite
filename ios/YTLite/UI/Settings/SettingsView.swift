@@ -329,6 +329,8 @@ struct SettingsView: View {
                         set: { vip.debugForceVip = $0 }
                     )
                 )
+                .tint(YTLiteColor.accent)
+                #if false
                 Toggle(
                     isOn: Binding(
                         get: { DebugPlaybackCacheStore.forceEnableMediaCache },
@@ -347,7 +349,7 @@ struct SettingsView: View {
                         .foregroundStyle(YTLiteColor.onSurfaceVariant)
                     }
                 }
-                .tint(YTLiteColor.accent)
+                #endif
             } header: {
                 Text("Debug")
             } footer: {

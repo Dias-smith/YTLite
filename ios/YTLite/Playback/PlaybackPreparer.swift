@@ -14,13 +14,18 @@ final class PlaybackPreparer {
     private static let refreshAge: TimeInterval = 150
     /// In the final minute, replace a resolve older than this so handoff does not open a nearly expired URL.
     static let handoffMaxAge: TimeInterval = 150
-    /// A resolve newer than this was just fetched for the end-of-track buffer.
-    static let imminentPlaybackMaxAge: TimeInterval = 12
+    /// In the last 30 seconds, refresh a URL older than this once, then keep it and its buffer.
+    /// Longer than that window so a fresh resolve is not thrown away before the song ends.
+    static let imminentPlaybackMaxAge: TimeInterval = 60
+    /// Give up on an in-flight prepare when playback actually needs a URL.
+    private static let consumeWait: TimeInterval = 2
+    /// A background resolve still running after this is replaced.
+    private static let stuckResolveAge: TimeInterval = 8
     /// Refuse URLs that expire within this margin.
     static let expireSafetyMargin: TimeInterval = 90
 
     private enum Entry {
-        case loading(UUID, Task<VideoPlayback?, Never>)
+        case loading(UUID, Task<VideoPlayback?, Never>, startedAt: Date, fallback: Stored?)
         case ready(Stored)
     }
 
@@ -43,12 +48,21 @@ final class PlaybackPreparer {
         if case .loading = entries[videoId] {
             return
         }
+        startResolve(videoId: videoId, fallback: nil, preferLiveHLS: preferLiveHLS)
+    }
+
+    /// Begin a resolve. `fallback` stays readable until this attempt succeeds.
+    private func startResolve(videoId: String, fallback: Stored?, preferLiveHLS: Bool) {
+        if case .loading(_, let existing, _, _) = entries[videoId] {
+            existing.cancel()
+        }
         PlayProbe.log(
             "prepare.start",
             videoId: videoId,
-            "\(preferLiveHLS ? "liveHLS" : "vod") \(PlayProbe.concurrencySnapshot())"
+            "\(preferLiveHLS ? "liveHLS" : "vod") fallback=\(fallback == nil ? 0 : 1) \(PlayProbe.concurrencySnapshot())"
         )
         let requestId = UUID()
+        let startedAt = Date()
         let task = Task { () -> VideoPlayback? in
             do {
                 let playback = try await Self.resolveWithRetry(
@@ -63,9 +77,11 @@ final class PlaybackPreparer {
                     expireAt: expireAt
                 )
                 await MainActor.run {
-                    // Only store if this entry is still our in-flight request.
-                    if case .loading(let id, _) = self.entries[videoId], id == requestId {
-                        self.entries[videoId] = .ready(stored)
+                    guard case .loading(let id, _, _, let kept) = self.entries[videoId], id == requestId else { return }
+                    self.entries[videoId] = .ready(stored)
+                    // Drop the buffer that still points at the previous URL.
+                    if kept != nil {
+                        NextTrackPrimer.shared.invalidate(videoId: videoId)
                     }
                 }
                 PlayProbe.log(
@@ -79,21 +95,23 @@ final class PlaybackPreparer {
             } catch {
                 PlayProbe.log("prepare.fail", videoId: videoId, error.localizedDescription)
                 await MainActor.run {
-                    if case .loading(let id, _) = self.entries[videoId], id == requestId {
+                    guard case .loading(let id, _, _, let kept) = self.entries[videoId], id == requestId else { return }
+                    if let kept, self.isFresh(kept) {
+                        self.entries[videoId] = .ready(kept)
+                        PlayProbe.log("prepare.restore", videoId: videoId, "refresh failed")
+                    } else {
                         self.entries.removeValue(forKey: videoId)
                     }
                 }
                 return nil
             }
         }
-        entries[videoId] = .loading(requestId, task)
+        entries[videoId] = .loading(requestId, task, startedAt: startedAt, fallback: fallback)
     }
 
     /// Non-destructive read of a fresh ready entry (for AVPlayerItem prime).
     func peekReady(videoId: String) -> VideoPlayback? {
-        guard !videoId.isEmpty else { return nil }
-        guard case .ready(let stored) = entries[videoId], isFresh(stored) else { return nil }
-        return stored.playback
+        readySnapshot(videoId: videoId)?.playback
     }
 
     /// Wait until resolve finishes without consuming the store entry.
@@ -103,8 +121,16 @@ final class PlaybackPreparer {
         switch entry {
         case .ready(let stored):
             return isFresh(stored) ? stored.playback : nil
-        case .loading(_, let task):
-            guard let playback = await task.value else { return nil }
+        case .loading(_, let task, _, let fallback):
+            if let fallback, isFresh(fallback) {
+                return fallback.playback
+            }
+            guard let playback = await Self.awaitLoading(
+                task,
+                timeout: Self.consumeWait,
+                videoId: videoId,
+                cancelOnTimeout: false
+            ) else { return nil }
             if case .ready(let stored) = entries[videoId] {
                 return isFresh(stored) ? stored.playback : nil
             }
@@ -133,9 +159,19 @@ final class PlaybackPreparer {
             }
             PlayProbe.log("prepare.stale", videoId: videoId, "ready")
             return nil
-        case .loading(_, let task):
+        case .loading(_, let task, _, let fallback):
+            if let fallback, isFresh(fallback) {
+                task.cancel()
+                PlayProbe.log("prepare.hit", videoId: videoId, "fallback")
+                return fallback.playback
+            }
             PlayProbe.log("prepare.await", videoId: videoId)
-            guard let playback = await task.value else {
+            guard let playback = await Self.awaitLoading(
+                task,
+                timeout: Self.consumeWait,
+                videoId: videoId,
+                cancelOnTimeout: true
+            ) else {
                 PlayProbe.log("prepare.miss", videoId: videoId, "await nil")
                 return nil
             }
@@ -153,7 +189,16 @@ final class PlaybackPreparer {
     /// Metadata for a fresh ready entry, including when the URL was resolved.
     func readySnapshot(videoId: String) -> (playback: VideoPlayback, resolvedAt: Date, expireAt: Date?)? {
         guard !videoId.isEmpty else { return nil }
-        guard case .ready(let stored) = entries[videoId], isFresh(stored) else { return nil }
+        let stored: Stored?
+        switch entries[videoId] {
+        case .ready(let ready):
+            stored = ready
+        case .loading(_, _, _, let fallback):
+            stored = fallback
+        case .none:
+            stored = nil
+        }
+        guard let stored, isFresh(stored) else { return nil }
         return (stored.playback, stored.resolvedAt, stored.expireAt)
     }
 
@@ -172,18 +217,20 @@ final class PlaybackPreparer {
             videoId: videoId,
             "age=\(Int(age))s fresh=\(isFresh(stored))"
         )
-        entries.removeValue(forKey: videoId)
-        NextTrackPrimer.shared.invalidate(videoId: videoId)
-        prepare(videoId: videoId, preferLiveHLS: preferLiveHLS)
+        let fallback = isFresh(stored) ? stored : nil
+        startResolve(videoId: videoId, fallback: fallback, preferLiveHLS: preferLiveHLS)
     }
 
-    /// Last-minute handoff: drop a resolve that is too old to open, then resolve again.
-    /// No-op while a refresh is already in flight or the current URL is still new.
+    /// Last-minute handoff: replace a resolve that is too old to open.
+    /// The previous URL stays available until the new one succeeds.
     func refreshForHandoff(videoId: String, preferLiveHLS: Bool = false) {
         #if targetEnvironment(macCatalyst)
         return
         #endif
         guard !videoId.isEmpty else { return }
+        if replaceStuckLoad(videoId: videoId, preferLiveHLS: preferLiveHLS, log: "prepare.handoff.stuck") {
+            return
+        }
         if case .loading = entries[videoId] { return }
         if case .ready(let stored) = entries[videoId] {
             let age = Date().timeIntervalSince(stored.resolvedAt)
@@ -193,12 +240,15 @@ final class PlaybackPreparer {
                 videoId: videoId,
                 "age=\(Int(age))s"
             )
-            entries.removeValue(forKey: videoId)
-            NextTrackPrimer.shared.invalidate(videoId: videoId)
-        } else {
-            PlayProbe.log("prepare.handoff", videoId: videoId, "missing")
+            startResolve(
+                videoId: videoId,
+                fallback: isFresh(stored) ? stored : nil,
+                preferLiveHLS: preferLiveHLS
+            )
+            return
         }
-        prepare(videoId: videoId, preferLiveHLS: preferLiveHLS)
+        PlayProbe.log("prepare.handoff", videoId: videoId, "missing")
+        startResolve(videoId: videoId, fallback: nil, preferLiveHLS: preferLiveHLS)
     }
 
     /// Last few seconds: fetch a new URL so the player can buffer the next opening
@@ -208,6 +258,9 @@ final class PlaybackPreparer {
         return
         #endif
         guard !videoId.isEmpty else { return }
+        if replaceStuckLoad(videoId: videoId, preferLiveHLS: preferLiveHLS, log: "prepare.imminent.stuck") {
+            return
+        }
         if case .loading = entries[videoId] { return }
         if case .ready(let stored) = entries[videoId] {
             let age = Date().timeIntervalSince(stored.resolvedAt)
@@ -217,12 +270,26 @@ final class PlaybackPreparer {
                 videoId: videoId,
                 "age=\(Int(age))s"
             )
-            entries.removeValue(forKey: videoId)
-            NextTrackPrimer.shared.invalidate(videoId: videoId)
-        } else {
-            PlayProbe.log("prepare.imminent", videoId: videoId, "missing")
+            startResolve(
+                videoId: videoId,
+                fallback: isFresh(stored) ? stored : nil,
+                preferLiveHLS: preferLiveHLS
+            )
+            return
         }
-        prepare(videoId: videoId, preferLiveHLS: preferLiveHLS)
+        PlayProbe.log("prepare.imminent", videoId: videoId, "missing")
+        startResolve(videoId: videoId, fallback: nil, preferLiveHLS: preferLiveHLS)
+    }
+
+    /// Cancel a resolve that has been running too long and start another, keeping any usable URL.
+    private func replaceStuckLoad(videoId: String, preferLiveHLS: Bool, log: String) -> Bool {
+        guard case .loading(_, let task, let startedAt, let fallback) = entries[videoId] else { return false }
+        let age = Date().timeIntervalSince(startedAt)
+        guard age >= Self.stuckResolveAge else { return false }
+        PlayProbe.log(log, videoId: videoId, "age=\(Int(age))s")
+        task.cancel()
+        startResolve(videoId: videoId, fallback: fallback, preferLiveHLS: preferLiveHLS)
+        return true
     }
 
     /// Near-end health check. Returns true only when resolve has completed and
@@ -240,7 +307,11 @@ final class PlaybackPreparer {
         }
 
         switch entry {
-        case .loading:
+        case .loading(_, _, _, let fallback):
+            if let fallback, isFresh(fallback) {
+                PlayProbe.log("prepare.near_end.valid", videoId: videoId, "fallback")
+                return true
+            }
             PlayProbe.log("prepare.near_end.pending", videoId: videoId)
             return false
         case .ready(let stored):
@@ -257,7 +328,7 @@ final class PlaybackPreparer {
     }
 
     func invalidate(videoId: String) {
-        if case .loading(_, let task) = entries.removeValue(forKey: videoId) {
+        if case .loading(_, let task, _, _) = entries.removeValue(forKey: videoId) {
             task.cancel()
         }
         // Prime can outlive the resolve store entry after it was consumed.
@@ -275,7 +346,7 @@ final class PlaybackPreparer {
 
     func clear() {
         for (_, entry) in entries {
-            if case .loading(_, let task) = entry {
+            if case .loading(_, let task, _, _) = entry {
                 task.cancel()
             }
         }
@@ -322,6 +393,43 @@ final class PlaybackPreparer {
             }
         }
         return nil
+    }
+
+    private enum LoadRace {
+        case value(VideoPlayback?)
+        case timeout
+    }
+
+    /// Wait for a prepare that has no usable URL yet. Playback must not sit on a stuck bridge.
+    private static func awaitLoading(
+        _ task: Task<VideoPlayback?, Never>,
+        timeout: TimeInterval,
+        videoId: String,
+        cancelOnTimeout: Bool
+    ) async -> VideoPlayback? {
+        let winner: LoadRace = await withTaskGroup(of: LoadRace.self) { group in
+            group.addTask {
+                let value = await task.value
+                return .value(value)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return .timeout
+            }
+            let first = await group.next() ?? .timeout
+            group.cancelAll()
+            return first
+        }
+        switch winner {
+        case .value(let playback):
+            return playback
+        case .timeout:
+            if cancelOnTimeout {
+                task.cancel()
+            }
+            PlayProbe.log("prepare.await.timeout", videoId: videoId, "sec=\(Int(timeout))")
+            return nil
+        }
     }
 
     private static func resolveWithRetry(

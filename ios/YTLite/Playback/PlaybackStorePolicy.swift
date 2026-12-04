@@ -47,7 +47,10 @@ enum PlaybackStorePolicy {
         #if targetEnvironment(macCatalyst)
         return MacPlaybackCacheStore.isEnabled
         #elseif DEBUG
+        #if false
         return DebugPlaybackCacheStore.forceEnableMediaCache
+        #endif
+        return false
         #else
         return false
         #endif
@@ -442,6 +445,7 @@ enum MacPlaybackCacheStore {
 #endif
 
 #if DEBUG
+#if false
 /// DEBUG-only override so local media caching can be exercised without Remote Config.
 enum DebugPlaybackCacheStore {
     private static let forceEnableKey = "debug.force_enable_media_cache.v1"
@@ -451,4 +455,5 @@ enum DebugPlaybackCacheStore {
         set { UserDefaults.standard.set(newValue, forKey: forceEnableKey) }
     }
 }
+#endif
 #endif

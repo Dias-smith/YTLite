@@ -150,17 +150,21 @@ final class NextTrackPrimer {
     }
 
     /// Take a primed item for immediate playback. Clears the store entry.
+    /// The preload player must not hand over its current item: an AVPlayerItem
+    /// cannot belong to two players, and Release crashes when the song ends
+    /// and that item is moved onto the main player.
     func consume(videoId: String) -> Prepared? {
         guard let prepared, prepared.videoId == videoId else { return nil }
-        defer {
-            if self.preloadPlayer?.currentItem === prepared.playerItem {
-                self.preloadPlayer?.replaceCurrentItem(with: nil)
-            }
-            self.prepared = nil
-            cancelPrimeTask()
-            primingVideoId = nil
+        let item = prepared.playerItem
+        self.prepared = nil
+        cancelPrimeTask()
+        primingVideoId = nil
+
+        let wasPreloading = preloadPlayer?.currentItem === item
+        if wasPreloading {
+            preloadPlayer?.replaceCurrentItem(with: nil)
         }
-        if prepared.playerItem.status == .failed {
+        if item.status == .failed {
             PlayProbe.log("prime.miss", videoId: videoId, "item failed")
             return nil
         }
@@ -176,12 +180,29 @@ final class NextTrackPrimer {
             )
             return nil
         }
+        let playbackItem: AVPlayerItem
+        if wasPreloading {
+            playbackItem = AVPlayerItem(asset: item.asset)
+            playbackItem.preferredForwardBufferDuration = item.preferredForwardBufferDuration
+        } else {
+            playbackItem = item
+        }
         PlayProbe.log(
             "prime.hit",
             videoId: videoId,
-            "status=\(Self.statusLabel(prepared.playerItem.status))"
+            "status=\(Self.statusLabel(item.status)) preloaded=\(wasPreloading)"
         )
-        return prepared
+        let pos = item.currentTime().seconds
+        let dur = item.duration.seconds
+        print("[YTLite.Handoff] [prime.consume] id=\(videoId) preloaded=\(wasPreloading) status=\(Self.statusLabel(item.status)) pos=\(pos) dur=\(dur)")
+        return Prepared(
+            videoId: prepared.videoId,
+            playback: prepared.playback,
+            url: prepared.url,
+            playerItem: playbackItem,
+            resolvedAt: prepared.resolvedAt,
+            expireAt: prepared.expireAt
+        )
     }
 
     func invalidate(videoId: String) {
@@ -234,6 +255,7 @@ final class NextTrackPrimer {
         player.pause()
         let summary = (item.asset as? AVURLAsset).map { PlayProbe.streamSummary(url: $0.url) } ?? "host=-"
         PlayProbe.log("prime.buffer", videoId: prepared?.videoId, summary)
+        print("[YTLite.Handoff] [prime.buffer] id=\(prepared?.videoId ?? "-") \(summary)")
     }
 
     private func stopBuffering() {
