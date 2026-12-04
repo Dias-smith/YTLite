@@ -63,6 +63,26 @@ final class PlaybackController: ObservableObject {
 
     /// App-relative AVPlayer volume 0…1 (Watch remote + local). Multiplies with system output volume.
     @Published private(set) var playerVolume: Float = 1.0
+    /// True when the current item has itag 141, 140, or 139, so the overlay can offer a switch.
+    @Published private(set) var canToggleAudioVideo = false
+    /// True while the open stream is the pure-audio toggle choice. The surface shows the cover.
+    @Published private(set) var playsAudioOnly = false
+    /// Session choice. The overlay icon shows video while this is on.
+    @Published private(set) var prefersAudio = false
+    private var resolvedFormats: [StreamFormat] = []
+    private var resolvedHLSManifestURL: URL?
+    /// Position to restore if an audio open ends before the song has actually played.
+    private var audioResumePosition: Double = 0
+    /// Seek applied only after the audio item reports a real duration.
+    private var pendingAudioSeek: Double?
+    /// Immediate end notifications while the audio container duration is still wrong.
+    private var spuriousAudioEndCount = 0
+    /// Which 141/140/139 candidate is open. The next one is tried before giving up.
+    private var audioCandidateIndex = 0
+    /// Kept alive for the current audio item. AVAssetResourceLoader does not retain its delegate.
+    private var audioLoader: AudioResourceLoader?
+    /// Bumped on every item swap so a stale audio restart cannot seek the next item.
+    private var audioRecoveryGeneration = 0
 
     /// Forwards to `progress` without publishing on this object.
     var positionSeconds: Double {
@@ -883,6 +903,13 @@ final class PlaybackController: ObservableObject {
         AppAnalytics.playRequest(videoId: item.videoId, source: analyticsPlaySource)
         analyticsResolveStartedAt = PlayProbe.now()
         clearHLSQualityState()
+        resolvedFormats = []
+        resolvedHLSManifestURL = nil
+        canToggleAudioVideo = false
+        playsAudioOnly = false
+        pendingAudioSeek = nil
+        spuriousAudioEndCount = 0
+        audioResumePosition = 0
         #if targetEnvironment(macCatalyst)
         playbackStoreContext = nil
         playbackStoreThresholdMet = false
@@ -992,7 +1019,8 @@ final class PlaybackController: ObservableObject {
                     return
                 }
                 #if targetEnvironment(macCatalyst)
-                if !preferLiveHLS,
+                if !prefersAudio,
+                   !preferLiveHLS,
                    PlaybackStorePolicy.allowsDirectKickoffPlayback,
                    let localFileURL = await PlaybackMediaStore.shared.localFileURL(videoId: expectedVideoId)
                 {
@@ -1031,17 +1059,30 @@ final class PlaybackController: ObservableObject {
                     refreshFavoriteState()
                     persistSession(immediate: true)
                     PlayProbe.log("play.ok", videoId: expectedVideoId, "source=\(SaltedLiteral.probeLocalSource)")
+                    if let playback = try? await resolvePlaybackWithRetry(
+                        videoId: expectedVideoId,
+                        preferLiveHLS: preferLiveHLS
+                    ) {
+                        guard generation == resolveGeneration,
+                              !Task.isCancelled,
+                              isCurrentResolveTarget(expectedVideoId)
+                        else { return }
+                        storeResolvedFormats(playback)
+                        playsAudioOnly = false
+                    }
                     return
                 }
                 #endif
                 let playback: VideoPlayback
                 var usedPrepare = false
                 var primedPlayerItem: AVPlayerItem?
+                var primedURL: URL?
                 if canConsumePrepare,
                    let primed = NextTrackPrimer.shared.consume(videoId: expectedVideoId)
                 {
                     playback = primed.playback
                     primedPlayerItem = primed.playerItem
+                    primedURL = primed.url
                     usedPrepare = true
                     // Drop resolve store; playback metadata came from the prime bundle.
                     PlaybackPreparer.shared.invalidate(videoId: expectedVideoId)
@@ -1098,9 +1139,17 @@ final class PlaybackController: ObservableObject {
                 patchCurrentQueueItem(from: playing)
                 captionTracks = playback.captionTracks
                 refreshSubscribeState()
+                storeResolvedFormats(playback)
+                let useAudio = prefersAudio && canToggleAudioVideo
+                playsAudioOnly = useAudio
+                if useAudio {
+                    audioResumePosition = pendingSeekSeconds > 1 ? pendingSeekSeconds : 0
+                    spuriousAudioEndCount = 0
+                }
 
                 #if targetEnvironment(macCatalyst)
-                if !preferLiveHLS,
+                if !useAudio,
+                   !preferLiveHLS,
                    PlaybackStorePolicy.allowsDirectKickoffPlayback,
                    let localFileURL = await PlaybackMediaStore.shared.localFileURL(videoId: expectedVideoId)
                 {
@@ -1136,7 +1185,13 @@ final class PlaybackController: ObservableObject {
                 }
                 #endif
 
-                guard let url = playback.preferredStreamURL(preferVideo: true)
+                let audioFormat = PlaybackFormatSelector.selectToggleAudio(in: playback.formats)
+                if useAudio {
+                    audioCandidateIndex = 0
+                }
+                let audioURL = audioFormat.map { PlaybackFormatSelector.directFileURL($0.url) }
+                guard let url = (useAudio ? audioURL : nil)
+                    ?? playback.preferredStreamURL(preferVideo: true)
                     ?? playback.preferredStreamURL(preferVideo: false)
                 else {
                     PlayProbe.log(
@@ -1152,6 +1207,12 @@ final class PlaybackController: ObservableObject {
                     videoId: expectedVideoId,
                     "\(playback.preferredStreamDescription()) \(PlayProbe.streamSummary(url: url)) prepare=\(usedPrepare) prime=\(primedPlayerItem != nil)"
                 )
+                if useAudio {
+                    handoffProbe(
+                        "audio.open",
+                        "song-start itag=\(audioFormat?.itag ?? -1) urlItag=\(PlaybackFormatSelector.queryItag(url) ?? -1) \(audioCandidateSummary()) \(PlayProbe.streamSummary(url: url))"
+                    )
+                }
                 #if targetEnvironment(macCatalyst)
                 let progressive = PlaybackFormatSelector.select(formats: playback.formats, preferVideo: true)
                     ?? PlaybackFormatSelector.select(formats: playback.formats, preferVideo: false)
@@ -1176,7 +1237,7 @@ final class PlaybackController: ObservableObject {
                     preparePlaybackRetryUsed = false
                 }
                 let source: String
-                if primedPlayerItem != nil {
+                if primedPlayerItem != nil, primedURL == url {
                     source = "prime"
                 } else if usedPrepare {
                     source = "prepare"
@@ -1190,7 +1251,9 @@ final class PlaybackController: ObservableObject {
                     videoId: expectedVideoId,
                     "source=\(source) host=\(host) \(PlayProbe.streamSummary(url: url))"
                 )
-                if let primedPlayerItem {
+                if useAudio, let audioRemote = audioFormat?.url {
+                    play(url: playableAudioURL(PlaybackFormatSelector.directFileURL(audioRemote)))
+                } else if let primedPlayerItem, primedURL == url {
                     probeMarkStreamOpen(url: url, source: source)
                     PlayProbe.log(
                         "stream.open",
@@ -1211,7 +1274,14 @@ final class PlaybackController: ObservableObject {
                 let seekTo = pendingSeekSeconds
                 pendingSeekSeconds = 0
                 if seekTo > 1 {
-                    seek(to: seekTo)
+                    if playsAudioOnly {
+                        pendingAudioSeek = seekTo
+                        if let item = player?.currentItem {
+                            applyPendingAudioSeek(on: item)
+                        }
+                    } else {
+                        seek(to: seekTo)
+                    }
                 }
                 onPlaybackStarted?(playing)
                 refreshFavoriteState()
@@ -1376,6 +1446,100 @@ final class PlaybackController: ObservableObject {
         play(url: url, resumePlaying: true, seekTo: nil)
     }
 
+    /// Switch the current item between muxed video and pure audio 141, then 140, then 139.
+    func toggleAudioVideo() {
+        guard canToggleAudioVideo else { return }
+        let wasPlaying = isPlaying
+        let position = positionSeconds
+        if prefersAudio || playsAudioOnly {
+            guard let url = videoPlaybackURL() else {
+                handoffProbe("audio.toggle", "to=video failed no video url")
+                return
+            }
+            prefersAudio = false
+            playsAudioOnly = false
+            pendingAudioSeek = nil
+            handoffProbe(
+                "audio.toggle",
+                "to=video pos=\(Int(position)) \(PlayProbe.streamSummary(url: url))"
+            )
+            isBuffering = true
+            play(url: url, resumePlaying: wasPlaying, seekTo: position > 1 ? position : nil)
+        } else {
+            audioCandidateIndex = 0
+            audioResumePosition = position
+            spuriousAudioEndCount = 0
+            guard openAudioCandidate(index: 0, resume: wasPlaying, position: position) else {
+                handoffProbe("audio.toggle", "to=audio failed \(audioCandidateSummary())")
+                return
+            }
+        }
+        reprimeNextTrackForCurrentMode()
+    }
+
+    private func audioCandidateSummary() -> String {
+        let rows = PlaybackFormatSelector.audioToggleCandidates(in: resolvedFormats).map { format in
+            let url = PlaybackFormatSelector.directFileURL(format.url)
+            return "itag=\(format.itag) audioOnly=\(format.isAudioOnly) urlItag=\(PlaybackFormatSelector.queryItag(url) ?? -1) mime=\(format.mimeType.prefix(32))"
+        }
+        return "count=\(rows.count) \(rows.joined(separator: " | "))"
+    }
+
+    @discardableResult
+    private func openAudioCandidate(index: Int, resume: Bool, position: Double) -> Bool {
+        let candidates = PlaybackFormatSelector.audioToggleCandidates(in: resolvedFormats)
+        guard candidates.indices.contains(index) else { return false }
+        let format = candidates[index]
+        let remote = PlaybackFormatSelector.directFileURL(format.url)
+        audioCandidateIndex = index
+        prefersAudio = true
+        playsAudioOnly = true
+        spuriousAudioEndCount = 0
+        handoffProbe(
+            "audio.open",
+            "index=\(index)/\(candidates.count) itag=\(format.itag) audioOnly=\(format.isAudioOnly) urlItag=\(PlaybackFormatSelector.queryItag(remote) ?? -1) mime=\(format.mimeType.prefix(40)) pos=\(Int(position)) \(PlayProbe.streamSummary(url: remote))"
+        )
+        isBuffering = true
+        play(url: playableAudioURL(remote), resumePlaying: resume, seekTo: position > 1 ? position : nil)
+        return true
+    }
+
+    /// Try the next audio itag. Video is the last resort, and only after every candidate fails.
+    private func advanceAudioCandidate(reason: String, position: Double) -> Bool {
+        let next = audioCandidateIndex + 1
+        handoffProbe(
+            "audio.fail",
+            "reason=\(reason) index=\(audioCandidateIndex) \(audioCandidateSummary())"
+        )
+        if openAudioCandidate(index: next, resume: true, position: position) {
+            return true
+        }
+        return false
+    }
+
+    private func playableAudioURL(_ remote: URL) -> URL {
+        let loader = AudioResourceLoader(
+            remoteURL: remote,
+            headers: CatalogConstants.audioStreamHeaders,
+            fallbackHeaders: CatalogConstants.streamPlaybackHeaders
+        )
+        audioLoader = loader
+        return AudioResourceLoader.wrap(remote)
+    }
+
+    private func videoPlaybackURL() -> URL? {
+        if let video = PlaybackFormatSelector.select(formats: resolvedFormats, preferVideo: true) {
+            return video.url
+        }
+        return resolvedHLSManifestURL
+    }
+
+    private func storeResolvedFormats(_ playback: VideoPlayback) {
+        resolvedFormats = playback.formats
+        resolvedHLSManifestURL = playback.hlsManifestURL
+        canToggleAudioVideo = PlaybackFormatSelector.selectToggleAudio(in: playback.formats) != nil
+    }
+
     /// Switch HLS quality. `nil` = Auto (master playlist).
     func selectHLSVariant(_ variantID: String?) {
         guard let master = currentHLSMasterURL else { return }
@@ -1412,9 +1576,15 @@ final class PlaybackController: ObservableObject {
             "source=\(isLocalFile ? SaltedLiteral.probeLocalSource : "cold") \(PlayProbe.streamSummary(url: url))"
         )
         let asset: AVURLAsset
-        if isLocalFile {
+        if url.scheme == AudioResourceLoader.scheme, let audioLoader {
+            let loaded = AVURLAsset(url: url)
+            loaded.resourceLoader.setDelegate(audioLoader, queue: audioLoader.callbackQueue)
+            asset = loaded
+        } else if isLocalFile {
+            audioLoader = nil
             asset = AVURLAsset(url: url)
         } else {
+            audioLoader = nil
             asset = AVURLAsset(
                 url: url,
                 options: ["AVURLAssetHTTPHeaderFieldsKey": CatalogConstants.streamPlaybackHeaders]
@@ -1446,6 +1616,7 @@ final class PlaybackController: ObservableObject {
                 "source=prime \(PlayProbe.streamSummary(url: assetURL))"
             )
         }
+        audioRecoveryGeneration += 1
         handoffProbe(
             "play.item",
             "video=\(nowPlaying?.videoId ?? "-") resume=\(resumePlaying) \(handoffItemSummary(avItem))"
@@ -1483,9 +1654,101 @@ final class PlaybackController: ObservableObject {
             syncPausedState()
         }
         if let seekTo, seekTo > 1 {
-            seek(to: seekTo)
+            if playsAudioOnly {
+                // Seeking before the audio duration is known lands on the end and skips the song.
+                pendingAudioSeek = seekTo
+            } else {
+                seek(to: seekTo)
+            }
         }
         attachEqualizer(to: avItem, streamURL: streamURL ?? (avItem.asset as? AVURLAsset)?.url)
+    }
+
+    /// Audio containers often report a tiny duration until the index loads.
+    /// Seek only once that duration matches the song; otherwise playback jumps to the end.
+    private func applyPendingAudioSeek(on item: AVPlayerItem) {
+        guard playsAudioOnly, item === player?.currentItem, let target = pendingAudioSeek else { return }
+        let dur = item.duration.seconds
+        guard dur.isFinite, dur > 1 else { return }
+        let expected = resolvedSongDuration()
+        if expected > 15, dur + 8 < expected {
+            return
+        }
+        pendingAudioSeek = nil
+        let cap = min(target, max(0, dur - 0.4))
+        guard cap > 1 else { return }
+        seek(to: cap)
+    }
+
+    private func resolvedSongDuration() -> Double {
+        if pendingResolvedDurationSeconds > 1 {
+            return Double(pendingResolvedDurationSeconds)
+        }
+        return durationSeconds > 1 ? durationSeconds : 0
+    }
+
+    /// Ignore end events that are not this audio item finishing, including a stale video clock.
+    private func handleAudioItemEnded(_ item: AVPlayerItem?) {
+        let pos = item?.currentTime().seconds ?? .nan
+        let dur = item?.duration.seconds ?? .nan
+        let played = pos.isFinite ? pos : 0
+        let reported = dur.isFinite ? dur : 0
+        let expected = resolvedSongDuration()
+        let reachedItemEnd = reported >= 1 && played >= reported - 1.5
+        let shortContainer = reachedItemEnd && expected > 15 && reported + 8 < expected
+        let fullSong = reachedItemEnd && (expected <= 15 || reported + 8 >= expected)
+        handoffProbe(
+            "audio.end",
+            "played=\(Int(played)) reported=\(Int(reported)) expected=\(Int(expected)) reached=\(reachedItemEnd) short=\(shortContainer) count=\(spuriousAudioEndCount)"
+        )
+        if fullSong {
+            handlePlaybackEnded()
+            return
+        }
+        if shortContainer {
+            let position = max(audioResumePosition, played)
+            if advanceAudioCandidate(reason: "short-container", position: position) { return }
+            fallbackAudioToVideo(position: position)
+            return
+        }
+        // Duration not loaded, or the player clock is still on the previous video. Stay on audio.
+        guard spuriousAudioEndCount < 2 else { return }
+        spuriousAudioEndCount += 1
+        let generation = audioRecoveryGeneration
+        let current = player?.currentItem
+        player?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self,
+                      self.audioRecoveryGeneration == generation,
+                      self.playsAudioOnly,
+                      self.player?.currentItem === current,
+                      self.isPlaying
+                else { return }
+                self.player?.playImmediately(atRate: self.playbackSpeed)
+            }
+        }
+    }
+
+    /// Audio URL could not stay open. Keep the same song on its muxed stream instead of skipping.
+    @discardableResult
+    private func fallbackAudioToVideo(position: Double) -> Bool {
+        guard playsAudioOnly else { return false }
+        let videoURL = PlaybackFormatSelector.select(formats: resolvedFormats, preferVideo: true)?.url
+            ?? resolvedHLSManifestURL
+        guard let videoURL else { return false }
+        handoffProbe(
+            "audio.fallback.video",
+            "pos=\(Int(position)) \(PlayProbe.streamSummary(url: videoURL))"
+        )
+        prefersAudio = false
+        playsAudioOnly = false
+        pendingAudioSeek = nil
+        spuriousAudioEndCount = 0
+        lastError = nil
+        isBuffering = true
+        play(url: videoURL, resumePlaying: true, seekTo: position > 1 ? position : nil)
+        reprimeNextTrackForCurrentMode()
+        return true
     }
 
     /// Re-apply EQ after preset / slider / toggle changes.
@@ -1676,8 +1939,42 @@ final class PlaybackController: ObservableObject {
             playback: resolved,
             resolvedAt: snapshot?.resolvedAt ?? Date(),
             expireAt: snapshot?.expireAt ?? PlaybackPreparer.expireDate(from: playback),
+            preferAudio: prefersAudio,
             bufferAhead: bufferAhead
         )
+    }
+
+    private func nextPrimeMatchesMode(videoId: String, playback: VideoPlayback) -> Bool {
+        guard let url = PlaybackFormatSelector.playbackURL(in: playback, preferAudio: prefersAudio) else {
+            return false
+        }
+        return NextTrackPrimer.shared.bufferedURL(videoId: videoId) == url
+    }
+
+    /// The next opening follows the current mode: audio buffers 141/140/139, video buffers muxed.
+    private func reprimeNextTrackForCurrentMode() {
+        guard !isPlayingHLS else { return }
+        guard let currentId = nowPlaying?.videoId else { return }
+        guard let next = nextPrepareQueueItem(), !next.isLive else { return }
+        NextTrackPrimer.shared.invalidate(videoId: next.videoId)
+        nearEndPrepareVerifiedVideoId = nil
+        let remaining = durationSeconds - positionSeconds
+        #if targetEnvironment(macCatalyst)
+        let bufferAhead = false
+        #else
+        let bufferAhead = remaining.isFinite && remaining > 0 && remaining <= 30
+        #endif
+        cancelScheduledNextPrepare()
+        let nextId = next.videoId
+        nextPrepareScheduleTask = Task { [weak self] in
+            guard let self else { return }
+            PlaybackPreparer.shared.prepare(videoId: nextId, preferLiveHLS: false)
+            await self.primeNextTrackIfPossible(
+                videoId: nextId,
+                currentId: currentId,
+                bufferAhead: bufferAhead
+            )
+        }
     }
 
     #if targetEnvironment(macCatalyst)
@@ -1834,7 +2131,10 @@ final class PlaybackController: ObservableObject {
         }
         #if targetEnvironment(macCatalyst)
         let bufferAhead = false
-        if NextTrackPrimer.shared.isUsable(videoId: nextId) {
+        if let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId),
+           nextPrimeMatchesMode(videoId: nextId, playback: snapshot.playback),
+           NextTrackPrimer.shared.isUsable(videoId: nextId)
+        {
             nearEndPrepareVerifiedVideoId = nextId
             return
         }
@@ -1846,6 +2146,7 @@ final class PlaybackController: ObservableObject {
             PlaybackPreparer.shared.refreshForImminentPlayback(videoId: nextId, preferLiveHLS: false)
             if let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId),
                Date().timeIntervalSince(snapshot.resolvedAt) < PlaybackPreparer.imminentPlaybackMaxAge,
+               nextPrimeMatchesMode(videoId: nextId, playback: snapshot.playback),
                NextTrackPrimer.shared.isBuffering(videoId: nextId)
             {
                 nearEndPrepareVerifiedVideoId = nextId
@@ -1855,6 +2156,7 @@ final class PlaybackController: ObservableObject {
             PlaybackPreparer.shared.refreshForHandoff(videoId: nextId, preferLiveHLS: false)
             if let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId),
                Date().timeIntervalSince(snapshot.resolvedAt) < PlaybackPreparer.handoffMaxAge,
+               nextPrimeMatchesMode(videoId: nextId, playback: snapshot.playback),
                NextTrackPrimer.shared.isUsable(videoId: nextId)
             {
                 nearEndPrepareVerifiedVideoId = nextId
@@ -1880,6 +2182,7 @@ final class PlaybackController: ObservableObject {
                 playback: snapshot.playback,
                 resolvedAt: snapshot.resolvedAt,
                 expireAt: snapshot.expireAt,
+                preferAudio: prefersAudio,
                 bufferAhead: bufferAhead
             )
             if NextTrackPrimer.shared.isUsable(videoId: nextId) {
@@ -1970,6 +2273,7 @@ final class PlaybackController: ObservableObject {
                         videoId: videoId,
                         "readyToPlay duration=\(item.duration.seconds) openMs=\(self.probeStreamElapsedMs())"
                     )
+                    self.applyPendingAudioSeek(on: item)
                     // Paused load: spinner can drop once the item is ready.
                     // Playing load: wait until `timeControlStatus == .playing`.
                     if videoId == nil || self.nowPlaying?.videoId == videoId {
@@ -1991,6 +2295,20 @@ final class PlaybackController: ObservableObject {
                     let err = item.error?.localizedDescription ?? "unknown"
                     let flags = PlayProbe.networkFailFlags(item.error)
                     let isTimeout = PlayProbe.isNetworkTimeout(item.error)
+                    guard item === self.player?.currentItem else { return }
+                    if self.playsAudioOnly {
+                        self.handoffProbe(
+                            "audio.item.fail",
+                            "code=\(ns?.code ?? -1) domain=\(ns?.domain ?? "-") \(flags) \(err) \(underlying)"
+                        )
+                        let position = max(self.audioResumePosition, self.positionSeconds)
+                        if self.advanceAudioCandidate(reason: "item-failed", position: position) {
+                            return
+                        }
+                        if self.fallbackAudioToVideo(position: position) {
+                            return
+                        }
+                    }
                     PlayProbe.log(
                         "stream.fail",
                         videoId: videoId,
@@ -2119,6 +2437,17 @@ final class PlaybackController: ObservableObject {
                     "\(flags) err=\(err) \(self?.probeStreamDetailSuffix() ?? "")"
                 )
                 guard let self else { return }
+                guard (note.object as? AVPlayerItem) === self.player?.currentItem else { return }
+                if self.playsAudioOnly {
+                    self.handoffProbe("audio.failToEnd", "\(flags) \(err)")
+                    let position = max(self.audioResumePosition, self.positionSeconds)
+                    if self.advanceAudioCandidate(reason: "fail-to-end", position: position) {
+                        return
+                    }
+                    if self.fallbackAudioToVideo(position: position) {
+                        return
+                    }
+                }
                 self.isBuffering = false
                 self.isPlaying = false
                 self.syncPausedState()
@@ -2226,6 +2555,10 @@ final class PlaybackController: ObservableObject {
         isBuffering = false
         nowPlaying = nil
         captionTracks = []
+        canToggleAudioVideo = false
+        playsAudioOnly = false
+        resolvedFormats = []
+        resolvedHLSManifestURL = nil
         queue = []
         queueIndex = 0
         sourcePlaylistId = nil
@@ -2267,6 +2600,10 @@ final class PlaybackController: ObservableObject {
         isBuffering = false
         nowPlaying = nil
         captionTracks = []
+        canToggleAudioVideo = false
+        playsAudioOnly = false
+        resolvedFormats = []
+        resolvedHLSManifestURL = nil
         queue = []
         queueIndex = 0
         sourcePlaylistId = nil
@@ -2595,6 +2932,12 @@ final class PlaybackController: ObservableObject {
                 if let duration {
                     self.progress.setDuration(duration)
                 }
+                if let item = player.currentItem {
+                    self.applyPendingAudioSeek(on: item)
+                }
+                if self.playsAudioOnly, time.seconds > 3 {
+                    self.spuriousAudioEndCount = 0
+                }
                 // During an in-flight seek, `currentTime` often still reports the old
                 // position (especially when scrubbing past the buffered range).
                 if !self.isSeekInProgress {
@@ -2720,6 +3063,10 @@ final class PlaybackController: ObservableObject {
                     "isCurrent=\(isCurrent) rate=\(self.player?.rate ?? -1) \(self.handoffItemSummary(ended))"
                 )
                 guard isCurrent else { return }
+                if self.playsAudioOnly {
+                    self.handleAudioItemEnded(ended)
+                    return
+                }
                 self.handlePlaybackEnded()
             }
         }
@@ -3445,3 +3792,258 @@ private extension Int {
         Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }
+
+/// Fetches a YouTube adaptive audio URL for AVPlayer.
+///
+/// itag 140/139 are DASH fMP4. AVPlayer rejects the `dash` major brand (OSStatus -12935)
+/// and often receives HTTP 403 when it probes the CDN itself. This loader performs the
+/// range requests with the app's stream headers and rewrites that brand to `mp42`.
+final class AudioResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
+    static let scheme = "ytlite-audio"
+
+    let callbackQueue = DispatchQueue(label: "ytlite.audio-loader")
+    private let remoteURL: URL
+    private let headers: [String: String]
+    private let fallbackHeaders: [String: String]
+    private let lock = NSLock()
+    private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var didLog = false
+
+    init(remoteURL: URL, headers: [String: String], fallbackHeaders: [String: String]) {
+        self.remoteURL = remoteURL
+        self.headers = headers
+        self.fallbackHeaders = fallbackHeaders
+    }
+
+    deinit {
+        tasks.values.forEach { $0.cancel() }
+    }
+
+    static func wrap(_ remote: URL) -> URL {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = remote.host ?? "play"
+        components.path = "/\(UUID().uuidString)"
+        return components.url ?? remote
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        let id = ObjectIdentifier(loadingRequest)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.fulfill(loadingRequest)
+            self.lock.lock()
+            self.tasks.removeValue(forKey: id)
+            self.lock.unlock()
+        }
+        lock.lock()
+        tasks[id] = task
+        lock.unlock()
+        return true
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest
+    ) {
+        let id = ObjectIdentifier(loadingRequest)
+        lock.lock()
+        let task = tasks.removeValue(forKey: id)
+        lock.unlock()
+        task?.cancel()
+    }
+
+    private func fulfill(_ loadingRequest: AVAssetResourceLoadingRequest) async {
+        do {
+            try await transfer(loadingRequest)
+            if Task.isCancelled { return }
+            loadingRequest.finishLoading()
+        } catch {
+            if Task.isCancelled { return }
+            loadingRequest.finishLoading(with: error)
+        }
+    }
+
+    private func transfer(_ loadingRequest: AVAssetResourceLoadingRequest) async throws {
+        let dataRequest = loadingRequest.dataRequest
+        var offset = dataRequest?.requestedOffset ?? 0
+        var remaining = remainingBytes(dataRequest)
+        var filledInfo = false
+        while remaining > 0 {
+            if Task.isCancelled { return }
+            let ask = min(remaining, 512 * 1024)
+            let result = try await fetch(offset: offset, length: ask)
+            if result.http.statusCode == 416 {
+                if offset == 0 {
+                    logOnce(status: 416, total: result.total ?? -1, body: result.data, fileOffset: offset, retry: result.usedFallback)
+                    throw NSError(domain: "YTLiteAudio", code: 416, userInfo: [NSLocalizedDescriptionKey: "HTTP 416"])
+                }
+                return
+            }
+            if result.http.statusCode >= 400 {
+                logOnce(status: result.http.statusCode, total: result.total ?? -1, body: result.data, fileOffset: offset, retry: result.usedFallback)
+                throw NSError(
+                    domain: "YTLiteAudio",
+                    code: result.http.statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: "HTTP \(result.http.statusCode)"]
+                )
+            }
+            let piece = slice(result.data, http: result.http, offset: offset, length: ask)
+            let patched = rewriteDashBrand(piece, fileOffset: offset)
+            logOnce(status: result.http.statusCode, total: result.total ?? -1, body: piece, fileOffset: offset, retry: result.usedFallback)
+            if !filledInfo, let info = loadingRequest.contentInformationRequest {
+                let total = result.total ?? (offset + Int64(patched.count))
+                info.contentType = AVFileType.mp4.rawValue
+                info.isByteRangeAccessSupported = true
+                info.contentLength = max(total, 1)
+                filledInfo = true
+            }
+            if dataRequest == nil { return }
+            if patched.isEmpty { return }
+            dataRequest?.respond(with: patched)
+            offset += Int64(patched.count)
+            remaining -= Int64(patched.count)
+            if let total = result.total, offset >= total { return }
+            if Int64(patched.count) < ask { return }
+        }
+    }
+
+    private func remainingBytes(_ dataRequest: AVAssetResourceLoadingDataRequest?) -> Int64 {
+        guard let dataRequest else { return 2 }
+        if dataRequest.requestsAllDataToEndOfResource || dataRequest.requestedLength > 8_000_000 {
+            return Int64.max
+        }
+        return max(Int64(dataRequest.requestedLength), 1)
+    }
+
+    private func fetch(offset: Int64, length: Int64) async throws -> FetchResult {
+        let first = try await send(offset: offset, length: length, headers: headers)
+        if first.statusCode != 403 {
+            return FetchResult(data: first.data, http: first, total: resolvedLength(http: first, bodyCount: first.data.count, offset: offset), usedFallback: false)
+        }
+        let second = try await send(offset: offset, length: length, headers: fallbackHeaders)
+        return FetchResult(
+            data: second.data,
+            http: second,
+            total: resolvedLength(http: second, bodyCount: second.data.count, offset: offset),
+            usedFallback: true
+        )
+    }
+
+    private func send(offset: Int64, length: Int64, headers: [String: String]) async throws -> HTTPURLResponseBox {
+        var request = URLRequest(url: remoteURL)
+        request.timeoutInterval = 20
+        let end = offset + length - 1
+        request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return HTTPURLResponseBox(statusCode: http.statusCode, headers: http.allHeaderFields, data: data)
+    }
+
+    private func resolvedLength(http: HTTPURLResponseBox, bodyCount: Int, offset: Int64) -> Int64? {
+        totalLength(http: http, bodyCount: bodyCount, offset: offset) ?? contentLengthQuery()
+    }
+
+    private func contentLengthQuery() -> Int64? {
+        URLComponents(url: remoteURL, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first { $0.name == "clen" }?
+            .value
+            .flatMap(Int64.init)
+    }
+
+    private func totalLength(http: HTTPURLResponseBox, bodyCount: Int, offset: Int64) -> Int64? {
+        if let header = http.value(forHTTPHeaderField: "Content-Range") {
+            let total = header.split(separator: "/").last.map(String.init) ?? ""
+            if total != "*", let n = Int64(total), n > 0 { return n }
+        }
+        if http.statusCode == 200 {
+            if let header = http.value(forHTTPHeaderField: "Content-Length"), let n = Int64(header), n > 0 {
+                return n
+            }
+            if offset == 0, bodyCount > 0 { return Int64(bodyCount) }
+        }
+        return nil
+    }
+
+    /// A 200 that ignored `Range` is the whole file. Keep only the window AVPlayer asked for.
+    private func slice(_ data: Data, http: HTTPURLResponseBox, offset: Int64, length: Int64) -> Data {
+        if http.statusCode == 206 { return data }
+        let start = Int(offset)
+        guard start < data.count else { return Data() }
+        let end = min(data.count, start + Int(length))
+        return data.subdata(in: start..<end)
+    }
+
+    /// YouTube adaptive AAC uses major brand `dash`, which AVPlayer rejects.
+    private func rewriteDashBrand(_ data: Data, fileOffset: Int64) -> Data {
+        let start = Int(fileOffset)
+        guard start < 64, data.count >= 8 else { return data }
+        var copy = data
+        let ftyp = Array("ftyp".utf8)
+        let dash = Array("dash".utf8)
+        let mp42 = Array("mp42".utf8)
+        let limit = min(copy.count - 8, max(0, 64 - start))
+        var index = 0
+        while index <= limit {
+            let tag = index + 4
+            if copy[index..<tag].elementsEqual(ftyp), tag + 4 <= copy.count,
+               copy[tag..<(tag + 4)].elementsEqual(dash) {
+                copy.replaceSubrange(tag..<(tag + 4), with: mp42)
+                return copy
+            }
+            index += 1
+        }
+        return data
+    }
+
+    private func logOnce(status: Int, total: Int64, body: Data, fileOffset: Int64, retry: Bool) {
+        lock.lock()
+        let first = !didLog
+        didLog = true
+        lock.unlock()
+        guard first else { return }
+        let brand = brandLabel(body, fileOffset: fileOffset)
+        print(
+            "[YTLite.Handoff] [audio.http] status=\(status) total=\(total) bytes=\(body.count) brand=\(brand) retry=\(retry ? 1 : 0) host=\(remoteURL.host ?? "-")"
+        )
+    }
+
+    private func brandLabel(_ data: Data, fileOffset: Int64) -> String {
+        let start = Int(fileOffset)
+        guard start <= 8, start + data.count >= 12 else { return "-" }
+        let local = 8 - start
+        let bytes = data[local..<(local + 4)]
+        return String(bytes: bytes, encoding: .ascii) ?? "-"
+    }
+}
+
+private struct FetchResult {
+    let data: Data
+    let http: HTTPURLResponseBox
+    let total: Int64?
+    let usedFallback: Bool
+}
+
+private struct HTTPURLResponseBox {
+    let statusCode: Int
+    let headers: [AnyHashable: Any]
+    let data: Data
+
+    func value(forHTTPHeaderField field: String) -> String? {
+        for (key, value) in headers {
+            guard let name = key as? String, name.caseInsensitiveCompare(field) == .orderedSame else { continue }
+            return value as? String
+        }
+        return nil
+    }
+}
+

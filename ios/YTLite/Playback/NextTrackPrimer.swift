@@ -49,18 +49,23 @@ final class NextTrackPrimer {
         return buffered >= 0.5
     }
 
+    func bufferedURL(videoId: String) -> URL? {
+        guard prepared?.videoId == videoId else { return nil }
+        return prepared?.url
+    }
+
     /// Start (or reuse) asset load for `playback`. No-op when already ready for this id+url.
-    /// `bufferAhead` attaches a muted paused player so the opening is buffered in memory.
+    /// `preferAudio` buffers 141, then 140, then 139. `bufferAhead` attaches a muted paused player.
     func prime(
         videoId: String,
         playback: VideoPlayback,
         resolvedAt: Date,
         expireAt: Date?,
+        preferAudio: Bool = false,
         bufferAhead: Bool = false
     ) {
         guard !videoId.isEmpty else { return }
-        guard let url = playback.preferredStreamURL(preferVideo: true)
-            ?? playback.preferredStreamURL(preferVideo: false)
+        guard let url = PlaybackFormatSelector.playbackURL(in: playback, preferAudio: preferAudio)
         else {
             PlayProbe.log("prime.skip", videoId: videoId, "no url")
             return

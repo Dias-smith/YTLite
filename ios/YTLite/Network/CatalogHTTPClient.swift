@@ -82,6 +82,13 @@ enum CatalogConstants {
             "Origin": SaltedLiteral.hostWWW,
         ]
     }
+    /// Adaptive audio. Origin is left off; a 403 is retried with `streamPlaybackHeaders`.
+    static var audioStreamHeaders: [String: String] {
+        [
+            "User-Agent": userAgent,
+            "Referer": SaltedLiteral.refererSlash,
+        ]
+    }
     static var hl: String { CatalogContentLocale.hl }
     static var gl: String { CatalogContentLocale.gl }
     static let webClientName = "WEB"

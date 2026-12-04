@@ -462,7 +462,9 @@ struct PlayerDetailView: View {
         ZStack {
             Color.black
 
-            if let player = playback.player {
+            if playback.playsAudioOnly, let url = playback.nowPlaying?.thumbnailURL {
+                RemoteImage(url: url, contentMode: .fit)
+            } else if let player = playback.player {
                 PipPlayerView(
                     player: player,
                     pipRequestID: pipRequestID,
@@ -640,6 +642,7 @@ struct PlayerDetailView: View {
                 Spacer()
 
                 overlayTransport
+                    .padding(.horizontal, playback.canToggleAudioVideo ? 72 : 0)
                     .padding(.bottom, YTLiteLayout.stackDefault)
 
                 Spacer()
@@ -655,6 +658,28 @@ struct PlayerDetailView: View {
                         .padding(.horizontal, YTLiteLayout.stackLoose)
                         .padding(.bottom, 10)
                 }
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if playback.canToggleAudioVideo {
+                let audioMode = playback.prefersAudio || playback.playsAudioOnly
+                Button {
+                    playback.toggleAudioVideo()
+                    bumpOverlayAutoHide()
+                } label: {
+                    Text(audioMode ? L("player.mode.video") : L("player.mode.audio"))
+                        .font(YTLiteType.badge)
+                        .foregroundStyle(YTLiteColor.onMedia)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.5), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    audioMode ? L("player.switch_to_video") : L("player.switch_to_audio")
+                )
+                .padding(.trailing, YTLiteLayout.stackLoose)
             }
         }
     }
@@ -729,7 +754,7 @@ struct PlayerDetailView: View {
                     .accessibilityLabel(L("player.airplay"))
 
                 #if !targetEnvironment(macCatalyst)
-                if appModel.pictureInPictureEnabled {
+                if appModel.pictureInPictureEnabled, !playback.playsAudioOnly {
                     overlayPlainIcon("pip.enter") {
                         pipRequestID += 1
                         bumpOverlayAutoHide()

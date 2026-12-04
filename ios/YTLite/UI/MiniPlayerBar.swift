@@ -214,7 +214,7 @@ struct MiniPlayerBar: View {
         ZStack {
             Color.black
             // The live layer stays put while the finger is down. Moving AVPlayerLayer each frame stutters the swipe.
-            if showsLiveVideo, !playerPresentation.isPresented, let player = playback.player {
+            if showsLiveVideo, !playback.playsAudioOnly, !playerPresentation.isPresented, let player = playback.player {
                 PipPlayerView(
                     player: player,
                     videoGravity: .resizeAspectFill,

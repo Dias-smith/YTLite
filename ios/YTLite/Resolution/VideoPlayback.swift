@@ -250,6 +250,49 @@ struct VideoPlayback: Sendable, Equatable {
 }
 
 enum PlaybackFormatSelector {
+    /// Pure-audio itags offered by the player audio/video toggle, highest quality first.
+    static let audioToggleItags = [141, 140, 139]
+
+    /// URL the player will open. Audio mode uses 141, then 140, then 139.
+    static func playbackURL(in playback: VideoPlayback, preferAudio: Bool) -> URL? {
+        if preferAudio, let audio = selectToggleAudio(in: playback.formats) {
+            return audio.url
+        }
+        return playback.preferredStreamURL(preferVideo: true)
+            ?? playback.preferredStreamURL(preferVideo: false)
+    }
+
+    /// 141, then 140, then 139. Prefers a pure-audio row when the itag appears more than once.
+    static func audioToggleCandidates(in formats: [StreamFormat]) -> [StreamFormat] {
+        audioToggleItags.compactMap { itag in
+            let matches = formats.filter { $0.itag == itag }
+            return matches.first(where: \.isAudioOnly) ?? matches.first
+        }
+    }
+
+    /// First available toggle audio. Nil when none of 141, 140, 139 are present.
+    static func selectToggleAudio(in formats: [StreamFormat]) -> StreamFormat? {
+        audioToggleCandidates(in: formats).first
+    }
+
+    static func queryItag(_ url: URL) -> Int? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "itag" })?
+            .value
+            .flatMap(Int.init)
+    }
+
+    /// Drop a byte-range cap so AVPlayer can read the whole audio file instead of a short slice.
+    static func directFileURL(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        let blocked: Set<String> = ["range", "rn", "rbuf"]
+        let kept = components.queryItems?.filter { !blocked.contains($0.name.lowercased()) }
+        if kept?.count == components.queryItems?.count { return url }
+        components.queryItems = kept
+        return components.url ?? url
+    }
+
     /// Muxed A+V only for progressive; preferred order is itag 18 → 22 → 37.
     static func select(formats: [StreamFormat], preferVideo: Bool) -> StreamFormat? {
         if preferVideo {

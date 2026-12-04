@@ -88,6 +88,7 @@ enum PlaybackEqualizerSupport {
     static func isEligibleStreamURL(_ url: URL?) -> Bool {
         guard let url else { return false }
         let lower = url.absoluteString.lowercased()
+        if url.scheme == AudioResourceLoader.scheme { return false }
         if lower.contains(".m3u8") || lower.contains("/manifest/hls") { return false }
         return true
     }
