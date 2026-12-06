@@ -760,7 +760,7 @@ private struct VipPlanPricing {
     }
 }
 
-/// First-launch (and DEBUG every launch) language + content region picker.
+/// First-launch language + content region picker. Debug launches skip it.
 struct LocaleSetupSheet: View {
     @EnvironmentObject private var appModel: AppModel
 

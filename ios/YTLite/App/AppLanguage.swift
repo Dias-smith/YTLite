@@ -258,7 +258,7 @@ enum AppContentLocale {
 
     static var shouldPresentLocaleSetupOnLaunch: Bool {
         #if DEBUG
-        return true
+        return false
         #else
         return !UserDefaults.standard.bool(forKey: localeSetupCompletedKey)
         #endif

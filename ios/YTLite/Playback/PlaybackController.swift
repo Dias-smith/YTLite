@@ -75,12 +75,21 @@ final class PlaybackController: ObservableObject {
     private var audioResumePosition: Double = 0
     /// Seek applied only after the audio item reports a real duration.
     private var pendingAudioSeek: Double?
+    /// Resume position applied only after the item is ready. Seeking earlier leaves AVPlayer waiting.
+    private var pendingStartSeek: Double?
     /// Immediate end notifications while the audio container duration is still wrong.
     private var spuriousAudioEndCount = 0
     /// Which 141/140/139 candidate is open. The next one is tried before giving up.
     private var audioCandidateIndex = 0
+    /// Adaptive audio URLs often refuse everything past the first minute. The muxed file is then
+    /// served through the audio loader so the cover stays up and the song can still be seeked.
+    private var audioFedFromMuxed = false
     /// Kept alive for the current audio item. AVAssetResourceLoader does not retain its delegate.
     private var audioLoader: AudioResourceLoader?
+    /// Invisible layer so removing the on-screen video surface does not pause audio mode.
+    private var audioSurfaceAnchor: AudioSurfaceAnchor?
+    /// One resume after the visible layer is removed, per item. End-of-track must not restart.
+    private var audioLayerResumeItemID: ObjectIdentifier?
     /// Bumped on every item swap so a stale audio restart cannot seek the next item.
     private var audioRecoveryGeneration = 0
 
@@ -442,7 +451,7 @@ final class PlaybackController: ObservableObject {
             noteIntentionalPlay()
             isPlaying = true
             syncPlayingState()
-            player?.playImmediately(atRate: playbackSpeed)
+            resumePlayback()
             persistSession(immediate: true)
         }
     }
@@ -905,11 +914,16 @@ final class PlaybackController: ObservableObject {
         clearHLSQualityState()
         resolvedFormats = []
         resolvedHLSManifestURL = nil
-        canToggleAudioVideo = false
-        playsAudioOnly = false
+        if !prefersAudio {
+            canToggleAudioVideo = false
+            playsAudioOnly = false
+            syncAudioSurfaceAnchor()
+        }
         pendingAudioSeek = nil
+        pendingStartSeek = nil
         spuriousAudioEndCount = 0
         audioResumePosition = 0
+        audioFedFromMuxed = false
         #if targetEnvironment(macCatalyst)
         playbackStoreContext = nil
         playbackStoreThresholdMet = false
@@ -998,12 +1012,9 @@ final class PlaybackController: ObservableObject {
                     playbackStoreThresholdMet = true
                     #endif
                     PlayProbe.log("play.import", videoId: expectedVideoId, importURL.lastPathComponent)
-                    play(url: importURL)
                     let seekTo = pendingSeekSeconds
                     pendingSeekSeconds = 0
-                    if seekTo > 1 {
-                        seek(to: seekTo)
-                    }
+                    play(url: importURL, seekTo: seekTo > 1 ? seekTo : nil)
                     let resolveMs = analyticsResolveStartedAt.map { PlayProbe.ms(since: $0) } ?? 0
                     AppAnalytics.playResolveOk(
                         videoId: expectedVideoId,
@@ -1019,8 +1030,7 @@ final class PlaybackController: ObservableObject {
                     return
                 }
                 #if targetEnvironment(macCatalyst)
-                if !prefersAudio,
-                   !preferLiveHLS,
+                if !preferLiveHLS,
                    PlaybackStorePolicy.allowsDirectKickoffPlayback,
                    let localFileURL = await PlaybackMediaStore.shared.localFileURL(videoId: expectedVideoId)
                 {
@@ -1041,12 +1051,9 @@ final class PlaybackController: ObservableObject {
                         videoId: expectedVideoId,
                         localFileURL.lastPathComponent
                     )
-                    play(url: localFileURL)
                     let seekTo = pendingSeekSeconds
                     pendingSeekSeconds = 0
-                    if seekTo > 1 {
-                        seek(to: seekTo)
-                    }
+                    play(url: localFileURL, seekTo: seekTo > 1 ? seekTo : nil)
                     let resolveMs = analyticsResolveStartedAt.map { PlayProbe.ms(since: $0) } ?? 0
                     AppAnalytics.playResolveOk(
                         videoId: expectedVideoId,
@@ -1068,7 +1075,10 @@ final class PlaybackController: ObservableObject {
                               isCurrentResolveTarget(expectedVideoId)
                         else { return }
                         storeResolvedFormats(playback)
-                        playsAudioOnly = false
+                        playsAudioOnly = prefersAudio && canToggleAudioVideo
+                        if !playsAudioOnly {
+                            syncAudioSurfaceAnchor()
+                        }
                     }
                     return
                 }
@@ -1148,8 +1158,7 @@ final class PlaybackController: ObservableObject {
                 }
 
                 #if targetEnvironment(macCatalyst)
-                if !useAudio,
-                   !preferLiveHLS,
+                if !preferLiveHLS,
                    PlaybackStorePolicy.allowsDirectKickoffPlayback,
                    let localFileURL = await PlaybackMediaStore.shared.localFileURL(videoId: expectedVideoId)
                 {
@@ -1171,12 +1180,9 @@ final class PlaybackController: ObservableObject {
                         videoId: expectedVideoId,
                         "afterResolve \(localFileURL.lastPathComponent)"
                     )
-                    play(url: localFileURL)
                     let seekTo = pendingSeekSeconds
                     pendingSeekSeconds = 0
-                    if seekTo > 1 {
-                        seek(to: seekTo)
-                    }
+                    play(url: localFileURL, seekTo: seekTo > 1 ? seekTo : nil)
                     onPlaybackStarted?(playing)
                     refreshFavoriteState()
                     persistSession(immediate: true)
@@ -1185,13 +1191,11 @@ final class PlaybackController: ObservableObject {
                 }
                 #endif
 
-                let audioFormat = PlaybackFormatSelector.selectToggleAudio(in: playback.formats)
                 if useAudio {
                     audioCandidateIndex = 0
                 }
-                let audioURL = audioFormat.map { PlaybackFormatSelector.directFileURL($0.url) }
-                guard let url = (useAudio ? audioURL : nil)
-                    ?? playback.preferredStreamURL(preferVideo: true)
+                // Audio mode uses the muxed stream. itag 141/140/139 stop after about a minute.
+                guard let url = playback.preferredStreamURL(preferVideo: true)
                     ?? playback.preferredStreamURL(preferVideo: false)
                 else {
                     PlayProbe.log(
@@ -1210,7 +1214,7 @@ final class PlaybackController: ObservableObject {
                 if useAudio {
                     handoffProbe(
                         "audio.open",
-                        "song-start itag=\(audioFormat?.itag ?? -1) urlItag=\(PlaybackFormatSelector.queryItag(url) ?? -1) \(audioCandidateSummary()) \(PlayProbe.streamSummary(url: url))"
+                        "muxed song-start itag=\(PlaybackFormatSelector.queryItag(url) ?? -1) \(PlayProbe.streamSummary(url: url))"
                     )
                 }
                 #if targetEnvironment(macCatalyst)
@@ -1251,18 +1255,19 @@ final class PlaybackController: ObservableObject {
                     videoId: expectedVideoId,
                     "source=\(source) host=\(host) \(PlayProbe.streamSummary(url: url))"
                 )
-                if useAudio, let audioRemote = audioFormat?.url {
-                    play(url: playableAudioURL(PlaybackFormatSelector.directFileURL(audioRemote)))
-                } else if let primedPlayerItem, primedURL == url {
+                let seekTo = pendingSeekSeconds
+                pendingSeekSeconds = 0
+                let resumeAt = seekTo > 1 ? seekTo : nil
+                if let primedPlayerItem, primedURL == url {
                     probeMarkStreamOpen(url: url, source: source)
                     PlayProbe.log(
                         "stream.open",
                         videoId: expectedVideoId,
                         "source=\(source) \(PlayProbe.streamSummary(url: url))"
                     )
-                    play(playerItem: primedPlayerItem, resumePlaying: true, seekTo: nil)
+                    play(playerItem: primedPlayerItem, resumePlaying: true, seekTo: resumeAt)
                 } else {
-                    play(url: url)
+                    play(url: url, seekTo: resumeAt)
                 }
                 if let master = playback.hlsManifestURL, url == master {
                     beginHLSQualityLoading(
@@ -1270,18 +1275,6 @@ final class PlaybackController: ObservableObject {
                         videoId: expectedVideoId,
                         generation: generation
                     )
-                }
-                let seekTo = pendingSeekSeconds
-                pendingSeekSeconds = 0
-                if seekTo > 1 {
-                    if playsAudioOnly {
-                        pendingAudioSeek = seekTo
-                        if let item = player?.currentItem {
-                            applyPendingAudioSeek(on: item)
-                        }
-                    } else {
-                        seek(to: seekTo)
-                    }
                 }
                 onPlaybackStarted?(playing)
                 refreshFavoriteState()
@@ -1446,7 +1439,7 @@ final class PlaybackController: ObservableObject {
         play(url: url, resumePlaying: true, seekTo: nil)
     }
 
-    /// Switch the current item between muxed video and pure audio 141, then 140, then 139.
+    /// Switch the cover on or off. Sound stays on the muxed stream either way.
     func toggleAudioVideo() {
         guard canToggleAudioVideo else { return }
         let wasPlaying = isPlaying
@@ -1459,6 +1452,7 @@ final class PlaybackController: ObservableObject {
             prefersAudio = false
             playsAudioOnly = false
             pendingAudioSeek = nil
+            audioFedFromMuxed = false
             handoffProbe(
                 "audio.toggle",
                 "to=video pos=\(Int(position)) \(PlayProbe.streamSummary(url: url))"
@@ -1469,6 +1463,7 @@ final class PlaybackController: ObservableObject {
             audioCandidateIndex = 0
             audioResumePosition = position
             spuriousAudioEndCount = 0
+            audioFedFromMuxed = false
             guard openAudioCandidate(index: 0, resume: wasPlaying, position: position) else {
                 handoffProbe("audio.toggle", "to=audio failed \(audioCandidateSummary())")
                 return
@@ -1487,20 +1482,18 @@ final class PlaybackController: ObservableObject {
 
     @discardableResult
     private func openAudioCandidate(index: Int, resume: Bool, position: Double) -> Bool {
-        let candidates = PlaybackFormatSelector.audioToggleCandidates(in: resolvedFormats)
-        guard candidates.indices.contains(index) else { return false }
-        let format = candidates[index]
-        let remote = PlaybackFormatSelector.directFileURL(format.url)
+        guard let url = videoPlaybackURL() else { return false }
         audioCandidateIndex = index
         prefersAudio = true
         playsAudioOnly = true
         spuriousAudioEndCount = 0
+        audioLoader = nil
         handoffProbe(
             "audio.open",
-            "index=\(index)/\(candidates.count) itag=\(format.itag) audioOnly=\(format.isAudioOnly) urlItag=\(PlaybackFormatSelector.queryItag(remote) ?? -1) mime=\(format.mimeType.prefix(40)) pos=\(Int(position)) \(PlayProbe.streamSummary(url: remote))"
+            "muxed index=\(index) itag=\(PlaybackFormatSelector.queryItag(url) ?? -1) pos=\(Int(position)) \(PlayProbe.streamSummary(url: url))"
         )
         isBuffering = true
-        play(url: playableAudioURL(remote), resumePlaying: resume, seekTo: position > 1 ? position : nil)
+        play(url: url, resumePlaying: resume, seekTo: position > 1 ? position : nil)
         return true
     }
 
@@ -1642,42 +1635,79 @@ final class PlaybackController: ObservableObject {
         needsLoginForPlayback = false
         // Keep `isBuffering` until the item is ready and playback has actually started
         // (see `readyToPlay` / `timeControlStatus == .playing`).
-        applySpeed()
+        pendingStartSeek = nil
         if resumePlaying {
             noteIntentionalPlay()
             isPlaying = true
             syncPlayingState()
-            player?.playImmediately(atRate: playbackSpeed)
         } else {
-            player?.pause()
             isPlaying = false
             syncPausedState()
         }
+        // Apply after `isPlaying` so a cold resume does not force `rate = 0` first.
+        applySpeed()
+        if !resumePlaying {
+            player?.pause()
+        }
+        let usesAudioLoader = Self.itemUsesAudioLoader(avItem)
         if let seekTo, seekTo > 1 {
-            if playsAudioOnly {
+            if playsAudioOnly, usesAudioLoader {
                 // Seeking before the audio duration is known lands on the end and skips the song.
                 pendingAudioSeek = seekTo
+                applyPendingAudioSeek(on: avItem)
             } else {
-                seek(to: seekTo)
+                pendingStartSeek = seekTo
+                applyPendingStartSeek(on: avItem)
             }
         }
         attachEqualizer(to: avItem, streamURL: streamURL ?? (avItem.asset as? AVURLAsset)?.url)
+        audioLayerResumeItemID = nil
+        syncAudioSurfaceAnchor()
+    }
+
+    private static func itemUsesAudioLoader(_ item: AVPlayerItem) -> Bool {
+        (item.asset as? AVURLAsset)?.url.scheme == AudioResourceLoader.scheme
+    }
+
+    private var currentItemUsesAudioLoader: Bool {
+        guard let item = player?.currentItem else { return false }
+        return Self.itemUsesAudioLoader(item)
     }
 
     /// Audio containers often report a tiny duration until the index loads.
     /// Seek only once that duration matches the song; otherwise playback jumps to the end.
-    private func applyPendingAudioSeek(on item: AVPlayerItem) {
-        guard playsAudioOnly, item === player?.currentItem, let target = pendingAudioSeek else { return }
+    /// Returns true when this item was replaced and the caller must not touch it further.
+    @discardableResult
+    private func applyPendingAudioSeek(on item: AVPlayerItem) -> Bool {
+        guard playsAudioOnly, item === player?.currentItem, let target = pendingAudioSeek else { return false }
         let dur = item.duration.seconds
-        guard dur.isFinite, dur > 1 else { return }
+        guard dur.isFinite, dur > 1 else { return false }
         let expected = resolvedSongDuration()
         if expected > 15, dur + 8 < expected {
-            return
+            // The separate audio URL stopped after its first slice. Keep the cover and
+            // play the song from the muxed file, which still accepts the later bytes.
+            if !audioFedFromMuxed {
+                pendingAudioSeek = nil
+                if openMuxedAsAudio(position: max(target, audioResumePosition)) {
+                    return true
+                }
+                pendingAudioSeek = target
+            }
+            if target > dur - 1 { return false }
         }
         pendingAudioSeek = nil
         let cap = min(target, max(0, dur - 0.4))
-        guard cap > 1 else { return }
+        guard cap > 1 else { return false }
         seek(to: cap)
+        return false
+    }
+
+    /// Video resume seek. The item must already be ready; seeking before that leaves AVPlayer waiting.
+    private func applyPendingStartSeek(on item: AVPlayerItem) {
+        guard !playsAudioOnly, item === player?.currentItem, let target = pendingStartSeek, target > 1 else { return }
+        guard item.status == .readyToPlay else { return }
+        pendingStartSeek = nil
+        seek(to: target)
     }
 
     private func resolvedSongDuration() -> Double {
@@ -1707,6 +1737,7 @@ final class PlaybackController: ObservableObject {
         }
         if shortContainer {
             let position = max(audioResumePosition, played)
+            if !audioFedFromMuxed, openMuxedAsAudio(position: position) { return }
             if advanceAudioCandidate(reason: "short-container", position: position) { return }
             fallbackAudioToVideo(position: position)
             return
@@ -1724,7 +1755,7 @@ final class PlaybackController: ObservableObject {
                       self.player?.currentItem === current,
                       self.isPlaying
                 else { return }
-                self.player?.playImmediately(atRate: self.playbackSpeed)
+                self.resumePlayback()
             }
         }
     }
@@ -1743,11 +1774,39 @@ final class PlaybackController: ObservableObject {
         prefersAudio = false
         playsAudioOnly = false
         pendingAudioSeek = nil
+        audioFedFromMuxed = false
         spuriousAudioEndCount = 0
         lastError = nil
         isBuffering = true
         play(url: videoURL, resumePlaying: true, seekTo: position > 1 ? position : nil)
         reprimeNextTrackForCurrentMode()
+        return true
+    }
+
+    /// Play the muxed stream through the audio loader. The cover stays, and the full song is seekable.
+    @discardableResult
+    private func openMuxedAsAudio(position: Double) -> Bool {
+        guard playsAudioOnly, !audioFedFromMuxed else { return false }
+        guard let remote = PlaybackFormatSelector.select(formats: resolvedFormats, preferVideo: true)?.url else {
+            return false
+        }
+        let lowered = remote.absoluteString.lowercased()
+        guard !lowered.contains(".m3u8") else { return false }
+        let url = PlaybackFormatSelector.directFileURL(remote)
+        audioFedFromMuxed = true
+        prefersAudio = true
+        playsAudioOnly = true
+        spuriousAudioEndCount = 0
+        handoffProbe(
+            "audio.muxed",
+            "pos=\(Int(position)) itag=\(PlaybackFormatSelector.queryItag(url) ?? -1) \(PlayProbe.streamSummary(url: url))"
+        )
+        isBuffering = true
+        play(
+            url: playableAudioURL(url),
+            resumePlaying: true,
+            seekTo: position > 1 ? position : nil
+        )
         return true
     }
 
@@ -1939,19 +1998,19 @@ final class PlaybackController: ObservableObject {
             playback: resolved,
             resolvedAt: snapshot?.resolvedAt ?? Date(),
             expireAt: snapshot?.expireAt ?? PlaybackPreparer.expireDate(from: playback),
-            preferAudio: prefersAudio,
+            preferAudio: false,
             bufferAhead: bufferAhead
         )
     }
 
     private func nextPrimeMatchesMode(videoId: String, playback: VideoPlayback) -> Bool {
-        guard let url = PlaybackFormatSelector.playbackURL(in: playback, preferAudio: prefersAudio) else {
+        guard let url = PlaybackFormatSelector.playbackURL(in: playback, preferAudio: false) else {
             return false
         }
         return NextTrackPrimer.shared.bufferedURL(videoId: videoId) == url
     }
 
-    /// The next opening follows the current mode: audio buffers 141/140/139, video buffers muxed.
+    /// The next opening buffers the muxed stream. Audio mode plays that same stream behind the cover.
     private func reprimeNextTrackForCurrentMode() {
         guard !isPlayingHLS else { return }
         guard let currentId = nowPlaying?.videoId else { return }
@@ -2182,7 +2241,7 @@ final class PlaybackController: ObservableObject {
                 playback: snapshot.playback,
                 resolvedAt: snapshot.resolvedAt,
                 expireAt: snapshot.expireAt,
-                preferAudio: prefersAudio,
+                preferAudio: false,
                 bufferAhead: bufferAhead
             )
             if NextTrackPrimer.shared.isUsable(videoId: nextId) {
@@ -2237,6 +2296,17 @@ final class PlaybackController: ObservableObject {
                 case .paused:
                     if player.currentItem?.status == .readyToPlay, !self.isPlaying {
                         self.isBuffering = false
+                    } else if self.isBuffering,
+                              self.isPlaying,
+                              !self.isSeekInProgress,
+                              player.currentItem?.status == .readyToPlay
+                    {
+                        // Cold resume can leave the player paused after the item is ready
+                        // while the spinner is still up and the play control is disabled.
+                        self.resumePlayback()
+                    } else if self.shouldResumeAudioAfterLayerLoss(player) {
+                        self.syncAudioSurfaceAnchor()
+                        self.resumePlayback()
                     }
                     // Another app (or the system) can stop AVPlayer without a clean
                     // interruption. Confirm it stayed paused, then match `isPlaying`.
@@ -2273,12 +2343,18 @@ final class PlaybackController: ObservableObject {
                         videoId: videoId,
                         "readyToPlay duration=\(item.duration.seconds) openMs=\(self.probeStreamElapsedMs())"
                     )
-                    self.applyPendingAudioSeek(on: item)
+                    if self.applyPendingAudioSeek(on: item) { return }
+                    self.applyPendingStartSeek(on: item)
                     // Paused load: spinner can drop once the item is ready.
                     // Playing load: wait until `timeControlStatus == .playing`.
+                    // A resume seek keeps the spinner up until playback actually continues.
                     if videoId == nil || self.nowPlaying?.videoId == videoId {
-                        if !self.isPlaying || self.player?.timeControlStatus == .playing {
-                            self.isBuffering = false
+                        if !self.isSeekInProgress {
+                            if !self.isPlaying || self.player?.timeControlStatus == .playing {
+                                self.isBuffering = false
+                            } else {
+                                self.resumePlayback()
+                            }
                         }
                         if self.isPlaying, self.player?.timeControlStatus == .playing {
                             self.noteSuccessfulPlaybackIfNeeded(videoId: videoId)
@@ -2296,16 +2372,19 @@ final class PlaybackController: ObservableObject {
                     let flags = PlayProbe.networkFailFlags(item.error)
                     let isTimeout = PlayProbe.isNetworkTimeout(item.error)
                     guard item === self.player?.currentItem else { return }
-                    if self.playsAudioOnly {
+                    if self.playsAudioOnly, self.currentItemUsesAudioLoader {
                         self.handoffProbe(
                             "audio.item.fail",
                             "code=\(ns?.code ?? -1) domain=\(ns?.domain ?? "-") \(flags) \(err) \(underlying)"
                         )
                         let position = max(self.audioResumePosition, self.positionSeconds)
-                        if self.advanceAudioCandidate(reason: "item-failed", position: position) {
+                        if self.audioFedFromMuxed {
+                            if self.fallbackAudioToVideo(position: position) { return }
+                        } else if self.advanceAudioCandidate(reason: "item-failed", position: position) {
                             return
-                        }
-                        if self.fallbackAudioToVideo(position: position) {
+                        } else if self.openMuxedAsAudio(position: position) {
+                            return
+                        } else if self.fallbackAudioToVideo(position: position) {
                             return
                         }
                     }
@@ -2438,13 +2517,16 @@ final class PlaybackController: ObservableObject {
                 )
                 guard let self else { return }
                 guard (note.object as? AVPlayerItem) === self.player?.currentItem else { return }
-                if self.playsAudioOnly {
+                if self.playsAudioOnly, self.currentItemUsesAudioLoader {
                     self.handoffProbe("audio.failToEnd", "\(flags) \(err)")
                     let position = max(self.audioResumePosition, self.positionSeconds)
-                    if self.advanceAudioCandidate(reason: "fail-to-end", position: position) {
+                    if self.audioFedFromMuxed {
+                        if self.fallbackAudioToVideo(position: position) { return }
+                    } else if self.advanceAudioCandidate(reason: "fail-to-end", position: position) {
                         return
-                    }
-                    if self.fallbackAudioToVideo(position: position) {
+                    } else if self.openMuxedAsAudio(position: position) {
+                        return
+                    } else if self.fallbackAudioToVideo(position: position) {
                         return
                     }
                 }
@@ -2487,7 +2569,7 @@ final class PlaybackController: ObservableObject {
             noteIntentionalPlay()
             isPlaying = true
             syncPlayingState()
-            player?.playImmediately(atRate: playbackSpeed)
+            resumePlayback()
             persistSession(immediate: true)
         }
     }
@@ -2557,6 +2639,7 @@ final class PlaybackController: ObservableObject {
         captionTracks = []
         canToggleAudioVideo = false
         playsAudioOnly = false
+        syncAudioSurfaceAnchor()
         resolvedFormats = []
         resolvedHLSManifestURL = nil
         queue = []
@@ -2568,6 +2651,7 @@ final class PlaybackController: ObservableObject {
         positionSeconds = 0
         durationSeconds = 0
         pendingSeekSeconds = 0
+        pendingStartSeek = nil
         syncPausedState()
         PlaybackSessionStore.clear()
     }
@@ -2602,6 +2686,7 @@ final class PlaybackController: ObservableObject {
         captionTracks = []
         canToggleAudioVideo = false
         playsAudioOnly = false
+        syncAudioSurfaceAnchor()
         resolvedFormats = []
         resolvedHLSManifestURL = nil
         queue = []
@@ -2612,6 +2697,7 @@ final class PlaybackController: ObservableObject {
         positionSeconds = 0
         durationSeconds = 0
         pendingSeekSeconds = 0
+        pendingStartSeek = nil
         syncPausedState()
         PlaybackSessionStore.clear()
     }
@@ -2644,6 +2730,9 @@ final class PlaybackController: ObservableObject {
                     }
                     self.updateNowPlayingInfo()
                 }
+                if self.isPlaying {
+                    self.resumePlayback()
+                }
             }
         }
     }
@@ -2659,7 +2748,59 @@ final class PlaybackController: ObservableObject {
             player?.rate = 0
             return
         }
-        player?.playImmediately(atRate: playbackSpeed)
+        resumePlayback()
+    }
+
+    /// Fragmented audio must wait on the buffer. A normal muxed stream, including audio
+    /// mode, can start as soon as the player has data.
+    private func resumePlayback() {
+        guard let player else { return }
+        if currentItemUsesAudioLoader {
+            player.automaticallyWaitsToMinimizeStalling = true
+            player.rate = playbackSpeed
+        } else {
+            player.playImmediately(atRate: playbackSpeed)
+        }
+    }
+
+    /// The visible player view is removed in audio mode. One resume covers the pause that causes.
+    private func shouldResumeAudioAfterLayerLoss(_ player: AVPlayer) -> Bool {
+        guard playsAudioOnly, isPlaying, !isSeekInProgress, !currentItemUsesAudioLoader else { return false }
+        guard let item = player.currentItem, item.status == .readyToPlay else { return false }
+        let id = ObjectIdentifier(item)
+        guard audioLayerResumeItemID != id else { return false }
+        let pos = item.currentTime().seconds
+        let dur = item.duration.seconds
+        if pos.isFinite, dur.isFinite, dur > 1, pos >= dur - 1.5 { return false }
+        audioLayerResumeItemID = id
+        return true
+    }
+
+    private func syncAudioSurfaceAnchor() {
+        guard playsAudioOnly, let player else {
+            audioSurfaceAnchor?.playerLayer.player = nil
+            audioSurfaceAnchor?.removeFromSuperview()
+            return
+        }
+        let anchor = audioSurfaceAnchor ?? AudioSurfaceAnchor(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        audioSurfaceAnchor = anchor
+        anchor.isUserInteractionEnabled = false
+        anchor.alpha = 0
+        anchor.accessibilityElementsHidden = true
+        anchor.isAccessibilityElement = false
+        if anchor.playerLayer.player !== player {
+            anchor.playerLayer.player = player
+        }
+        guard anchor.superview == nil else { return }
+        guard let window = Self.anchorWindow else { return }
+        window.addSubview(anchor)
+    }
+
+    private static var anchorWindow: UIWindow? {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        return windows.first(where: \.isKeyWindow) ?? windows.first
     }
 
     private func configureAudioInterruptions() {
@@ -2740,7 +2881,7 @@ final class PlaybackController: ObservableObject {
         isFullScreenAdAudioHold = true
         activatePlaybackAudioSession(allowMixWithOthers: true)
         guard isPlaying else { return }
-        player?.playImmediately(atRate: playbackSpeed)
+        resumePlayback()
         fullScreenAdKeepaliveCancellable = Timer.publish(every: 0.35, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
@@ -2753,7 +2894,7 @@ final class PlaybackController: ObservableObject {
                 self.activatePlaybackAudioSession(allowMixWithOthers: true)
                 guard self.isPlaying, let player = self.player else { return }
                 if player.timeControlStatus != .playing || player.rate == 0 {
-                    player.playImmediately(atRate: self.playbackSpeed)
+                    self.resumePlayback()
                 }
             }
     }
@@ -2778,7 +2919,7 @@ final class PlaybackController: ObservableObject {
         guard shouldResume else { return }
         isPlaying = true
         syncPlayingState()
-        player?.playImmediately(atRate: playbackSpeed)
+        resumePlayback()
     }
 
     /// Photos / Files pickers often interrupt audio without `.shouldResume` — restore after dismiss/import.
@@ -2792,7 +2933,7 @@ final class PlaybackController: ObservableObject {
         guard player != nil else { return }
         isPlaying = true
         syncPlayingState()
-        player?.playImmediately(atRate: playbackSpeed)
+        resumePlayback()
         persistSession(immediate: true)
     }
 
@@ -2808,7 +2949,7 @@ final class PlaybackController: ObservableObject {
             if isFullScreenAdAudioHold, AdFullScreenCoordinator.isPresenting {
                 if isPlaying {
                     syncPlayingState()
-                    player?.playImmediately(atRate: playbackSpeed)
+                    resumePlayback()
                 }
                 return
             }
@@ -2831,7 +2972,7 @@ final class PlaybackController: ObservableObject {
                 if resumeAfterInterruption || isPlaying {
                     isPlaying = true
                     syncPlayingState()
-                    player?.playImmediately(atRate: playbackSpeed)
+                    resumePlayback()
                 }
                 resumeAfterInterruption = false
                 return
@@ -2848,7 +2989,7 @@ final class PlaybackController: ObservableObject {
                 }
                 if isPlaying {
                     syncPlayingState()
-                    player?.playImmediately(atRate: playbackSpeed)
+                    resumePlayback()
                 } else {
                     syncPausedState()
                 }
@@ -2880,7 +3021,7 @@ final class PlaybackController: ObservableObject {
             guard !AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint else { return }
             isPlaying = true
             syncPlayingState()
-            player?.playImmediately(atRate: playbackSpeed)
+            resumePlayback()
         @unknown default:
             break
         }
@@ -2932,8 +3073,8 @@ final class PlaybackController: ObservableObject {
                 if let duration {
                     self.progress.setDuration(duration)
                 }
-                if let item = player.currentItem {
-                    self.applyPendingAudioSeek(on: item)
+                if let item = player.currentItem, self.applyPendingAudioSeek(on: item) {
+                    return
                 }
                 if self.playsAudioOnly, time.seconds > 3 {
                     self.spuriousAudioEndCount = 0
@@ -3063,7 +3204,7 @@ final class PlaybackController: ObservableObject {
                     "isCurrent=\(isCurrent) rate=\(self.player?.rate ?? -1) \(self.handoffItemSummary(ended))"
                 )
                 guard isCurrent else { return }
-                if self.playsAudioOnly {
+                if self.playsAudioOnly, self.currentItemUsesAudioLoader {
                     self.handleAudioItemEnded(ended)
                     return
                 }
@@ -3126,7 +3267,7 @@ final class PlaybackController: ObservableObject {
             seek(to: 0)
             isPlaying = true
             syncPlayingState()
-            player?.playImmediately(atRate: playbackSpeed)
+            resumePlayback()
             return
         }
         if queueIndex + 1 < queue.count {
@@ -3260,7 +3401,7 @@ final class PlaybackController: ObservableObject {
             player?.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
             syncPlayingState()
             if player?.timeControlStatus != .playing {
-                player?.playImmediately(atRate: playbackSpeed)
+                resumePlayback()
             }
             return
         }
@@ -3274,7 +3415,7 @@ final class PlaybackController: ObservableObject {
            !AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
         {
             activatePlaybackAudioSession(allowMixWithOthers: isFullScreenAdAudioHold)
-            player?.playImmediately(atRate: playbackSpeed)
+            resumePlayback()
         }
         publishNowPlaying()
         scheduleOtherAppYieldWatch()
@@ -3362,7 +3503,7 @@ final class PlaybackController: ObservableObject {
             guard !didAttemptBackgroundResume else { return }
             didAttemptBackgroundResume = true
             syncPlayingState()
-            player?.playImmediately(atRate: playbackSpeed)
+            resumePlayback()
         }
     }
 
@@ -3793,30 +3934,75 @@ private extension Int {
     }
 }
 
+/// 1×1 layer kept in the window during audio mode, so removing the cover's video view does not pause playback.
+private final class AudioSurfaceAnchor: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
 /// Fetches a YouTube adaptive audio URL for AVPlayer.
 ///
-/// itag 140/139 are DASH fMP4. AVPlayer rejects the `dash` major brand (OSStatus -12935)
-/// and often receives HTTP 403 when it probes the CDN itself. This loader performs the
-/// range requests with the app's stream headers and rewrites that brand to `mp42`.
+/// itag 140/139/141 are DASH fragmented MP4 (`moof` + `mdat` pairs, brand `dash`).
+/// An open-ended `Range: bytes=0-` is rejected with HTTP 403. Each request asks for a
+/// closed window. Fragments already in hand are packed into one continuous MP4 before
+/// any bytes are given to AVPlayer.
 final class AudioResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     static let scheme = "ytlite-audio"
 
     let callbackQueue = DispatchQueue(label: "ytlite.audio-loader")
+
     private let remoteURL: URL
     private let headers: [String: String]
     private let fallbackHeaders: [String: String]
+    private let proxy = Proxy()
     private let lock = NSLock()
-    private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
-    private var didLog = false
+    private var session: URLSession!
+    private var buffer = Data()
+    /// Size of the remote fragmented file, used only to know when the download is complete.
+    private var sourceLength: Int64?
+    /// Size of the continuous MP4 handed to AVPlayer. Set after remux.
+    private var totalLength: Int64?
+    private var prefetchFinished = false
+    private var prefetchError: Error?
+    private var brandRewritten = false
+    private var signals: [OnceResume] = []
+    private var serveTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var activeTaskID = 0
+    private var downloadOffset: Int64 = 0
+    private var skipRemaining: Int64 = 0
+    private var activeHeaders: [String: String] = [:]
+    private var fallbackStillAllowed = true
+    /// Open-ended ranges are rejected. One megabyte is accepted; a 403 shrinks this.
+    private var chunkLength: Int64 = 1_000_000
+    private var didLogOpen = false
+    private var didLogDone = false
 
     init(remoteURL: URL, headers: [String: String], fallbackHeaders: [String: String]) {
         self.remoteURL = remoteURL
         self.headers = headers
         self.fallbackHeaders = fallbackHeaders
+        super.init()
+        proxy.loader = self
+        sourceLength = contentLengthQuery()
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 180
+        session = URLSession(configuration: config, delegate: proxy, delegateQueue: nil)
+        startDownload(offset: 0, headerSet: headers, fallbackStillAllowed: true)
     }
 
     deinit {
-        tasks.values.forEach { $0.cancel() }
+        proxy.loader = nil
+        session?.invalidateAndCancel()
+        lock.lock()
+        let gates = signals
+        signals.removeAll()
+        let tasks = Array(serveTasks.values)
+        serveTasks.removeAll()
+        lock.unlock()
+        tasks.forEach { $0.cancel() }
+        gates.forEach { $0.resume() }
     }
 
     static func wrap(_ remote: URL) -> URL {
@@ -3833,14 +4019,13 @@ final class AudioResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     ) -> Bool {
         let id = ObjectIdentifier(loadingRequest)
         let task = Task { [weak self] in
-            guard let self else { return }
-            await self.fulfill(loadingRequest)
-            self.lock.lock()
-            self.tasks.removeValue(forKey: id)
-            self.lock.unlock()
+            await self?.serve(loadingRequest)
+            self?.lock.lock()
+            self?.serveTasks.removeValue(forKey: id)
+            self?.lock.unlock()
         }
         lock.lock()
-        tasks[id] = task
+        serveTasks[id] = task
         lock.unlock()
         return true
     }
@@ -3851,105 +4036,431 @@ final class AudioResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     ) {
         let id = ObjectIdentifier(loadingRequest)
         lock.lock()
-        let task = tasks.removeValue(forKey: id)
+        let task = serveTasks.removeValue(forKey: id)
         lock.unlock()
         task?.cancel()
     }
 
-    private func fulfill(_ loadingRequest: AVAssetResourceLoadingRequest) async {
-        do {
-            try await transfer(loadingRequest)
-            if Task.isCancelled { return }
-            loadingRequest.finishLoading()
-        } catch {
-            if Task.isCancelled { return }
-            loadingRequest.finishLoading(with: error)
+    // MARK: - Download
+
+    private func startDownload(offset: Int64, headerSet: [String: String], fallbackStillAllowed: Bool) {
+        let total = lockedSourceLength()
+        var end = offset + chunkLength - 1
+        if let total, total > 0 {
+            end = min(end, total - 1)
         }
+        if end < offset { end = offset }
+        var request = URLRequest(url: remoteURL)
+        request.timeoutInterval = 60
+        request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
+        for (key, value) in headerSet {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        let task = session.dataTask(with: request)
+        lock.lock()
+        activeTaskID = task.taskIdentifier
+        downloadOffset = offset
+        skipRemaining = 0
+        activeHeaders = headerSet
+        self.fallbackStillAllowed = fallbackStillAllowed
+        lock.unlock()
+        task.resume()
     }
 
-    private func transfer(_ loadingRequest: AVAssetResourceLoadingRequest) async throws {
-        let dataRequest = loadingRequest.dataRequest
-        var offset = dataRequest?.requestedOffset ?? 0
-        var remaining = remainingBytes(dataRequest)
-        var filledInfo = false
-        while remaining > 0 {
-            if Task.isCancelled { return }
-            let ask = min(remaining, 512 * 1024)
-            let result = try await fetch(offset: offset, length: ask)
-            if result.http.statusCode == 416 {
-                if offset == 0 {
-                    logOnce(status: 416, total: result.total ?? -1, body: result.data, fileOffset: offset, retry: result.usedFallback)
-                    throw NSError(domain: "YTLiteAudio", code: 416, userInfo: [NSLocalizedDescriptionKey: "HTTP 416"])
-                }
+    fileprivate func receive(
+        response: URLResponse,
+        task: URLSessionTask,
+        completion: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard task.taskIdentifier == lockedActiveTaskID() else {
+            completion(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            completion(.cancel)
+            fail(URLError(.badServerResponse))
+            return
+        }
+        let offset = lockedDownloadOffset()
+        let allowFallback = lockedFallbackAllowed()
+        if http.statusCode == 403 {
+            completion(.cancel)
+            // A window larger than the first slice is refused with an empty body.
+            if lockedCount() == 0, chunkLength > 128 * 1024 {
+                chunkLength = max(chunkLength / 2, 128 * 1024)
+                print("[YTLite.Handoff] [audio.http] shrink to=\(chunkLength)")
+                startDownload(offset: offset, headerSet: lockedActiveHeaders(), fallbackStillAllowed: allowFallback)
                 return
             }
-            if result.http.statusCode >= 400 {
-                logOnce(status: result.http.statusCode, total: result.total ?? -1, body: result.data, fileOffset: offset, retry: result.usedFallback)
-                throw NSError(
-                    domain: "YTLiteAudio",
-                    code: result.http.statusCode,
-                    userInfo: [NSLocalizedDescriptionKey: "HTTP \(result.http.statusCode)"]
-                )
+            if allowFallback, lockedCount() == 0 {
+                chunkLength = 1_000_000
+                startDownload(offset: offset, headerSet: fallbackHeaders, fallbackStillAllowed: false)
+                return
             }
-            let piece = slice(result.data, http: result.http, offset: offset, length: ask)
-            let patched = rewriteDashBrand(piece, fileOffset: offset)
-            logOnce(status: result.http.statusCode, total: result.total ?? -1, body: piece, fileOffset: offset, retry: result.usedFallback)
-            if !filledInfo, let info = loadingRequest.contentInformationRequest {
-                let total = result.total ?? (offset + Int64(patched.count))
+            fail(NSError(
+                domain: "YTLiteAudio",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
+            ))
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            completion(.cancel)
+            fail(NSError(
+                domain: "YTLiteAudio",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
+            ))
+            return
+        }
+        let total = totalLength(from: http, offset: offset)
+        lock.lock()
+        if let total, (sourceLength ?? 0) < total {
+            sourceLength = total
+        }
+        skipRemaining = http.statusCode == 200 ? offset : 0
+        let known = sourceLength ?? -1
+        lock.unlock()
+        logOpen(status: http.statusCode, total: known)
+        completion(.allow)
+        broadcast()
+    }
+
+    fileprivate func receive(data: Data, task: URLSessionTask) {
+        guard task.taskIdentifier == lockedActiveTaskID() else { return }
+        var chunk = data
+        lock.lock()
+        if skipRemaining > 0 {
+            let skip = min(Int(skipRemaining), chunk.count)
+            skipRemaining -= Int64(skip)
+            if skip >= chunk.count {
+                lock.unlock()
+                return
+            }
+            chunk = chunk.subdata(in: skip..<chunk.count)
+        }
+        lock.unlock()
+        guard !chunk.isEmpty else { return }
+        append(chunk)
+    }
+
+    fileprivate func complete(task: URLSessionTask, error: Error?) {
+        guard task.taskIdentifier == lockedActiveTaskID() else { return }
+        if lockedPrefetchFinished() { return }
+        if let error {
+            let code = (error as NSError).code
+            if code == NSURLErrorCancelled { return }
+            fail(error)
+            return
+        }
+        let count = Int64(lockedCount())
+        let total = lockedSourceLength()
+        let offset = lockedDownloadOffset()
+        if let total, count >= total {
+            succeed()
+            return
+        }
+        if count <= offset {
+            fail(NSError(
+                domain: "YTLiteAudio",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "audio download stalled"]
+            ))
+            return
+        }
+        if total == nil {
+            succeed()
+            return
+        }
+        startDownload(offset: Int64(count), headerSet: lockedActiveHeaders(), fallbackStillAllowed: lockedFallbackAllowed())
+    }
+
+    // MARK: - Serve
+
+    private func serve(_ loadingRequest: AVAssetResourceLoadingRequest) async {
+        await waitUntil { prefetchFinished }
+        if Task.isCancelled { return }
+        if let error = lockedError() {
+            await finish(loadingRequest, error: error)
+            return
+        }
+        let total = lockedTotal() ?? Int64(max(lockedCount(), 1))
+        let cancelled = await onQueue {
+            if let info = loadingRequest.contentInformationRequest {
                 info.contentType = AVFileType.mp4.rawValue
                 info.isByteRangeAccessSupported = true
                 info.contentLength = max(total, 1)
-                filledInfo = true
             }
-            if dataRequest == nil { return }
-            if patched.isEmpty { return }
-            dataRequest?.respond(with: patched)
-            offset += Int64(patched.count)
-            remaining -= Int64(patched.count)
-            if let total = result.total, offset >= total { return }
-            if Int64(patched.count) < ask { return }
+            return loadingRequest.isCancelled
+        }
+        if cancelled || Task.isCancelled { return }
+        let dataRequest = await onQueue { loadingRequest.dataRequest }
+        guard let dataRequest else {
+            await finish(loadingRequest, error: lockedError())
+            return
+        }
+        let requested = await onQueue { () -> (Int64, Int64, Bool) in
+            let start = dataRequest.requestedOffset
+            let toEnd = dataRequest.requestsAllDataToEndOfResource
+            let end = toEnd ? Int64.max : start + max(Int64(dataRequest.requestedLength), 1)
+            return (start, end, toEnd)
+        }
+        var cursor = requested.0
+        let requestedEnd = requested.1
+        let toEnd = requested.2
+        while !Task.isCancelled {
+            if await onQueue({ loadingRequest.isCancelled }) { return }
+            let endCap = min(requestedEnd, lockedTotal() ?? Int64.max)
+            if cursor >= endCap {
+                break
+            }
+            if let piece = copy(from: cursor, upTo: min(endCap, cursor + 256 * 1024)) {
+                let data = piece
+                let accepted = await onQueue { () -> Bool in
+                    guard !loadingRequest.isCancelled else { return false }
+                    dataRequest.respond(with: data)
+                    return true
+                }
+                if !accepted { return }
+                cursor += Int64(data.count)
+                continue
+            }
+            let mark = cursor
+            await waitUntil {
+                prefetchFinished || canCopyLocked(from: mark)
+            }
+            if lockedPrefetchFinished(), copy(from: cursor, upTo: min(endCap, cursor + 1)) == nil {
+                if cursor == requested.0, let error = lockedError() {
+                    await finish(loadingRequest, error: error)
+                    return
+                }
+                if toEnd, let total = lockedTotal(), cursor < total {
+                    await finish(
+                        loadingRequest,
+                        error: lockedError() ?? NSError(
+                            domain: "YTLiteAudio",
+                            code: -1,
+                            userInfo: [NSLocalizedDescriptionKey: "audio download incomplete"]
+                        )
+                    )
+                    return
+                }
+                break
+            }
+        }
+        if Task.isCancelled { return }
+        if await onQueue({ loadingRequest.isCancelled }) { return }
+        await finish(loadingRequest, error: nil)
+    }
+
+    private func finish(_ loadingRequest: AVAssetResourceLoadingRequest, error: Error?) async {
+        await onQueue {
+            guard !loadingRequest.isCancelled else { return }
+            if let error {
+                loadingRequest.finishLoading(with: error)
+            } else {
+                loadingRequest.finishLoading()
+            }
         }
     }
 
-    private func remainingBytes(_ dataRequest: AVAssetResourceLoadingDataRequest?) -> Int64 {
-        guard let dataRequest else { return 2 }
-        if dataRequest.requestsAllDataToEndOfResource || dataRequest.requestedLength > 8_000_000 {
-            return Int64.max
+    /// `AVAssetResourceLoadingRequest` is only safe on the resource-loader queue.
+    private func onQueue(_ body: @escaping () -> Void) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            callbackQueue.async {
+                body()
+                continuation.resume()
+            }
         }
-        return max(Int64(dataRequest.requestedLength), 1)
     }
 
-    private func fetch(offset: Int64, length: Int64) async throws -> FetchResult {
-        let first = try await send(offset: offset, length: length, headers: headers)
-        if first.statusCode != 403 {
-            return FetchResult(data: first.data, http: first, total: resolvedLength(http: first, bodyCount: first.data.count, offset: offset), usedFallback: false)
+    private func onQueue<T>(_ body: @escaping () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            callbackQueue.async {
+                continuation.resume(returning: body())
+            }
         }
-        let second = try await send(offset: offset, length: length, headers: fallbackHeaders)
-        return FetchResult(
-            data: second.data,
-            http: second,
-            total: resolvedLength(http: second, bodyCount: second.data.count, offset: offset),
-            usedFallback: true
+    }
+
+    /// `ready` runs while `lock` is held. It must not take `lock` again.
+    private func waitUntil(_ ready: () -> Bool) async {
+        while !Task.isCancelled {
+            let gate = OnceResume()
+            lock.lock()
+            let done = ready()
+            if !done {
+                signals.append(gate)
+            }
+            lock.unlock()
+            if done { return }
+            await withCheckedContinuation { gate.store($0) }
+        }
+    }
+
+    // MARK: - Buffer
+
+    private func append(_ data: Data) {
+        lock.lock()
+        buffer.append(data)
+        rewriteBrandLocked()
+        let gates = signals
+        signals.removeAll()
+        lock.unlock()
+        gates.forEach { $0.resume() }
+    }
+
+    private func copy(from start: Int64, upTo end: Int64) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        rewriteBrandLocked()
+        guard canCopyLocked(from: start) else { return nil }
+        let capped = min(end, Int64(buffer.count))
+        guard capped > start else { return nil }
+        return buffer.subdata(in: Int(start)..<Int(capped))
+    }
+
+    /// Caller holds `lock`. Bytes stay hidden until fragments have been packed into one MP4.
+    private func canCopyLocked(from start: Int64) -> Bool {
+        guard prefetchFinished else { return false }
+        return Int64(buffer.count) > start
+    }
+
+    private func rewriteBrandLocked() {
+        guard !brandRewritten, buffer.count >= 12 else { return }
+        let ftyp = Array("ftyp".utf8)
+        let dash = Array("dash".utf8)
+        let mp42 = Array("mp42".utf8)
+        let limit = min(buffer.count - 8, 64)
+        var index = 0
+        while index <= limit {
+            let tag = index + 4
+            if buffer[index..<tag].elementsEqual(ftyp), tag + 4 <= buffer.count,
+               buffer[tag..<(tag + 4)].elementsEqual(dash) {
+                buffer.replaceSubrange(tag..<(tag + 4), with: mp42)
+                brandRewritten = true
+                return
+            }
+            index += 1
+        }
+        if buffer.count >= 64 {
+            brandRewritten = true
+        }
+    }
+
+    private func broadcast() {
+        lock.lock()
+        let gates = signals
+        signals.removeAll()
+        lock.unlock()
+        gates.forEach { $0.resume() }
+    }
+
+    private func succeed() {
+        lock.lock()
+        if prefetchFinished {
+            lock.unlock()
+            return
+        }
+        let raw = buffer
+        lock.unlock()
+        let movie = AudioFragmentRemux.remux(raw)
+        lock.lock()
+        if prefetchFinished {
+            lock.unlock()
+            return
+        }
+        if let movie {
+            buffer = movie.data
+            totalLength = Int64(movie.data.count)
+            brandRewritten = true
+            print(
+                "[YTLite.Handoff] [audio.remux] fragments=\(movie.fragments) samples=\(movie.samples) timescale=\(movie.timescale) in=\(raw.count) out=\(movie.data.count)"
+            )
+        } else {
+            rewriteBrandLocked()
+            totalLength = Int64(buffer.count)
+            if AudioFragmentRemux.containsFragment(raw) {
+                print("[YTLite.Handoff] [audio.remux] fail in=\(raw.count)")
+            }
+        }
+        prefetchFinished = true
+        let gates = signals
+        signals.removeAll()
+        let got = buffer.count
+        let total = totalLength ?? Int64(got)
+        let brand = brandLabelLocked()
+        lock.unlock()
+        gates.forEach { $0.resume() }
+        logDone(total: total, got: got, brand: brand, error: nil)
+    }
+
+    private func fail(_ error: Error) {
+        lock.lock()
+        if prefetchFinished {
+            lock.unlock()
+            return
+        }
+        let raw = buffer
+        lock.unlock()
+        // A later range is often rejected after the first slice. Play the fragments
+        // already in hand instead of failing the whole switch.
+        if raw.count > 1024, AudioFragmentRemux.containsFragment(raw) {
+            let ns = error as NSError
+            print(
+                "[YTLite.Handoff] [audio.http] resume-fail status=\(ns.code) got=\(raw.count) \(ns.localizedDescription)"
+            )
+            succeed()
+            return
+        }
+        lock.lock()
+        if prefetchFinished {
+            lock.unlock()
+            return
+        }
+        prefetchFinished = true
+        prefetchError = error
+        let gates = signals
+        signals.removeAll()
+        let got = buffer.count
+        let total = totalLength ?? -1
+        lock.unlock()
+        gates.forEach { $0.resume() }
+        logDone(total: total, got: got, brand: "-", error: error)
+    }
+
+    private func logOpen(status: Int, total: Int64) {
+        lock.lock()
+        let first = !didLogOpen
+        didLogOpen = true
+        lock.unlock()
+        guard first else { return }
+        print(
+            "[YTLite.Handoff] [audio.http] status=\(status) total=\(total) got=0 fallback=\(lockedFallbackAllowed() ? 0 : 1) host=\(remoteURL.host ?? "-")"
         )
     }
 
-    private func send(offset: Int64, length: Int64, headers: [String: String]) async throws -> HTTPURLResponseBox {
-        var request = URLRequest(url: remoteURL)
-        request.timeoutInterval = 20
-        let end = offset + length - 1
-        request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
-        for (key, value) in headers {
-            request.setValue(value, forHTTPHeaderField: key)
+    private func logDone(total: Int64, got: Int, brand: String, error: Error?) {
+        lock.lock()
+        let first = !didLogDone
+        didLogDone = true
+        lock.unlock()
+        guard first else { return }
+        if let error {
+            let ns = error as NSError
+            print(
+                "[YTLite.Handoff] [audio.http] fail status=\(ns.code) total=\(total) got=\(got) host=\(remoteURL.host ?? "-") \(ns.localizedDescription)"
+            )
+        } else {
+            print(
+                "[YTLite.Handoff] [audio.http] done total=\(total) got=\(got) brand=\(brand) host=\(remoteURL.host ?? "-")"
+            )
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
-        return HTTPURLResponseBox(statusCode: http.statusCode, headers: http.allHeaderFields, data: data)
     }
 
-    private func resolvedLength(http: HTTPURLResponseBox, bodyCount: Int, offset: Int64) -> Int64? {
-        totalLength(http: http, bodyCount: bodyCount, offset: offset) ?? contentLengthQuery()
+    private func brandLabelLocked() -> String {
+        guard buffer.count >= 12 else { return "-" }
+        let bytes = buffer[8..<12]
+        return String(bytes: bytes, encoding: .ascii) ?? "-"
     }
 
     private func contentLengthQuery() -> Int64? {
@@ -3960,90 +4471,570 @@ final class AudioResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
             .flatMap(Int64.init)
     }
 
-    private func totalLength(http: HTTPURLResponseBox, bodyCount: Int, offset: Int64) -> Int64? {
+    private func totalLength(from http: HTTPURLResponse, offset: Int64) -> Int64? {
         if let header = http.value(forHTTPHeaderField: "Content-Range") {
             let total = header.split(separator: "/").last.map(String.init) ?? ""
             if total != "*", let n = Int64(total), n > 0 { return n }
         }
-        if http.statusCode == 200 {
-            if let header = http.value(forHTTPHeaderField: "Content-Length"), let n = Int64(header), n > 0 {
-                return n
-            }
-            if offset == 0, bodyCount > 0 { return Int64(bodyCount) }
+        if http.statusCode == 200,
+           let header = http.value(forHTTPHeaderField: "Content-Length"),
+           let n = Int64(header), n > 0 {
+            return n
+        }
+        if offset == 0 {
+            return contentLengthQuery()
         }
         return nil
     }
 
-    /// A 200 that ignored `Range` is the whole file. Keep only the window AVPlayer asked for.
-    private func slice(_ data: Data, http: HTTPURLResponseBox, offset: Int64, length: Int64) -> Data {
-        if http.statusCode == 206 { return data }
-        let start = Int(offset)
-        guard start < data.count else { return Data() }
-        let end = min(data.count, start + Int(length))
-        return data.subdata(in: start..<end)
+    private func lockedCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return buffer.count
     }
 
-    /// YouTube adaptive AAC uses major brand `dash`, which AVPlayer rejects.
-    private func rewriteDashBrand(_ data: Data, fileOffset: Int64) -> Data {
-        let start = Int(fileOffset)
-        guard start < 64, data.count >= 8 else { return data }
-        var copy = data
-        let ftyp = Array("ftyp".utf8)
-        let dash = Array("dash".utf8)
-        let mp42 = Array("mp42".utf8)
-        let limit = min(copy.count - 8, max(0, 64 - start))
-        var index = 0
-        while index <= limit {
-            let tag = index + 4
-            if copy[index..<tag].elementsEqual(ftyp), tag + 4 <= copy.count,
-               copy[tag..<(tag + 4)].elementsEqual(dash) {
-                copy.replaceSubrange(tag..<(tag + 4), with: mp42)
-                return copy
+    private func lockedTotal() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return totalLength
+    }
+
+    private func lockedSourceLength() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return sourceLength
+    }
+
+    private func lockedError() -> Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return prefetchError
+    }
+
+    private func lockedPrefetchFinished() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return prefetchFinished
+    }
+
+    private func lockedActiveTaskID() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeTaskID
+    }
+
+    private func lockedDownloadOffset() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return downloadOffset
+    }
+
+    private func lockedFallbackAllowed() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return fallbackStillAllowed
+    }
+
+    private func lockedActiveHeaders() -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeHeaders
+    }
+
+    private final class Proxy: NSObject, URLSessionDataDelegate {
+        weak var loader: AudioResourceLoader?
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            loader?.receive(response: response, task: dataTask, completion: completionHandler)
+                ?? completionHandler(.cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            loader?.receive(data: data, task: dataTask)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            loader?.complete(task: task, error: error)
+        }
+    }
+}
+
+import Foundation
+
+private enum AudioFragmentRemux {
+    struct Movie {
+        let data: Data
+        let fragments: Int
+        let samples: Int
+        let timescale: UInt32
+    }
+
+    static func containsFragment(_ data: Data) -> Bool {
+        childBoxes(data, 0..<data.count).contains { $0.type == "moof" }
+    }
+
+    static func remux(_ data: Data) -> Movie? {
+        let top = childBoxes(data, 0..<data.count)
+        let fragments = top.filter { $0.type == "moof" }
+        guard !fragments.isEmpty, let moov = top.first(where: { $0.type == "moov" }) else { return nil }
+        guard let timescale = timescale(data, moov: moov) else { return nil }
+        guard let stsd = findBox(data, type: "stsd", under: moov) else { return nil }
+        let trex = findBox(data, type: "trex", under: moov).flatMap { parseTrex(data, $0) }
+        let media = mdatPayloads(data, top)
+        var samples: [Sample] = []
+        var payload = Data()
+        for moof in fragments {
+            guard let piece = samplesInFragment(data, moof: moof, trex: trex, media: media) else { break }
+            samples.append(contentsOf: piece.samples)
+            payload.append(piece.bytes)
+        }
+        guard !samples.isEmpty, !payload.isEmpty else { return nil }
+        guard let movie = build(samples: samples, payload: payload, stsd: data[stsd.start..<stsd.end], timescale: timescale) else {
+            return nil
+        }
+        return Movie(data: movie, fragments: fragments.count, samples: samples.count, timescale: timescale)
+    }
+
+    private struct Sample {
+        var duration: UInt32
+        var size: UInt32
+    }
+
+    private struct Trex {
+        var duration: UInt32
+        var size: UInt32
+    }
+
+    private struct Box {
+        var type: String
+        var start: Int
+        var header: Int
+        var end: Int
+        var payload: Range<Int> { (start + header)..<end }
+    }
+
+    private static func samplesInFragment(
+        _ data: Data,
+        moof: Box,
+        trex: Trex?,
+        media: [Range<Int>]
+    ) -> (samples: [Sample], bytes: Data)? {
+        var samples: [Sample] = []
+        var bytes = Data()
+        var carried: Int?
+        for traf in childBoxes(data, moof.payload) where traf.type == "traf" {
+            let tfhd = childBoxes(data, traf.payload).first { $0.type == "tfhd" }
+            let header = tfhd.flatMap { parseTfhd(data, $0) }
+            let truns = childBoxes(data, traf.payload).filter { $0.type == "trun" }
+            for trun in truns {
+                guard let parsed = parseTrun(data, trun, defaults: header, trex: trex) else { return nil }
+                guard let start = locate(
+                    parsed,
+                    moof: moof,
+                    header: header,
+                    carried: carried,
+                    media: media,
+                    data: data
+                ) else { return nil }
+                var cursor = start
+                for sample in parsed.samples {
+                    let end = cursor + Int(sample.size)
+                    guard end <= data.count else { return nil }
+                    bytes.append(data[cursor..<end])
+                    samples.append(sample)
+                    cursor = end
+                }
+                carried = cursor
             }
-            index += 1
+        }
+        guard !samples.isEmpty else { return nil }
+        return (samples, bytes)
+    }
+
+    /// YouTube writes `data_offset` either from the `moof` or as an absolute file position.
+    private static func locate(
+        _ parsed: Trun,
+        moof: Box,
+        header: Tfhd?,
+        carried: Int?,
+        media: [Range<Int>],
+        data: Data
+    ) -> Int? {
+        let total = parsed.samples.reduce(0) { $0 + Int($1.size) }
+        guard total > 0 else { return nil }
+        var candidates: [Int] = []
+        if let relative = parsed.dataOffset {
+            if let explicit = header?.baseOffset {
+                candidates.append(explicit + relative)
+            }
+            candidates.append(moof.start + relative)
+            candidates.append(relative)
+        }
+        if let carried {
+            candidates.append(carried)
+        }
+        for origin in candidates {
+            let start = skipMdatHeader(data, origin)
+            let end = start + total
+            guard start >= 0, end <= data.count else { continue }
+            if media.contains(where: { $0.contains(start) && end <= $0.upperBound }) {
+                return start
+            }
+        }
+        return nil
+    }
+
+    private static func mdatPayloads(_ data: Data, _ top: [Box]) -> [Range<Int>] {
+        top.compactMap { box in
+            guard box.type == "mdat" else { return nil }
+            let payload = skipMdatHeader(data, box.start)
+            guard payload < box.end else { return nil }
+            return payload..<box.end
+        }
+    }
+
+    private struct Tfhd {
+        var baseOffset: Int?
+        var baseIsMoof: Bool
+        var duration: UInt32?
+        var size: UInt32?
+    }
+
+    private struct Trun {
+        var dataOffset: Int?
+        var samples: [Sample]
+    }
+
+    private static func parseTfhd(_ data: Data, _ box: Box) -> Tfhd? {
+        guard let full = fullBox(data, box) else { return nil }
+        var p = full.body
+        guard let _ = readU32(data, p) else { return nil }
+        p += 4
+        var parsed = Tfhd(baseOffset: nil, baseIsMoof: full.flags & 0x020000 != 0, duration: nil, size: nil)
+        if full.flags & 0x000001 != 0 {
+            guard let base = readU64(data, p) else { return nil }
+            parsed.baseOffset = Int(base)
+            p += 8
+        }
+        if full.flags & 0x000002 != 0 { p += 4 }
+        if full.flags & 0x000008 != 0 {
+            guard let duration = readU32(data, p) else { return nil }
+            parsed.duration = duration
+            p += 4
+        }
+        if full.flags & 0x000010 != 0 {
+            guard let size = readU32(data, p) else { return nil }
+            parsed.size = size
+            p += 4
+        }
+        return parsed
+    }
+
+    private static func parseTrun(_ data: Data, _ box: Box, defaults: Tfhd?, trex: Trex?) -> Trun? {
+        guard let full = fullBox(data, box) else { return nil }
+        var p = full.body
+        guard let count = readU32(data, p), count > 0, count < 5_000_000 else { return nil }
+        p += 4
+        var dataOffset: Int?
+        if full.flags & 0x000001 != 0 {
+            guard let raw = readU32(data, p) else { return nil }
+            dataOffset = Int(Int32(bitPattern: raw))
+            p += 4
+        }
+        if full.flags & 0x000004 != 0 { p += 4 }
+        let fallbackDuration = defaults?.duration ?? trex?.duration ?? 0
+        let fallbackSize = defaults?.size ?? trex?.size ?? 0
+        var samples: [Sample] = []
+        samples.reserveCapacity(Int(count))
+        for _ in 0..<count {
+            var duration = fallbackDuration
+            var size = fallbackSize
+            if full.flags & 0x000100 != 0 {
+                guard let value = readU32(data, p) else { return nil }
+                duration = value
+                p += 4
+            }
+            if full.flags & 0x000200 != 0 {
+                guard let value = readU32(data, p) else { return nil }
+                size = value
+                p += 4
+            }
+            if full.flags & 0x000400 != 0 { p += 4 }
+            if full.flags & 0x000800 != 0 { p += 4 }
+            guard duration > 0, size > 0 else { return nil }
+            samples.append(Sample(duration: duration, size: size))
+        }
+        return Trun(dataOffset: dataOffset, samples: samples)
+    }
+
+    private static func skipMdatHeader(_ data: Data, _ origin: Int) -> Int {
+        guard origin >= 0, origin + 8 <= data.count, readType(data, origin + 4) == "mdat" else { return origin }
+        let size = readU32(data, origin) ?? 0
+        if size == 1 { return origin + 16 }
+        return origin + 8
+    }
+
+    private static func timescale(_ data: Data, moov: Box) -> UInt32? {
+        guard let mdhd = findBox(data, type: "mdhd", under: moov), let full = fullBox(data, mdhd) else { return nil }
+        let offset = full.version == 1 ? full.body + 16 : full.body + 8
+        return readU32(data, offset)
+    }
+
+    private static func parseTrex(_ data: Data, _ box: Box) -> Trex? {
+        guard let full = fullBox(data, box) else { return nil }
+        guard let duration = readU32(data, full.body + 8), let size = readU32(data, full.body + 12) else { return nil }
+        return Trex(duration: duration, size: size)
+    }
+
+    private static func build(samples: [Sample], payload: Data, stsd: Data.SubSequence, timescale: UInt32) -> Data? {
+        let ftyp = box("ftyp", Data("mp42".utf8) + be32(0) + Data("mp42".utf8) + Data("isom".utf8))
+        let duration = totalDuration(samples)
+        let probe = box("moov", mvhd(timescale: timescale, duration: duration)
+            + trak(samples: samples, stsd: Data(stsd), timescale: timescale, chunkOffset: 0))
+        let chunkOffset = UInt32(ftyp.count + probe.count + 8)
+        let moov = box("moov", mvhd(timescale: timescale, duration: duration)
+            + trak(samples: samples, stsd: Data(stsd), timescale: timescale, chunkOffset: chunkOffset))
+        return ftyp + moov + box("mdat", payload)
+    }
+
+    private static func totalDuration(_ samples: [Sample]) -> UInt32 {
+        samples.reduce(0) { $0 &+ $1.duration }
+    }
+
+    private static func trak(samples: [Sample], stsd: Data, timescale: UInt32, chunkOffset: UInt32) -> Data {
+        let duration = totalDuration(samples)
+        return box("trak", tkhd(duration: duration) + box("mdia",
+            mdhd(timescale: timescale, duration: duration)
+                + hdlr()
+                + box("minf", smhd() + dinf() + box("stbl",
+                    stsd + stts(samples) + stsc(count: UInt32(samples.count)) + stsz(samples) + stco(chunkOffset)))))
+    }
+
+    private static func mvhd(timescale: UInt32, duration: UInt32) -> Data {
+        var body = be32(0)
+        body.append(be32(0))
+        body.append(be32(0))
+        body.append(be32(timescale))
+        body.append(be32(duration))
+        body.append(be32(0x00010000))
+        body.append(be16(0x0100))
+        body.append(be16(0))
+        body.append(be32(0))
+        body.append(be32(0))
+        body.append(contentsOf: identityMatrix())
+        body.append(Data(count: 24))
+        body.append(be32(2))
+        return box("mvhd", body)
+    }
+
+    private static func tkhd(duration: UInt32) -> Data {
+        var body = be32(7)
+        body.append(be32(0))
+        body.append(be32(0))
+        body.append(be32(1))
+        body.append(be32(0))
+        body.append(be32(duration))
+        body.append(Data(count: 8))
+        body.append(be16(0))
+        body.append(be16(0))
+        body.append(be16(0x0100))
+        body.append(be16(0))
+        body.append(contentsOf: identityMatrix())
+        body.append(be32(0))
+        body.append(be32(0))
+        return box("tkhd", body)
+    }
+
+    private static func mdhd(timescale: UInt32, duration: UInt32) -> Data {
+        var body = be32(0)
+        body.append(be32(0))
+        body.append(be32(0))
+        body.append(be32(timescale))
+        body.append(be32(duration))
+        body.append(be16(0x55C4))
+        body.append(be16(0))
+        return box("mdhd", body)
+    }
+
+    private static func hdlr() -> Data {
+        var body = be32(0)
+        body.append(be32(0))
+        body.append(Data("soun".utf8))
+        body.append(Data(count: 12))
+        body.append(Data("SoundHandler".utf8))
+        body.append(0)
+        return box("hdlr", body)
+    }
+
+    private static func smhd() -> Data {
+        box("smhd", be32(0) + be16(0) + be16(0))
+    }
+
+    private static func dinf() -> Data {
+        let url = box("url ", be32(1))
+        let drefBody = be32(0) + be32(1) + url
+        return box("dinf", box("dref", drefBody))
+    }
+
+    private static func stts(_ samples: [Sample]) -> Data {
+        var runs: [(UInt32, UInt32)] = []
+        for sample in samples {
+            if var last = runs.last, last.1 == sample.duration {
+                last.0 += 1
+                runs[runs.count - 1] = last
+            } else {
+                runs.append((1, sample.duration))
+            }
+        }
+        var body = be32(0)
+        body.append(be32(UInt32(runs.count)))
+        for run in runs {
+            body.append(be32(run.0))
+            body.append(be32(run.1))
+        }
+        return box("stts", body)
+    }
+
+    private static func stsc(count: UInt32) -> Data {
+        var body = be32(0)
+        body.append(be32(1))
+        body.append(be32(1))
+        body.append(be32(count))
+        body.append(be32(1))
+        return box("stsc", body)
+    }
+
+    private static func stsz(_ samples: [Sample]) -> Data {
+        var body = be32(0)
+        body.append(be32(0))
+        body.append(be32(UInt32(samples.count)))
+        for sample in samples {
+            body.append(be32(sample.size))
+        }
+        return box("stsz", body)
+    }
+
+    private static func stco(_ offset: UInt32) -> Data {
+        var body = be32(0)
+        body.append(be32(1))
+        body.append(be32(offset))
+        return box("stco", body)
+    }
+
+    private static func identityMatrix() -> Data {
+        var data = Data()
+        for value in [0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000] as [UInt32] {
+            data.append(be32(value))
         }
         return data
     }
 
-    private func logOnce(status: Int, total: Int64, body: Data, fileOffset: Int64, retry: Bool) {
-        lock.lock()
-        let first = !didLog
-        didLog = true
-        lock.unlock()
-        guard first else { return }
-        let brand = brandLabel(body, fileOffset: fileOffset)
-        print(
-            "[YTLite.Handoff] [audio.http] status=\(status) total=\(total) bytes=\(body.count) brand=\(brand) retry=\(retry ? 1 : 0) host=\(remoteURL.host ?? "-")"
-        )
+    private static func fullBox(_ data: Data, _ box: Box) -> (version: Int, flags: UInt32, body: Int)? {
+        guard let word = readU32(data, box.payload.lowerBound) else { return nil }
+        return (Int(word >> 24), word & 0x00FF_FFFF, box.payload.lowerBound + 4)
     }
 
-    private func brandLabel(_ data: Data, fileOffset: Int64) -> String {
-        let start = Int(fileOffset)
-        guard start <= 8, start + data.count >= 12 else { return "-" }
-        let local = 8 - start
-        let bytes = data[local..<(local + 4)]
-        return String(bytes: bytes, encoding: .ascii) ?? "-"
-    }
-}
-
-private struct FetchResult {
-    let data: Data
-    let http: HTTPURLResponseBox
-    let total: Int64?
-    let usedFallback: Bool
-}
-
-private struct HTTPURLResponseBox {
-    let statusCode: Int
-    let headers: [AnyHashable: Any]
-    let data: Data
-
-    func value(forHTTPHeaderField field: String) -> String? {
-        for (key, value) in headers {
-            guard let name = key as? String, name.caseInsensitiveCompare(field) == .orderedSame else { continue }
-            return value as? String
+    private static func findBox(_ data: Data, type: String, under root: Box) -> Box? {
+        let containers: Set<String> = ["moov", "trak", "mdia", "minf", "stbl", "mvex", "moof", "traf", "edts"]
+        var pending = childBoxes(data, root.payload)
+        while !pending.isEmpty {
+            let box = pending.removeFirst()
+            if box.type == type { return box }
+            if containers.contains(box.type) {
+                pending.append(contentsOf: childBoxes(data, box.payload))
+            }
         }
         return nil
     }
+
+    private static func childBoxes(_ data: Data, _ range: Range<Int>) -> [Box] {
+        var boxes: [Box] = []
+        var cursor = range.lowerBound
+        while cursor + 8 <= range.upperBound {
+            guard let size32 = readU32(data, cursor), let type = readType(data, cursor + 4) else { break }
+            var header = 8
+            var size = Int(size32)
+            if size32 == 1 {
+                guard let large = readU64(data, cursor + 8) else { break }
+                header = 16
+                size = Int(large)
+            } else if size32 == 0 {
+                size = range.upperBound - cursor
+            }
+            guard size >= header, cursor + size <= range.upperBound else { break }
+            boxes.append(Box(type: type, start: cursor, header: header, end: cursor + size))
+            cursor += size
+        }
+        return boxes
+    }
+
+    private static func readU32(_ data: Data, _ offset: Int) -> UInt32? {
+        guard offset >= 0, offset + 4 <= data.count else { return nil }
+        var value: UInt32 = 0
+        for index in 0..<4 {
+            value = (value << 8) | UInt32(data[offset + index])
+        }
+        return value
+    }
+
+    private static func readU64(_ data: Data, _ offset: Int) -> UInt64? {
+        guard let high = readU32(data, offset), let low = readU32(data, offset + 4) else { return nil }
+        return (UInt64(high) << 32) | UInt64(low)
+    }
+
+    private static func readType(_ data: Data, _ offset: Int) -> String? {
+        guard offset >= 0, offset + 4 <= data.count else { return nil }
+        let bytes = [data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]
+        guard bytes.allSatisfy({ $0 >= 32 && $0 < 127 }) else { return nil }
+        return String(bytes: bytes, encoding: .ascii)
+    }
+
+    private static func be16(_ value: UInt16) -> Data {
+        Data([UInt8(value >> 8), UInt8(value & 0xFF)])
+    }
+
+    private static func be32(_ value: UInt32) -> Data {
+        Data([
+            UInt8((value >> 24) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8(value & 0xFF)
+        ])
+    }
+
+    private static func box(_ type: String, _ payload: Data) -> Data {
+        be32(UInt32(8 + payload.count)) + Data(type.utf8) + payload
+    }
 }
 
+/// Resumes a continuation exactly once, including when the signal arrives before `store`.
+private final class OnceResume: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var fired = false
+
+    func store(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if fired {
+            lock.unlock()
+            continuation.resume()
+        } else {
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func resume() {
+        lock.lock()
+        fired = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume()
+    }
+}
