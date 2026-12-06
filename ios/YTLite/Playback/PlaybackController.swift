@@ -31,7 +31,12 @@ final class PlaybackController: ObservableObject {
     /// invalidated every 0.5s. Inject `progress` as its own `environmentObject`.
     let progress = PlaybackProgressModel()
 
-    @Published private(set) var isBuffering: Bool = false
+    @Published private(set) var isBuffering: Bool = false {
+        didSet {
+            guard isBuffering != oldValue else { return }
+            noteSpinnerFlagChanged()
+        }
+    }
     @Published var lastError: String?
     /// True when resolve failed because catalog asked for a signed-in session.
     @Published private(set) var needsLoginForPlayback: Bool = false
@@ -148,6 +153,10 @@ final class PlaybackController: ObservableObject {
     private var pendingSeekSeconds: Double = 0
     /// While true, time-observer must not overwrite `positionSeconds` with stale `currentTime`.
     private var isSeekInProgress = false
+    /// Observe-only: this play began with no AVPlayer (cold restore). Does not affect playback.
+    private var spinnerProbeCold = false
+    /// Observe-only snapshot if the spinner is still up after the item should have started.
+    private var spinnerWatchTask: Task<Void, Never>?
     /// Bumps on each `seek(to:)` so superseded completion handlers are ignored.
     private var seekGeneration: Int = 0
     /// Bumps on each `playCurrentQueueItem` so stale resolve callbacks cannot mutate UI.
@@ -884,6 +893,9 @@ final class PlaybackController: ObservableObject {
 
     private func playCurrentQueueItem(allowPrepareConsume: Bool = true) {
         guard queue.indices.contains(queueIndex) else { return }
+        if player == nil {
+            spinnerProbeCold = true
+        }
         let item = queue[queueIndex]
         // Flush previous track progress before swapping Now Playing.
         if nowPlaying?.videoId != item.videoId {
@@ -1663,6 +1675,10 @@ final class PlaybackController: ObservableObject {
         attachEqualizer(to: avItem, streamURL: streamURL ?? (avItem.asset as? AVURLAsset)?.url)
         audioLayerResumeItemID = nil
         syncAudioSurfaceAnchor()
+        spinnerProbe(
+            "spinner.playItem",
+            "resume=\(resumePlaying) seekTo=\(seekTo ?? -1) loader=\(usesAudioLoader)"
+        )
     }
 
     private static func itemUsesAudioLoader(_ item: AVPlayerItem) -> Bool {
@@ -1704,9 +1720,28 @@ final class PlaybackController: ObservableObject {
 
     /// Video resume seek. The item must already be ready; seeking before that leaves AVPlayer waiting.
     private func applyPendingStartSeek(on item: AVPlayerItem) {
-        guard !playsAudioOnly, item === player?.currentItem, let target = pendingStartSeek, target > 1 else { return }
-        guard item.status == .readyToPlay else { return }
+        guard !playsAudioOnly else {
+            if pendingStartSeek != nil {
+                spinnerProbe("spinner.startSeek", "skip=audioOnly")
+            }
+            return
+        }
+        guard item === player?.currentItem else {
+            if pendingStartSeek != nil {
+                spinnerProbe("spinner.startSeek", "skip=notCurrent")
+            }
+            return
+        }
+        guard let target = pendingStartSeek, target > 1 else { return }
+        guard item.status == .readyToPlay else {
+            spinnerProbe(
+                "spinner.startSeek",
+                "skip=notReady target=\(target) status=\(item.status.rawValue)"
+            )
+            return
+        }
         pendingStartSeek = nil
+        spinnerProbe("spinner.startSeek", "apply target=\(target)")
         seek(to: target)
     }
 
@@ -2289,12 +2324,23 @@ final class PlaybackController: ObservableObject {
                 case .playing:
                     self.externalPauseSyncTask?.cancel()
                     self.didAttemptBackgroundResume = false
-                    guard player.currentItem?.status == .readyToPlay else { return }
+                    guard player.currentItem?.status == .readyToPlay else {
+                        if self.isBuffering {
+                            self.spinnerProbe("spinner.tc", "branch=playingNotReady")
+                        }
+                        return
+                    }
+                    if self.isBuffering {
+                        self.spinnerProbe("spinner.tc", "branch=playingClear")
+                    }
                     // First audible frames — hide the resolve/open spinner.
                     self.isBuffering = false
                     self.noteSuccessfulPlaybackIfNeeded(videoId: expectedVideoId)
                 case .paused:
                     if player.currentItem?.status == .readyToPlay, !self.isPlaying {
+                        if self.isBuffering {
+                            self.spinnerProbe("spinner.tc", "branch=pausedClear")
+                        }
                         self.isBuffering = false
                     } else if self.isBuffering,
                               self.isPlaying,
@@ -2303,10 +2349,24 @@ final class PlaybackController: ObservableObject {
                     {
                         // Cold resume can leave the player paused after the item is ready
                         // while the spinner is still up and the play control is disabled.
+                        self.spinnerProbe("spinner.tc", "branch=pausedResume")
                         self.resumePlayback()
                     } else if self.shouldResumeAudioAfterLayerLoss(player) {
+                        self.spinnerProbe("spinner.tc", "branch=pausedLayer")
                         self.syncAudioSurfaceAnchor()
                         self.resumePlayback()
+                    } else if self.isBuffering {
+                        let why: String
+                        if player.currentItem?.status != .readyToPlay {
+                            why = "notReady"
+                        } else if !self.isPlaying {
+                            why = "notPlaying"
+                        } else if self.isSeekInProgress {
+                            why = "seeking"
+                        } else {
+                            why = "other"
+                        }
+                        self.spinnerProbe("spinner.tc", "branch=pausedHold why=\(why)")
                     }
                     // Another app (or the system) can stop AVPlayer without a clean
                     // interruption. Confirm it stayed paused, then match `isPlaying`.
@@ -2343,7 +2403,11 @@ final class PlaybackController: ObservableObject {
                         videoId: videoId,
                         "readyToPlay duration=\(item.duration.seconds) openMs=\(self.probeStreamElapsedMs())"
                     )
-                    if self.applyPendingAudioSeek(on: item) { return }
+                    if self.applyPendingAudioSeek(on: item) {
+                        self.spinnerProbe("spinner.ready", "branch=audioSeekReplaced")
+                        return
+                    }
+                    let hadPendingStart = self.pendingStartSeek
                     self.applyPendingStartSeek(on: item)
                     // Paused load: spinner can drop once the item is ready.
                     // Playing load: wait until `timeControlStatus == .playing`.
@@ -2351,14 +2415,29 @@ final class PlaybackController: ObservableObject {
                     if videoId == nil || self.nowPlaying?.videoId == videoId {
                         if !self.isSeekInProgress {
                             if !self.isPlaying || self.player?.timeControlStatus == .playing {
+                                self.spinnerProbe(
+                                    "spinner.ready",
+                                    "branch=clear hadPending=\(hadPendingStart ?? -1)"
+                                )
                                 self.isBuffering = false
                             } else {
+                                self.spinnerProbe(
+                                    "spinner.ready",
+                                    "branch=resume hadPending=\(hadPendingStart ?? -1)"
+                                )
                                 self.resumePlayback()
                             }
+                        } else {
+                            self.spinnerProbe(
+                                "spinner.ready",
+                                "branch=holdForSeek hadPending=\(hadPendingStart ?? -1)"
+                            )
                         }
                         if self.isPlaying, self.player?.timeControlStatus == .playing {
                             self.noteSuccessfulPlaybackIfNeeded(videoId: videoId)
                         }
+                    } else {
+                        self.spinnerProbe("spinner.ready", "branch=staleVideo")
                     }
                     // Current media is open — only now prepare the next track.
                     if let videoId, self.nowPlaying?.videoId == videoId {
@@ -2558,6 +2637,10 @@ final class PlaybackController: ObservableObject {
         let needsReload = lastError != nil
             || player == nil
             || player?.currentItem == nil
+        spinnerProbe(
+            "spinner.tap",
+            "needsReload=\(needsReload) hasError=\(lastError != nil) hasPlayer=\(player != nil) hasItem=\(player?.currentItem != nil)"
+        )
         if needsReload {
             guard nowPlaying != nil, !queue.isEmpty else { return }
             playCurrentQueueItem()
@@ -2717,11 +2800,18 @@ final class PlaybackController: ObservableObject {
         }
 
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
+        spinnerProbe("spinner.seek.begin", "to=\(clamped) gen=\(generation)")
         // Zero tolerance avoids "near enough" snaps that feel like the thumb jumped back.
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
                 guard let self else { return }
-                guard generation == self.seekGeneration else { return }
+                guard generation == self.seekGeneration else {
+                    self.spinnerProbe(
+                        "spinner.seek.stale",
+                        "gen=\(generation) current=\(self.seekGeneration) finished=\(finished)"
+                    )
+                    return
+                }
                 self.isSeekInProgress = false
                 if finished {
                     let actual = player.currentTime().seconds
@@ -2731,7 +2821,10 @@ final class PlaybackController: ObservableObject {
                     self.updateNowPlayingInfo()
                 }
                 if self.isPlaying {
+                    self.spinnerProbe("spinner.seek.resume", "finished=\(finished) gen=\(generation)")
                     self.resumePlayback()
+                } else {
+                    self.spinnerProbe("spinner.seek.stayPaused", "finished=\(finished) gen=\(generation)")
                 }
             }
         }
@@ -3211,6 +3304,44 @@ final class PlaybackController: ObservableObject {
                 self.handlePlaybackEnded()
             }
         }
+    }
+
+    /// Observe-only. Filter Console with `YTLite.Handoff` and `spinner.`.
+    private func noteSpinnerFlagChanged() {
+        spinnerProbe(isBuffering ? "spinner.on" : "spinner.off")
+        spinnerWatchTask?.cancel()
+        spinnerWatchTask = nil
+        let stillCold = spinnerProbeCold
+        if !isBuffering {
+            spinnerProbeCold = false
+        }
+        guard isBuffering else { return }
+        let generation = resolveGeneration
+        let started = PlayProbe.now()
+        let cold = stillCold
+        spinnerWatchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.isBuffering, self.resolveGeneration == generation else { return }
+            self.spinnerProbe(
+                "spinner.stuck",
+                "afterMs=\(PlayProbe.ms(since: started)) cold=\(cold ? 1 : 0) \(self.handoffItemSummary(self.player?.currentItem))"
+            )
+        }
+    }
+
+    /// Observe-only snapshot of the flags that keep the canvas spinner up.
+    private func spinnerProbe(_ stage: String, _ extra: String = "") {
+        let item = player?.currentItem
+        let status = item?.status.rawValue ?? -1
+        let timeControl = player?.timeControlStatus.rawValue ?? -1
+        let waiting = player?.reasonForWaitingToPlay?.rawValue ?? "-"
+        let rate = player?.rate ?? -1
+        let pendingStart = pendingStartSeek ?? -1
+        handoffProbe(
+            stage,
+            "cold=\(spinnerProbeCold ? 1 : 0) buffering=\(isBuffering) playing=\(isPlaying) seek=\(isSeekInProgress) pendingStart=\(pendingStart) pendingSeek=\(pendingSeekSeconds) status=\(status) tc=\(timeControl) rate=\(rate) waiting=\(waiting) audio=\(playsAudioOnly ? 1 : 0) \(extra)"
+        )
     }
 
     /// Diagnostic only. Filter Console with `YTLite.Handoff`.
@@ -3704,6 +3835,10 @@ final class PlaybackController: ObservableObject {
         pendingSeekSeconds = positionSeconds
         isPlaying = false
         isBuffering = false
+        handoffProbe(
+            "spinner.restore",
+            "index=\(queueIndex)/\(queue.count) pos=\(Int(positionSeconds)) dur=\(Int(durationSeconds)) pendingSeek=\(Int(pendingSeekSeconds))"
+        )
         refreshFavoriteState()
         refreshSubscribeState()
         pushPlaybackSurfaces()

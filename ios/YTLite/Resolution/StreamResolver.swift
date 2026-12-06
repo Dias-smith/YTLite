@@ -49,10 +49,11 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     /// JS / asset names that must match the published remote bundle.
     private enum RemoteContract {
         static var scriptFile: String { SaltedLiteral.scriptResolution }
-        static let jsBridgeObject = "window.resolver"
         static let onReady = "onResolverReady"
+        /// Shipped `bridge-ios.html` still posts this name. Same signal as `onResolverReady`.
+        static let onReadyLegacy = "onExtractorReady"
         static let onError = "onResolverError"
-        static let onErrorCall = "AndroidBridge.onResolverError"
+        static let onErrorLegacy = "onExtractorError"
         static let configGlobal = "window.__resolverConfig"
     }
 
@@ -75,6 +76,16 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                     self.markFailed(error.localizedDescription)
                 }
             }
+        }
+        let parkedAt = PlayProbe.now()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self, !self.isReady else { return }
+            let url = self.webView?.url?.lastPathComponent ?? "-"
+            PlayProbe.log(
+                "resolve.bridge.ensureReady.still",
+                "ms=\(PlayProbe.ms(since: parkedAt)) preparing=\(self.isPreparing) waiters=\(self.readyContinuations.count) webView=\(self.webView != nil) inWindow=\(self.webView?.window != nil) url=\(url)"
+            )
         }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             if isReady {
@@ -330,9 +341,14 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[String: Any], Error>) in
                             self.pendingResults[uid] = cont
                             let quoted = Self.jsonQuoted(payloadString)
+                            // The seeded bundle exposes `window.extractor`; newer pages use `window.resolver`.
                             let script =
-                                "(function(){try{return \(RemoteContract.jsBridgeObject).postMessageToJSBridge(\(quoted));}" +
-                                "catch(e){\(RemoteContract.onErrorCall)(String(e));}})()"
+                                "(function(){try{var bridge=window.resolver||window.extractor;" +
+                                "if(!bridge||typeof bridge.postMessageToJSBridge!=='function'){throw new Error('stream resolver not installed');}" +
+                                "return bridge.postMessageToJSBridge(\(quoted));}" +
+                                "catch(e){var native=window.AndroidBridge;" +
+                                "var report=native&&(native.onResolverError||native.onExtractorError);" +
+                                "if(report){report(String(e));}}})()"
                             self.webView?.evaluateJavaScript(script, completionHandler: nil)
                         }
                     } onCancel: {
@@ -434,15 +450,18 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard let body = message.body as? [String: Any],
-              let method = body["method"] as? String
-        else { return }
-
+        let body = message.body as? [String: Any]
+        let method = body?["method"] as? String
         Task { @MainActor in
+            guard let body, let method else {
+                PlayProbe.log("resolve.bridge.msg.drop", "type=\(type(of: message.body))")
+                return
+            }
+            PlayProbe.log("resolve.bridge.msg", "method=\(method)")
             switch method {
-            case RemoteContract.onReady:
+            case RemoteContract.onReady, RemoteContract.onReadyLegacy:
                 self.markReady()
-            case RemoteContract.onError:
+            case RemoteContract.onError, RemoteContract.onErrorLegacy:
                 let msg = body["message"] as? String ?? "stream resolver error"
                 self.markFailed(msg)
             case "requestWithCallback":
@@ -459,8 +478,12 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                     callbackId: body["callbackId"] as? String ?? "",
                     value: ""
                 )
+            case "probeLog":
+                let kind = body["kind"] as? String ?? "js"
+                let text = body["message"] as? String ?? ""
+                PlayProbe.log("resolve.bridge.\(kind)", text)
             default:
-                break
+                PlayProbe.log("resolve.bridge.msg.unknown", method)
             }
         }
     }
@@ -487,12 +510,47 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
 
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptEnabled = true
+        config.userContentController.addUserScript(
+            WKUserScript(
+                source: Self.probeConsoleScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
         config.userContentController.add(self, name: "AndroidBridge")
         let view = WKWebView(frame: .zero, configuration: config)
         view.isHidden = true
+        view.navigationDelegate = self
         webView = view
-        view.loadFileURL(bridgeURL, allowingReadAccessTo: dir)
+        let navigation = view.loadFileURL(bridgeURL, allowingReadAccessTo: dir)
+        PlayProbe.log(
+            "resolve.bridge.load",
+            "nav=\(navigation != nil) inWindow=\(view.window != nil) file=\(bridgeURL.lastPathComponent)"
+        )
     }
+
+    /// Posts page errors back to the native probe. Does not change resolver decisions.
+    private static let probeConsoleScript = """
+    (function(){
+      function post(kind, text){
+        try {
+          window.webkit.messageHandlers.AndroidBridge.postMessage({
+            method:'probeLog',
+            kind:kind,
+            message:String(text).slice(0,400)
+          });
+        } catch (e) {}
+      }
+      window.addEventListener('error', function(ev){
+        post('js.error', (ev.message||'error') + ' @' + (ev.filename||'') + ':' + (ev.lineno||0));
+      });
+      window.addEventListener('unhandledrejection', function(ev){
+        var reason = ev.reason;
+        var text = reason && reason.message ? reason.message : String(reason);
+        post('js.reject', text);
+      });
+    })();
+    """
 
     private func injectResolverConfig() async {
         guard let webView else { return }
@@ -504,6 +562,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     }
 
     private func markReady() {
+        PlayProbe.log("resolve.bridge.ready.mark", "waiters=\(readyContinuations.count)")
         isReady = true
         isPreparing = false
         let waiters = readyContinuations
@@ -516,6 +575,10 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     }
 
     private func markFailed(_ message: String) {
+        PlayProbe.log(
+            "resolve.bridge.fail.mark",
+            "waiters=\(readyContinuations.count) pending=\(pendingResults.count) \(message)"
+        )
         isPreparing = false
         let error = StreamResolverError.resolveFailed(message)
         let waiters = readyContinuations
@@ -589,10 +652,18 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     }
 
     private func completeHTTPCallback(callbackId: String, result: HttpStringResult) async {
-        guard let webView else { return }
+        guard let webView else {
+            PlayProbe.log("resolve.http.callback.skip", "cb=\(callbackId.prefix(8)) reason=noWebView")
+            return
+        }
         // WKWebView cannot sync-return like Android JavascriptInterface; bridge-ios.html
         // reads window.__requestResults[id]. Large player JSON must be chunked — a single
         // callAsyncJavaScript argument often fails and left music=null with success:true.
+        let callbackT0 = PlayProbe.now()
+        PlayProbe.log(
+            "resolve.http.deposit",
+            "cb=\(callbackId.prefix(8)) bytes=\(result.body.utf8.count)"
+        )
         let ok = await depositHTTPBody(callbackId: callbackId, body: result.body)
         let success = result.success && ok
         let errCode = ok ? result.errCode : -1
@@ -603,7 +674,15 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
             "\(errCode),\(Self.jsonQuoted(errMsg)));"
         do {
             _ = try await webView.evaluateJavaScript(script)
+            PlayProbe.log(
+                "resolve.http.callback",
+                "cb=\(callbackId.prefix(8)) ok=\(success) ms=\(PlayProbe.ms(since: callbackT0))"
+            )
         } catch {
+            PlayProbe.log(
+                "resolve.http.callback.fail",
+                "cb=\(callbackId.prefix(8)) \(error.localizedDescription)"
+            )
             webView.evaluateJavaScript(
                 "window.AndroidBridge_invokeCallback(\(Self.jsonQuoted(callbackId)),false,null,-1,\(Self.jsonQuoted(error.localizedDescription)));",
                 completionHandler: nil
@@ -629,6 +708,10 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
             }
             return true
         } catch {
+            PlayProbe.log(
+                "resolve.http.deposit.fail",
+                "cb=\(callbackId.prefix(8)) \(error.localizedDescription)"
+            )
             return false
         }
     }
@@ -747,5 +830,51 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
             return "\"\""
         }
         return String(wrapped.dropFirst().dropLast())
+    }
+}
+
+extension StreamResolver: WKNavigationDelegate {
+    nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        Task { @MainActor in
+            self.logBridgeNav("start")
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor in
+            self.logBridgeNav("finish")
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in
+            self.logBridgeNav("fail", error: error)
+        }
+    }
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        Task { @MainActor in
+            self.logBridgeNav("failProvisional", error: error)
+        }
+    }
+
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in
+            self.logBridgeNav("processDead")
+        }
+    }
+
+    private func logBridgeNav(_ stage: String, error: Error? = nil) {
+        let url = webView?.url?.lastPathComponent ?? "-"
+        let ns = error as NSError?
+        let err = ns.map { "\($0.domain)/\($0.code) \($0.localizedDescription)" } ?? ""
+        PlayProbe.log(
+            "resolve.bridge.nav.\(stage)",
+            "url=\(url) inWindow=\(webView?.window != nil) ready=\(isReady) \(err)"
+        )
     }
 }
