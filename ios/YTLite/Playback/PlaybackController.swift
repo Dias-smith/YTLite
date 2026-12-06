@@ -1455,7 +1455,7 @@ final class PlaybackController: ObservableObject {
     func toggleAudioVideo() {
         guard canToggleAudioVideo else { return }
         let wasPlaying = isPlaying
-        let position = positionSeconds
+        let position = playbackPositionForToggle()
         if prefersAudio || playsAudioOnly {
             guard let url = videoPlaybackURL() else {
                 handoffProbe("audio.toggle", "to=video failed no video url")
@@ -1718,11 +1718,13 @@ final class PlaybackController: ObservableObject {
         return false
     }
 
-    /// Video resume seek. The item must already be ready; seeking before that leaves AVPlayer waiting.
+    /// Resume seek for the open stream, including audio mode on the same muxed file.
+    /// The item must already be ready; seeking before that leaves AVPlayer waiting.
+    /// Fragmented audio keeps its own seek until the container duration is known.
     private func applyPendingStartSeek(on item: AVPlayerItem) {
-        guard !playsAudioOnly else {
+        guard !Self.itemUsesAudioLoader(item) else {
             if pendingStartSeek != nil {
-                spinnerProbe("spinner.startSeek", "skip=audioOnly")
+                spinnerProbe("spinner.startSeek", "skip=audioLoader")
             }
             return
         }
@@ -1743,6 +1745,13 @@ final class PlaybackController: ObservableObject {
         pendingStartSeek = nil
         spinnerProbe("spinner.startSeek", "apply target=\(target)")
         seek(to: target)
+    }
+
+    /// Playhead at the moment of an audio/video switch. Prefer the player clock.
+    private func playbackPositionForToggle() -> Double {
+        let clock = player?.currentTime().seconds ?? .nan
+        if clock.isFinite, clock > 1 { return clock }
+        return positionSeconds
     }
 
     private func resolvedSongDuration() -> Double {
