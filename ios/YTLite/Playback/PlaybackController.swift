@@ -1455,37 +1455,30 @@ final class PlaybackController: ObservableObject {
         play(url: url, resumePlaying: true, seekTo: nil)
     }
 
-    /// Switch the cover on or off. Sound stays on the muxed stream either way.
+    /// Switch the cover on or off. The open item keeps playing; nothing is resolved or reloaded.
     func toggleAudioVideo() {
         guard canToggleAudioVideo else { return }
-        let wasPlaying = isPlaying
+        let audio = !(prefersAudio || playsAudioOnly)
         let position = playbackPositionForToggle()
-        if prefersAudio || playsAudioOnly {
-            guard let url = videoPlaybackURL() else {
-                handoffProbe("audio.toggle", "to=video failed no video url")
-                return
-            }
-            rememberPrefersAudio(false)
-            playsAudioOnly = false
-            pendingAudioSeek = nil
-            audioFedFromMuxed = false
-            handoffProbe(
-                "audio.toggle",
-                "to=video pos=\(Int(position)) \(PlayProbe.streamSummary(url: url))"
-            )
-            isBuffering = true
-            play(url: url, resumePlaying: wasPlaying, seekTo: position > 1 ? position : nil)
-        } else {
-            audioCandidateIndex = 0
-            audioResumePosition = position
-            spuriousAudioEndCount = 0
-            audioFedFromMuxed = false
-            guard openAudioCandidate(index: 0, resume: wasPlaying, position: position) else {
-                handoffProbe("audio.toggle", "to=audio failed \(audioCandidateSummary())")
-                return
-            }
+        rememberPrefersAudio(audio)
+        playsAudioOnly = audio
+        if audio {
+            audioLayerResumeItemID = nil
+            syncAudioSurfaceAnchor()
         }
-        reprimeNextTrackForCurrentMode()
+        handoffProbe(
+            "audio.toggle",
+            "ui=\(audio ? "audio" : "video") pos=\(Int(position))"
+        )
+        Task { @MainActor in
+            await Task.yield()
+            guard playsAudioOnly == audio else { return }
+            if !audio {
+                syncAudioSurfaceAnchor()
+            }
+            guard isPlaying, !isSeekInProgress, player?.timeControlStatus == .paused else { return }
+            resumePlayback()
+        }
     }
 
     /// Keep the user's Audio/Video choice for the next launch. Failure fallbacks do not overwrite it.
