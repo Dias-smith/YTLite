@@ -45,6 +45,241 @@ private struct AirPlayRoutePicker: UIViewRepresentable {
     }
 }
 
+/// Audio-mode canvas: a spinning record and a tonearm. It only reads play state.
+struct AudioVinylStage: View {
+    let coverURL: URL?
+    let isPlaying: Bool
+    var showsTonearm = true
+
+    var body: some View {
+        GeometryReader { geo in
+            let widthFactor: CGFloat = showsTonearm ? 0.62 : 0.92
+            let side = min(geo.size.width * widthFactor, geo.size.height * 0.86)
+            ZStack {
+                AudioVinylDisc(coverURL: coverURL, isPlaying: isPlaying)
+                    .frame(width: side, height: side)
+                if showsTonearm {
+                    AudioVinylTonearm(isPlaying: isPlaying, discSide: side)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+}
+
+private struct AudioVinylDisc: View {
+    let coverURL: URL?
+    let isPlaying: Bool
+
+    @State private var angle = Angle.zero
+    @State private var lastTick: Date?
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
+            ZStack {
+                Circle()
+                    .fill(Color.black)
+                AudioVinylGrooves()
+                coverLabel
+                Circle()
+                    .fill(Color.black)
+                    .frame(width: 8, height: 8)
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+            }
+            .rotationEffect(angle)
+            .onChange(of: timeline.date) { _, date in
+                guard isPlaying else {
+                    lastTick = nil
+                    return
+                }
+                if let lastTick {
+                    let turns = date.timeIntervalSince(lastTick) * (33.3 / 60)
+                    angle += .degrees(turns * 360)
+                }
+                lastTick = date
+            }
+        }
+        .overlay {
+            Circle()
+                .fill(
+                    AngularGradient(
+                        colors: [
+                            Color.white.opacity(0.16),
+                            Color.white.opacity(0.02),
+                            Color.clear,
+                            Color.white.opacity(0.08),
+                            Color.clear,
+                        ],
+                        center: .center
+                    )
+                )
+                .blendMode(.screen)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
+    }
+
+    @ViewBuilder
+    private var coverLabel: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            // Matches the inner edge of the grooves so the photo fills the center label.
+            VinylCenterCover(url: coverURL, diameter: side * 0.40)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }
+    }
+}
+
+/// Center cover: crop the artwork to a square, then clip that square to a circle.
+private struct VinylCenterCover: View {
+    let url: URL?
+    let diameter: CGFloat
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var square: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let square {
+                Image(uiImage: square)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                YTLiteColor.surfaceVariant
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .clipShape(Circle())
+        .overlay {
+            Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+        }
+        .task(id: taskId) {
+            await load()
+        }
+    }
+
+    private var taskId: String {
+        "\(url?.absoluteString ?? "")|\(Int(diameter * displayScale))"
+    }
+
+    private func load() async {
+        guard let url else {
+            square = nil
+            return
+        }
+        let pixels = max(1, Int(diameter * displayScale))
+        let loaded: UIImage?
+        if let cached = ImageStore.shared.memoryHit(url, maxPixelSize: pixels) {
+            loaded = cached
+        } else {
+            loaded = await ImageStore.shared.image(for: url, maxPixelSize: pixels)
+        }
+        guard !Task.isCancelled else { return }
+        square = loaded.map(Self.centerSquare)
+    }
+
+    /// Keep the middle of a wide thumbnail. The canvas itself is square, so later circle clipping has no side bars.
+    private static func centerSquare(_ image: UIImage) -> UIImage {
+        let edge = min(image.size.width, image.size.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: edge, height: edge), format: format)
+        return renderer.image { _ in
+            let origin = CGPoint(
+                x: (edge - image.size.width) / 2,
+                y: (edge - image.size.height) / 2
+            )
+            image.draw(in: CGRect(origin: origin, size: image.size))
+        }
+    }
+}
+
+private struct AudioVinylGrooves: View {
+    var body: some View {
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let outer = min(size.width, size.height) / 2
+            let inner = outer * 0.40
+            var radius = outer * 0.97
+            while radius > inner {
+                let rect = CGRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+                let band = Int((outer - radius) / 3)
+                let alpha = band.isMultiple(of: 2) ? 0.07 : 0.025
+                context.stroke(
+                    Path(ellipseIn: rect),
+                    with: .color(Color.white.opacity(alpha)),
+                    lineWidth: 0.7
+                )
+                radius -= 2.4
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct AudioVinylTonearm: View {
+    let isPlaying: Bool
+    let discSide: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            let radius = discSide / 2
+            let pivot = CGPoint(x: center.x + radius * 1.05, y: center.y - radius * 0.78)
+            // Playing stylus stays on the vertical center, further right on the grooves.
+            let dx = radius * (0.75 - 1.05)
+            let dy = radius * (0 - (-0.78))
+            let needle = max(2, radius * 0.022)
+            let length = hypot(dx, dy) + needle / 2
+            // Clockwise from straight down lands on the disc. Paused swings off the right edge.
+            let playDegrees = atan2(-dx, dy) * 180 / .pi
+            let armDegrees = isPlaying ? playDegrees : -20.0
+            let armWidth = max(2, radius * 0.03)
+            let base = radius * 0.11
+            armBody(radius: radius, length: length, armWidth: armWidth, base: base)
+                .rotationEffect(.degrees(armDegrees), anchor: .top)
+                .position(x: pivot.x, y: pivot.y + length / 2)
+                .animation(.spring(response: 0.62, dampingFraction: 0.78), value: isPlaying)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func armBody(radius: CGFloat, length: CGFloat, armWidth: CGFloat, base: CGFloat) -> some View {
+        let headWidth = max(armWidth * 2.1, radius * 0.07)
+        let headHeight = max(armWidth * 1.35, radius * 0.045)
+        let needle = max(2, radius * 0.022)
+        return ZStack(alignment: .top) {
+            Capsule()
+                .fill(Color(white: 0.76))
+                .frame(width: armWidth, height: length - headHeight)
+            Circle()
+                .fill(Color(white: 0.58))
+                .frame(width: base, height: base)
+                .overlay {
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6)
+                }
+                .offset(y: -base / 2)
+            Capsule()
+                .fill(Color(white: 0.9))
+                .frame(width: headWidth, height: headHeight)
+                .offset(y: length - headHeight - needle * 0.35)
+            Circle()
+                .fill(Color(white: 0.97))
+                .frame(width: needle, height: needle)
+                .offset(y: length - needle)
+        }
+        .frame(width: max(base, headWidth), height: length, alignment: .top)
+    }
+}
+
 private struct PlayerCanvasFrame: ViewModifier {
     var fillsWindow: Bool
 
@@ -462,8 +697,12 @@ struct PlayerDetailView: View {
         ZStack {
             Color.black
 
-            if playback.playsAudioOnly, let url = playback.nowPlaying?.thumbnailURL {
-                RemoteImage(url: url, contentMode: .fit)
+            if playback.playsAudioOnly {
+                AudioVinylStage(
+                    coverURL: playback.nowPlaying?.thumbnailURL,
+                    isPlaying: playback.isPlaying
+                )
+                .accessibilityHidden(true)
             } else if let player = playback.player {
                 PipPlayerView(
                     player: player,

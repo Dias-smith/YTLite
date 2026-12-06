@@ -65,6 +65,7 @@ final class PlaybackController: ObservableObject {
     private static let speedKey = "playback_speed"
     private static let playerVolumeKey = "playback_player_volume"
     private static let autoSkipOnFailureKey = "playback_auto_skip_on_failure"
+    private static let prefersAudioKey = "playback_prefers_audio"
 
     /// App-relative AVPlayer volume 0…1 (Watch remote + local). Multiplies with system output volume.
     @Published private(set) var playerVolume: Float = 1.0
@@ -72,7 +73,7 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var canToggleAudioVideo = false
     /// True while the open stream is the pure-audio toggle choice. The surface shows the cover.
     @Published private(set) var playsAudioOnly = false
-    /// Session choice. The overlay icon shows video while this is on.
+    /// Last Audio/Video choice. Restored on the next launch and applied when a track can switch.
     @Published private(set) var prefersAudio = false
     private var resolvedFormats: [StreamFormat] = []
     private var resolvedHLSManifestURL: URL?
@@ -304,6 +305,9 @@ final class PlaybackController: ObservableObject {
         }
         if UserDefaults.standard.object(forKey: Self.autoSkipOnFailureKey) != nil {
             autoSkipOnFailure = UserDefaults.standard.bool(forKey: Self.autoSkipOnFailureKey)
+        }
+        if UserDefaults.standard.object(forKey: Self.prefersAudioKey) != nil {
+            prefersAudio = UserDefaults.standard.bool(forKey: Self.prefersAudioKey)
         }
         activatePlaybackAudioSession()
         configureAudioInterruptions()
@@ -1461,7 +1465,7 @@ final class PlaybackController: ObservableObject {
                 handoffProbe("audio.toggle", "to=video failed no video url")
                 return
             }
-            prefersAudio = false
+            rememberPrefersAudio(false)
             playsAudioOnly = false
             pendingAudioSeek = nil
             audioFedFromMuxed = false
@@ -1484,6 +1488,12 @@ final class PlaybackController: ObservableObject {
         reprimeNextTrackForCurrentMode()
     }
 
+    /// Keep the user's Audio/Video choice for the next launch. Failure fallbacks do not overwrite it.
+    private func rememberPrefersAudio(_ audio: Bool) {
+        prefersAudio = audio
+        UserDefaults.standard.set(audio, forKey: Self.prefersAudioKey)
+    }
+
     private func audioCandidateSummary() -> String {
         let rows = PlaybackFormatSelector.audioToggleCandidates(in: resolvedFormats).map { format in
             let url = PlaybackFormatSelector.directFileURL(format.url)
@@ -1496,7 +1506,7 @@ final class PlaybackController: ObservableObject {
     private func openAudioCandidate(index: Int, resume: Bool, position: Double) -> Bool {
         guard let url = videoPlaybackURL() else { return false }
         audioCandidateIndex = index
-        prefersAudio = true
+        rememberPrefersAudio(true)
         playsAudioOnly = true
         spuriousAudioEndCount = 0
         audioLoader = nil

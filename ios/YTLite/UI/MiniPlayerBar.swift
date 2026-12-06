@@ -221,6 +221,13 @@ struct MiniPlayerBar: View {
                     pictureInPictureEnabled: appModel.pictureInPictureEnabled
                 )
                 .allowsHitTesting(false)
+            } else if playback.playsAudioOnly {
+                AudioVinylStage(
+                    coverURL: item.thumbnailURL,
+                    isPlaying: playback.isPlaying,
+                    showsTonearm: false
+                )
+                .accessibilityHidden(true)
             } else {
                 RemoteImage(url: item.thumbnailURL, contentMode: .fill)
             }
@@ -301,9 +308,20 @@ private struct MacShrunkMiniPlayer: View {
             HStack(spacing: 8) {
                 if let item = playback.nowPlaying {
                     HStack(spacing: 10) {
-                        RemoteImage(url: item.thumbnailURL, contentMode: .fill)
-                            .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        Group {
+                            if playback.playsAudioOnly {
+                                AudioVinylStage(
+                                    coverURL: item.thumbnailURL,
+                                    isPlaying: playback.isPlaying,
+                                    showsTonearm: false
+                                )
+                                .accessibilityHidden(true)
+                            } else {
+                                RemoteImage(url: item.thumbnailURL, contentMode: .fill)
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title)
                                 .font(YTLiteType.body)
