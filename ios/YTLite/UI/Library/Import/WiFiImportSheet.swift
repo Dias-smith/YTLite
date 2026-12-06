@@ -940,7 +940,49 @@ struct MacCacheReceiveSheet: View {
                 .disabled(!canPair)
                 .opacity(canPair ? 1 : 0.4)
             }
+            macDownloadOffer
         }
+    }
+
+    /// Shown in the empty area under Connect: link to the Mac download page, with the address and a copy button.
+    private var macDownloadOffer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(macDownloadPrompt)
+                .font(YTLiteType.body)
+                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                .tint(YTLiteColor.accent)
+                .environment(\.openURL, OpenURLAction { url in
+                    AppLinks.open(url)
+                    return .handled
+                })
+            HStack(spacing: 10) {
+                Text(AppLinks.macDownload.absoluteString)
+                    .font(YTLiteType.meta)
+                    .foregroundStyle(YTLiteColor.onSurface)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Button {
+                    UIPasteboard.general.string = AppLinks.macDownload.absoluteString
+                    toastMessage = L("import.mac.download_copied")
+                } label: {
+                    Text(L("import.mac.download_copy"))
+                        .font(YTLiteType.labelEmphasized)
+                        .foregroundStyle(YTLiteColor.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private var macDownloadPrompt: AttributedString {
+        var text = AttributedString(L("import.mac.download_prompt"))
+        var link = AttributedString(L("import.mac.download_link"))
+        link.link = AppLinks.macDownload
+        link.underlineStyle = .single
+        link.foregroundColor = YTLiteColor.accent
+        text.append(link)
+        return text
     }
 
     private var trackBody: some View {

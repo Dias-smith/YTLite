@@ -8,6 +8,8 @@ enum AppLinks {
     static let termsOfService = URL(string: "https://www.ytlite.cc/terms.html")!
     static let support = URL(string: "https://www.ytlite.cc/support.html")!
     static let macToIPhone = URL(string: "https://www.ytlite.cc/mac-to-iphone.html")!
+    /// Mac app download page. The page itself hosts the installer; this is not an iOS purchase link.
+    static let macDownload = URL(string: "https://www.ytlite.cc/mac.html")!
     static let suggestionsEmail = "diasjayanthasumith@gmail.com"
 
     /// Numeric App Store ID (no “id” prefix). From `APP_STORE_ID` in Secrets.xcconfig.
