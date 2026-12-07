@@ -42,6 +42,7 @@ struct ImportedTracksListView: View {
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var store
+    @Environment(\.selectAppTab) private var selectAppTab
     @EnvironmentObject private var appModel: AppModel
 
     @State private var entries: [ImportedDisplayEntry] = []
@@ -66,6 +67,17 @@ struct ImportedTracksListView: View {
         ])
         return items
         #else
+        if scope == .offlineAll {
+            return [
+                .all,
+                .source(.mac),
+                .source(.local),
+                .source(.wifi),
+                .source(.webdav),
+                .source(.icloud),
+                .source(.gdrive),
+            ]
+        }
         return ImportedListFilter.chipOrder
         #endif
     }
@@ -260,9 +272,17 @@ struct ImportedTracksListView: View {
     @ViewBuilder
     private var listBody: some View {
         if entries.isEmpty {
-            emptyState(L("import.hub.empty"))
+            if scope == .offlineAll {
+                offlineImportPrompt
+            } else {
+                emptyState(L("import.hub.empty"))
+            }
         } else if filteredEntries.isEmpty {
-            emptyState(L("import.list.empty_filter"))
+            if scope == .offlineAll {
+                offlineImportPrompt
+            } else {
+                emptyState(L("import.list.empty_filter"))
+            }
         } else {
             LazyVStack(spacing: 0) {
                 ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { index, entry in
@@ -280,6 +300,30 @@ struct ImportedTracksListView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 32)
             .padding(.vertical, 48)
+    }
+
+    /// Offline playlist chip with nothing to play. Import lives on its own tab.
+    private var offlineImportPrompt: some View {
+        VStack(spacing: YTLiteLayout.stackLoose) {
+            Text(L("import.list.empty_offline"))
+                .font(YTLiteType.body)
+                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+            Button {
+                selectAppTab?(.importMusic)
+            } label: {
+                Text(L("import.list.empty_offline_action"))
+                    .font(YTLiteType.labelEmphasized)
+                    .foregroundStyle(YTLiteColor.onAccent)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, YTLiteLayout.stackLoose)
+                    .background(YTLiteColor.accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 32)
+        .padding(.vertical, 48)
     }
 
     private func importedRow(_ entry: ImportedDisplayEntry, index: Int) -> some View {
