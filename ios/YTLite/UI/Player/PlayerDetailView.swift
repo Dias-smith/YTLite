@@ -71,34 +71,31 @@ private struct AudioVinylDisc: View {
     let coverURL: URL?
     let isPlaying: Bool
 
-    @State private var angle = Angle.zero
-    @State private var lastTick: Date?
+    /// 16.5 revolutions per minute.
+    private static let turnsPerSecond = 16.5 / 60
+
+    /// Angle when the current spin began. Written only on play, pause, and appear.
+    @State private var baseAngle = Angle.zero
+    @State private var spinStartedAt: Date?
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
-            ZStack {
-                Circle()
-                    .fill(Color.black)
-                AudioVinylGrooves()
-                coverLabel
-                Circle()
-                    .fill(Color.black)
-                    .frame(width: 8, height: 8)
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+            // Face inputs stay stable, so each tick only updates the transform.
+            AudioVinylFace(coverURL: coverURL)
+                .rotationEffect(angle(at: timeline.date))
+        }
+        .onAppear {
+            guard isPlaying, spinStartedAt == nil else { return }
+            spinStartedAt = Date()
+        }
+        .onChange(of: isPlaying) { _, playing in
+            let now = Date()
+            if let spinStartedAt {
+                let turns = now.timeIntervalSince(spinStartedAt) * Self.turnsPerSecond
+                baseAngle += .degrees(turns * 360)
+                baseAngle = .degrees(baseAngle.degrees.truncatingRemainder(dividingBy: 360))
             }
-            .rotationEffect(angle)
-            .onChange(of: timeline.date) { _, date in
-                guard isPlaying else {
-                    lastTick = nil
-                    return
-                }
-                if let lastTick {
-                    let turns = date.timeIntervalSince(lastTick) * (33.3 / 60)
-                    angle += .degrees(turns * 360)
-                }
-                lastTick = date
-            }
+            self.spinStartedAt = playing ? now : nil
         }
         .overlay {
             Circle()
@@ -120,7 +117,32 @@ private struct AudioVinylDisc: View {
         .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
     }
 
-    @ViewBuilder
+    private func angle(at date: Date) -> Angle {
+        guard let spinStartedAt else { return baseAngle }
+        let turns = date.timeIntervalSince(spinStartedAt) * Self.turnsPerSecond
+        return baseAngle + .degrees(turns * 360)
+    }
+}
+
+/// Grooves, cover, and disc body rasterized once. Rotation is applied by the parent.
+private struct AudioVinylFace: View {
+    let coverURL: URL?
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.black)
+            AudioVinylGrooves()
+            coverLabel
+            Circle()
+                .fill(Color.black)
+                .frame(width: 8, height: 8)
+            Circle()
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+        }
+        .drawingGroup(opaque: false)
+    }
+
     private var coverLabel: some View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
@@ -314,7 +336,6 @@ private struct PlayerCanvasFrame: ViewModifier {
 
 struct PlayerDetailView: View {
     @EnvironmentObject private var playback: PlaybackController
-    @EnvironmentObject private var progressClock: PlaybackProgressModel
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var playerPresentation: PlayerPresentation
@@ -950,21 +971,8 @@ struct PlayerDetailView: View {
                     bumpOverlayAutoHide()
                 } label: {
                     Group {
-                        if playback.sleepTimerEndsAt != nil {
-                            let _ = progressClock.sleepTimerTick
-                            if let remaining = playback.sleepTimerRemaining {
-                                Text(SleepTimerOptions.formatRemaining(remaining))
-                                    .font(YTLiteType.badge)
-                                    .foregroundStyle(YTLiteColor.accent)
-                                    .frame(minWidth: 36)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, YTLiteLayout.rowVertical)
-                            } else {
-                                Image(systemName: "moon.zzz")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(YTLiteColor.onMedia)
-                                    .frame(width: 36, height: 36)
-                            }
+                        if let endsAt = playback.sleepTimerEndsAt {
+                            PlayerSleepTimerCountdown(endsAt: endsAt)
                         } else {
                             Image(systemName: "moon.zzz")
                                 .font(.system(size: 14, weight: .semibold))
@@ -1092,25 +1100,9 @@ struct PlayerDetailView: View {
     }
 
     private var overlayProgress: some View {
-        HStack(spacing: 10) {
-            Text(formatTime(progressClock.positionSeconds))
-                .font(YTLiteType.tabLabel.monospacedDigit())
-                .foregroundStyle(YTLiteColor.onMedia)
-                .frame(minWidth: 36, alignment: .leading)
-
-            OrangeProgressBar(
-                value: progressClock.positionSeconds,
-                total: max(progressClock.durationSeconds, 1),
-                trackColor: YTLiteColor.onMedia.opacity(0.35)
-            ) { seconds in
-                playback.seek(to: seconds)
-                bumpOverlayAutoHide()
-            }
-
-            Text(formatTime(progressClock.durationSeconds))
-                .font(YTLiteType.tabLabel.monospacedDigit())
-                .foregroundStyle(YTLiteColor.onMedia)
-                .frame(minWidth: 36, alignment: .trailing)
+        PlayerOverlayProgress { seconds in
+            playback.seek(to: seconds)
+            bumpOverlayAutoHide()
         }
     }
 
@@ -1775,7 +1767,37 @@ struct PlayerDetailView: View {
         }
     }
 
-    private func formatTime(_ seconds: Double) -> String {
+}
+
+// MARK: - Subviews
+
+/// Progress labels and bar. Owns the playback clock so ticks do not refresh the detail page.
+private struct PlayerOverlayProgress: View {
+    @EnvironmentObject private var progressClock: PlaybackProgressModel
+    var onSeek: (Double) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(Self.formatTime(progressClock.positionSeconds))
+                .font(YTLiteType.tabLabel.monospacedDigit())
+                .foregroundStyle(YTLiteColor.onMedia)
+                .frame(minWidth: 36, alignment: .leading)
+
+            OrangeProgressBar(
+                value: progressClock.positionSeconds,
+                total: max(progressClock.durationSeconds, 1),
+                trackColor: YTLiteColor.onMedia.opacity(0.35),
+                onSeek: onSeek
+            )
+
+            Text(Self.formatTime(progressClock.durationSeconds))
+                .font(YTLiteType.tabLabel.monospacedDigit())
+                .foregroundStyle(YTLiteColor.onMedia)
+                .frame(minWidth: 36, alignment: .trailing)
+        }
+    }
+
+    private static func formatTime(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let total = Int(seconds.rounded(.down))
         let h = total / 3600
@@ -1788,7 +1810,21 @@ struct PlayerDetailView: View {
     }
 }
 
-// MARK: - Subviews
+/// Sleep-timer countdown. Subscribes to the clock only while a timer is running.
+private struct PlayerSleepTimerCountdown: View {
+    @EnvironmentObject private var progressClock: PlaybackProgressModel
+    let endsAt: Date
+
+    var body: some View {
+        let _ = progressClock.sleepTimerTick
+        Text(SleepTimerOptions.formatRemaining(max(0, endsAt.timeIntervalSinceNow)))
+            .font(YTLiteType.badge)
+            .foregroundStyle(YTLiteColor.accent)
+            .frame(minWidth: 36)
+            .padding(.horizontal, 10)
+            .padding(.vertical, YTLiteLayout.rowVertical)
+    }
+}
 
 private struct OrangeProgressBar: View {
     let value: Double
