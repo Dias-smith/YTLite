@@ -625,6 +625,44 @@ enum InnerTubeClient {
         )
     }
 
+    /// Weekly top songs for the content region. Countries without an inline song list
+    /// link out to chart playlists (for example Top 100); open the best of those.
+    static func fetchMusicChartSongs() async throws -> [VideoItem] {
+        let json = try await browseMusic(browseId: CatalogConstants.musicBrowseIdCharts)
+        nonisolated(unsafe) let payload = json
+        let shelf = await parseOffMain {
+            VideoJSONParser.parseMusicChartShelf(from: payload)
+        }
+        if !shelf.songs.isEmpty {
+            if let playlistId = shelf.playlistId {
+                let listed = try? await fetchMusicPlaylistSongs(playlistId: playlistId)
+                if let listed, listed.count > shelf.songs.count {
+                    return listed
+                }
+            }
+            return shelf.songs
+        }
+        for playlist in shelf.playlists {
+            let listed = try? await fetchMusicPlaylistSongs(playlistId: playlist.browseId)
+            if let listed, !listed.isEmpty {
+                return listed
+            }
+        }
+        return []
+    }
+
+    /// Songs on a Music playlist page, in chart order.
+    static func fetchMusicPlaylistSongs(playlistId: String) async throws -> [VideoItem] {
+        let trimmed = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let browseId = trimmed.hasPrefix("VL") ? trimmed : "VL\(trimmed)"
+        let json = try await browseMusic(browseId: browseId)
+        nonisolated(unsafe) let payload = json
+        return await parseOffMain {
+            VideoJSONParser.parseMusicSongsInOrder(from: payload)
+        }
+    }
+
     /// New-release album/EP/single cards from Music.
     static func fetchMusicNewReleaseAlbums() async throws -> [MusicAlbumRelease] {
         let json = try await browseMusic(browseId: CatalogConstants.musicBrowseIdNewReleaseAlbums)
@@ -1014,10 +1052,10 @@ enum InnerTubeClient {
         return collected
     }
 
-    static func fetchTrendingMusic(apiKey: String) async throws -> [VideoItem] {
-        guard !apiKey.isEmpty else {
-            return try await searchVideos(query: "music")
-        }
+    /// Music videos that are most popular right now in the content region.
+    static func fetchTrendingMusic() async throws -> [VideoItem] {
+        let apiKey = CatalogConstants.hotKeywordsApiKey
+        guard !apiKey.isEmpty else { return [] }
         let region = CatalogConstants.gl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "US"
         let url =
             "\(SaltedLiteral.dataApiVideos)?part=snippet,contentDetails"
@@ -1037,7 +1075,7 @@ enum InnerTubeClient {
               let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = root["items"] as? [[String: Any]]
         else {
-            return try await searchVideos(query: "music")
+            throw URLError(.badServerResponse)
         }
         return items.compactMap { item in
             guard let id = item["id"] as? String,
@@ -1728,6 +1766,176 @@ enum VideoJSONParser {
             return item
         }
         return extractVideo(from: node)
+    }
+
+    struct MusicChartPlaylist {
+        var title: String
+        var browseId: String
+    }
+
+    struct MusicChartShelf {
+        var songs: [VideoItem]
+        var playlistId: String?
+        var playlists: [MusicChartPlaylist] = []
+    }
+
+    /// First song shelf on `FEmusic_charts`, plus ranked chart playlists when the page only links out.
+    static func parseMusicChartShelf(from root: Any) -> MusicChartShelf {
+        var shelves: [MusicChartShelf] = []
+        var songShelves: [MusicChartShelf] = []
+        walk(root, limit: 20_000) { dict in
+            let shelf = (dict["musicCarouselShelfRenderer"] as? [String: Any])
+                ?? (dict["musicShelfRenderer"] as? [String: Any])
+            guard let shelf else { return }
+            let songs = songsInMusicShelf(shelf)
+            guard !songs.isEmpty else { return }
+            let parsed = MusicChartShelf(songs: songs, playlistId: playlistIdInMusicShelf(shelf))
+            shelves.append(parsed)
+            if isTopSongsShelf(shelfTitle(shelf)) {
+                songShelves.append(parsed)
+            }
+        }
+        var chosen = songShelves.first ?? shelves.first ?? MusicChartShelf(songs: [], playlistId: nil)
+        chosen.playlists = chartPlaylists(from: root)
+        return chosen
+    }
+
+    /// Chart cards such as "Top 100 Music Videos", best match first.
+    private static func chartPlaylists(from root: Any) -> [MusicChartPlaylist] {
+        var items: [MusicChartPlaylist] = []
+        var seen = Set<String>()
+        walk(root, limit: 20_000) { dict in
+            guard let renderer = dict["musicTwoRowItemRenderer"] as? [String: Any],
+                  let browseId = firstChartBrowseId(in: renderer),
+                  seen.insert(browseId).inserted
+            else { return }
+            let title = extractText(renderer["title"]) ?? ""
+            guard chartPlaylistRank(title) >= 0 else { return }
+            items.append(MusicChartPlaylist(title: title, browseId: browseId))
+        }
+        return items.sorted { chartPlaylistRank($0.title) > chartPlaylistRank($1.title) }
+    }
+
+    /// Higher is a better stand-in for the regional chart. Artists are skipped.
+    private static func chartPlaylistRank(_ title: String) -> Int {
+        let value = title.lowercased()
+        if value.contains("artist") || value.contains("艺人") || value.contains("藝人") || value.contains("歌手") {
+            return -1
+        }
+        var score = 1
+        let isVideo = value.contains("video") || value.contains("视频") || value.contains("影片") || value.contains("동영상")
+        let isSong = value.contains("song") || value.contains("歌曲") || value.contains("ソング") || value.contains("곡")
+        if isSong && !isVideo { score += 80 }
+        if value.contains("top 100") || value.contains("top100") || value.contains("百大") || value.contains("100") {
+            score += 40
+        }
+        if value.contains("weekly") || value.contains("每周") || value.contains("每週") { score += 25 }
+        if value.contains("daily") || value.contains("每日") { score += 15 }
+        if value.contains("trending") { score += 5 }
+        if isVideo { score += 10 }
+        return score
+    }
+
+    private static func firstChartBrowseId(in node: Any) -> String? {
+        var found: String?
+        walk(node, limit: 80) { dict in
+            guard found == nil,
+                  let browse = dict["browseEndpoint"] as? [String: Any],
+                  let id = (browse["browseId"] as? String)?.nilIfEmpty
+            else { return }
+            if id.hasPrefix("VL") || id.hasPrefix("PL") {
+                found = id
+            }
+        }
+        return found
+    }
+
+    static func parseMusicSongsInOrder(from root: Any) -> [VideoItem] {
+        var songs: [VideoItem] = []
+        var seen = Set<String>()
+        walk(root, limit: 40_000) { dict in
+            guard let song = extractShelfSong(from: dict), seen.insert(song.videoId).inserted else { return }
+            songs.append(song)
+        }
+        return songs
+    }
+
+    private static func songsInMusicShelf(_ shelf: [String: Any]) -> [VideoItem] {
+        let contents = shelf["contents"] as? [[String: Any]] ?? []
+        var songs: [VideoItem] = []
+        var seen = Set<String>()
+        for item in contents {
+            guard let song = extractShelfSong(from: item), seen.insert(song.videoId).inserted else { continue }
+            songs.append(song)
+        }
+        return songs
+    }
+
+    private static func isTopSongsShelf(_ title: String) -> Bool {
+        let value = title.lowercased()
+        let isVideo = value.contains("video") || value.contains("视频") || value.contains("影片") || value.contains("동영상")
+        guard !isVideo else { return false }
+        return value.contains("song")
+            || value.contains("歌曲")
+            || value.contains("ソング")
+            || value.contains("곡")
+    }
+
+    private static func shelfTitle(_ shelf: [String: Any]) -> String {
+        if let header = shelf["header"] as? [String: Any] {
+            for key in [
+                "musicCarouselShelfBasicHeaderRenderer",
+                "musicShelfHeaderRenderer",
+                "musicHeaderRenderer",
+            ] {
+                if let renderer = header[key] as? [String: Any],
+                   let title = extractText(renderer["title"]) {
+                    return title
+                }
+            }
+            if let title = extractText(header["title"]) { return title }
+        }
+        return extractText(shelf["title"]) ?? ""
+    }
+
+    private static func playlistIdInMusicShelf(_ shelf: [String: Any]) -> String? {
+        var found: String?
+        walk(shelf, limit: 800) { dict in
+            guard found == nil,
+                  let browse = dict["browseEndpoint"] as? [String: Any],
+                  let id = (browse["browseId"] as? String)?.nilIfEmpty
+            else { return }
+            if id.hasPrefix("VL") || id.hasPrefix("PL") {
+                found = id
+            }
+        }
+        return found
+    }
+
+    private static func extractShelfSong(from item: [String: Any]) -> VideoItem? {
+        if let song = extractMusicSong(from: item) { return song }
+        guard let renderer = item["musicTwoRowItemRenderer"] as? [String: Any] else { return nil }
+        guard let videoId = firstWatchVideoId(in: renderer),
+              let title = extractText(renderer["title"])?.nilIfEmpty
+        else { return nil }
+        return VideoItem(
+            videoId: videoId,
+            title: title,
+            channelName: extractText(renderer["subtitle"]) ?? "",
+            thumbnailURL: pickMusicThumbnail(from: renderer)
+        )
+    }
+
+    private static func firstWatchVideoId(in node: Any) -> String? {
+        var found: String?
+        walk(node, limit: 200) { dict in
+            guard found == nil,
+                  let watch = dict["watchEndpoint"] as? [String: Any],
+                  let id = (watch["videoId"] as? String)?.nilIfEmpty
+            else { return }
+            found = id
+        }
+        return found
     }
 
     private static func extractMusicSong(from node: [String: Any]) -> VideoItem? {

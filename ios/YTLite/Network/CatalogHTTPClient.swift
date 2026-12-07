@@ -72,6 +72,8 @@ enum CatalogConstants {
     static var musicNextURL: String { "\(musicBaseURL)\(SaltedLiteral.pathNext)\(musicApiKey)" }
     /// catalog Music new-release albums shelf.
     static let musicBrowseIdNewReleaseAlbums = "FEmusic_new_releases_albums"
+    /// catalog Music charts for the request `gl` (global chart when that country has none).
+    static let musicBrowseIdCharts = "FEmusic_charts"
     static let userAgent =
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     /// HTTP headers progressive CDN streams expect (match Android ExoPlayer `PlaybackService`).

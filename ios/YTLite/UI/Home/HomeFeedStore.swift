@@ -8,7 +8,7 @@ enum HomeFeedStore {
     private static let categoryOrderKey = "home_category_order"
     private static let dynamicChipsKeyPrefix = "home_dynamic_chips"
     /// Cover all home chips in memory (All + New release + moods).
-    private static let maxMemoryEntries = 16
+    private static let maxMemoryEntries = 18
     private static var memory: [String: Snapshot] = [:]
     private static let lock = NSLock()
 
@@ -171,6 +171,16 @@ enum HomeFeedStore {
 
     static func loadCategoryOrder() -> [String] {
         UserDefaults.standard.stringArray(forKey: categoryOrderKey) ?? []
+    }
+
+    /// Place `ids` immediately after `anchor` in a previously saved chip order.
+    static func moveCategories(_ ids: [String], after anchor: String) {
+        var order = loadCategoryOrder()
+        guard !order.isEmpty else { return }
+        order.removeAll { ids.contains($0) }
+        let index = order.firstIndex(of: anchor).map { $0 + 1 } ?? min(1, order.count)
+        order.insert(contentsOf: ids, at: index)
+        UserDefaults.standard.set(order, forKey: categoryOrderKey)
     }
 
     /// Keep temporarily missing dynamic ids so they regain their former position when returned.

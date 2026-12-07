@@ -13,6 +13,10 @@ enum HomeFeedProbe {
 enum HomeCategorySource: Hashable {
     case homeBrowse
     case musicNewReleaseAlbums
+    /// YouTube Music weekly top songs for the content region.
+    case musicCharts
+    /// Data API mostPopular music videos for the content region.
+    case trendingMusic
     case search(String)
     case innerTube(HomeChipEndpoint)
     case live
@@ -32,7 +36,6 @@ enum HomeLocalizedQuery {
         if sinosphere.contains(code) {
             switch chipId {
             case "music": return "华语流行"
-            case "charts": return "音乐排行榜"
             case "mixes": return "华语歌单"
             case "albums": return "华语专辑"
             case "rnb": return "R&B 中文"
@@ -53,7 +56,6 @@ enum HomeLocalizedQuery {
         } else if japanese.contains(code) {
             switch chipId {
             case "music": return "J-POP"
-            case "charts": return "音楽チャート"
             case "mixes": return "プレイリスト"
             case "albums": return "アルバム"
             case "mandopop": return "C-POP"
@@ -72,7 +74,6 @@ enum HomeLocalizedQuery {
         } else if korean.contains(code) {
             switch chipId {
             case "music": return "K-POP"
-            case "charts": return "음악 차트"
             case "mixes": return "플레이리스트"
             case "albums": return "앨범"
             case "mandopop": return "C-POP"
@@ -92,7 +93,6 @@ enum HomeLocalizedQuery {
 
         switch chipId {
         case "music": return "music"
-        case "charts": return "top songs chart"
         case "mixes": return "music mixes"
         case "albums": return "music albums"
         case "rnb": return "contemporary r&b"
@@ -129,6 +129,7 @@ struct HomeCategory: Identifiable, Hashable {
         case "news": return L("home.category.news")
         case "live": return L("home.category.live")
         case "charts": return L("home.category.charts")
+        case "trending": return L("home.category.trending")
         case "mixes": return L("home.category.mixes")
         case "albums": return L("home.category.albums")
         case "rnb": return L("home.category.rnb")
@@ -153,12 +154,13 @@ struct HomeCategory: Identifiable, Hashable {
         return [
             HomeCategory(id: "all", source: .homeBrowse),
             HomeCategory(id: "music", source: .search(HomeLocalizedQuery.resolve("music", region: gl))),
+            HomeCategory(id: "charts", source: .musicCharts),
+            HomeCategory(id: "trending", source: .trendingMusic),
             HomeCategory(id: "new_release", source: .musicNewReleaseAlbums),
             HomeCategory(id: "podcasts", source: .podcasts),
             HomeCategory(id: "gaming", source: .gaming),
             HomeCategory(id: "news", source: .catalogNews),
             HomeCategory(id: "live", source: .live),
-            HomeCategory(id: "charts", source: .search(HomeLocalizedQuery.resolve("charts", region: gl))),
             HomeCategory(id: "mixes", source: .search(HomeLocalizedQuery.resolve("mixes", region: gl))),
             HomeCategory(id: "albums", source: .musicNewReleaseAlbums),
             HomeCategory(id: "rnb", source: .search(HomeLocalizedQuery.resolve("rnb", region: gl))),
@@ -188,12 +190,20 @@ struct HomeCategory: Identifiable, Hashable {
                 categoryAlias($0.id.replacingOccurrences(of: "_", with: "")) == key
             }
             let source: HomeCategorySource
-            switch key {
-            case "live": source = .live
-            case "news": source = .catalogNews
-            case "podcasts": source = .podcasts
-            case "gaming": source = .gaming
-            default: source = .innerTube(chip.endpoint)
+            if let matchingStatic,
+               matchingStatic.id == "charts"
+                || matchingStatic.id == "trending"
+                || matchingStatic.id == "new_release"
+            {
+                source = matchingStatic.source
+            } else {
+                switch key {
+                case "live": source = .live
+                case "news": source = .catalogNews
+                case "podcasts": source = .podcasts
+                case "gaming": source = .gaming
+                default: source = .innerTube(chip.endpoint)
+                }
             }
             result.append(
                 HomeCategory(
@@ -208,7 +218,18 @@ struct HomeCategory: Identifiable, Hashable {
             guard seen.insert(key).inserted else { continue }
             result.append(category)
         }
-        return result
+        return placingChartsBesideMusic(result)
+    }
+
+    /// Charts and Trending stay immediately after Music, including when YouTube supplies its own chip order.
+    private static func placingChartsBesideMusic(_ categories: [HomeCategory]) -> [HomeCategory] {
+        let pinnedIds = ["charts", "trending"]
+        let pinned = pinnedIds.compactMap { id in categories.first { $0.id == id } }
+        guard !pinned.isEmpty else { return categories }
+        var rest = categories.filter { !pinnedIds.contains($0.id) }
+        guard let music = rest.firstIndex(where: { $0.id == "music" }) else { return categories }
+        rest.insert(contentsOf: pinned, at: music + 1)
+        return rest
     }
 
     static func applyingSavedOrder(to categories: [HomeCategory]) -> [HomeCategory] {
@@ -281,6 +302,7 @@ final class HomeViewModel: ObservableObject {
 
     init() {
         feedFilter = HomeFeedFilterStore.load()
+        Self.migrateChartsBesideMusicIfNeeded()
         dynamicChips = HomeFeedStore.loadDynamicChips()
         orderedCategories = HomeCategory.applyingSavedOrder(
             to: HomeCategory.merged(with: dynamicChips)
@@ -334,6 +356,7 @@ final class HomeViewModel: ObservableObject {
     func appear() {
         Self.migrateAlbumsChipSourceIfNeeded()
         Self.migratePodcastsChipSourceIfNeeded()
+        Self.migrateChartsChipSourceIfNeeded()
         applyStoredFeed(for: selectedCategoryId)
         refreshIfNeeded()
         refreshDynamicChipsIfNeeded()
@@ -344,6 +367,22 @@ final class HomeViewModel: ObservableObject {
         let key = "home.albums.source.music_new_release.v1"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         HomeFeedStore.clearCategory("albums")
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    /// Move Charts and Trending to sit beside Music in any chip order the user already saved.
+    private static func migrateChartsBesideMusicIfNeeded() {
+        let key = "home.chips.charts_trending_beside_music.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        HomeFeedStore.moveCategories(["charts", "trending"], after: "music")
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    /// Charts chip used to search a keyword; wipe those rows once after switching to the music chart.
+    private static func migrateChartsChipSourceIfNeeded() {
+        let key = "home.charts.source.music_charts.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        HomeFeedStore.clearCategory("charts")
         UserDefaults.standard.set(true, forKey: key)
     }
 
@@ -719,6 +758,12 @@ final class HomeViewModel: ObservableObject {
                 continuation: token
             )
             return FeedPage(entries: page.entries, continuation: page.continuation)
+        case .musicCharts:
+            let videos = try await InnerTubeClient.fetchMusicChartSongs()
+            return FeedPage(entries: videos.map { .track($0) }, continuation: nil)
+        case .trendingMusic:
+            let videos = try await InnerTubeClient.fetchTrendingMusic()
+            return FeedPage(entries: videos.map { .track($0) }, continuation: nil)
         case .innerTube(let endpoint):
             let page = try await InnerTubeClient.fetchHomeFeedPage(
                 endpoint: endpoint,
@@ -1047,6 +1092,7 @@ struct HomeView: View {
                             entries: viewModel.entries,
                             columns: columns,
                             compact: compact,
+                            ranked: viewModel.selectedCategoryId == "charts",
                             horizontalPadding: compact
                                 ? YTLiteAdaptive.screenPadding(for: geo.size.width, sizeClass: horizontalSizeClass) - 4
                                 : 0,
@@ -1114,6 +1160,7 @@ struct HomeView: View {
                         entries: entries,
                         columns: columns,
                         compact: compact,
+                        ranked: categoryId == "charts",
                         horizontalPadding: compact
                             ? YTLiteAdaptive.screenPadding(for: geo.size.width, sizeClass: horizontalSizeClass) - 4
                             : 0,
@@ -1169,6 +1216,8 @@ private struct HomeFeedGridPane: View, Equatable {
     let entries: [HomeFeedEntry]
     let columns: Int
     let compact: Bool
+    /// Charts use a ranked list row instead of the video grid.
+    var ranked: Bool = false
     let horizontalPadding: CGFloat
     let errorMessage: String?
     let isLoadingMore: Bool
@@ -1180,10 +1229,59 @@ private struct HomeFeedGridPane: View, Equatable {
         lhs.token == rhs.token
             && lhs.columns == rhs.columns
             && lhs.compact == rhs.compact
+            && lhs.ranked == rhs.ranked
             && lhs.horizontalPadding == rhs.horizontalPadding
     }
 
     var body: some View {
+        if ranked {
+            rankedList
+        } else {
+            grid
+        }
+    }
+
+    private var rankedList: some View {
+        LazyVStack(spacing: 0) {
+            if let err = errorMessage {
+                Text(err)
+                    .font(YTLiteType.meta)
+                    .foregroundStyle(YTLiteColor.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, YTLiteLayout.stackDefault)
+            }
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                switch entry {
+                case .track(let item):
+                    ChartTrackRow(
+                        rank: index + 1,
+                        item: item,
+                        onPlay: { onPlayTrack(item) },
+                        onMore: { onMore(item) }
+                    )
+                    .onAppear { onNearEnd(index) }
+                case .album(let album):
+                    NavigationLink {
+                        AlbumTracksView(album: album)
+                    } label: {
+                        HomeAlbumCard(album: album)
+                    }
+                    .buttonStyle(.plain)
+                    .onAppear { onNearEnd(index) }
+                }
+            }
+            if isLoadingMore {
+                ProgressView()
+                    .tint(YTLiteColor.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+            }
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.bottom, YTLiteLayout.rowVertical)
+    }
+
+    private var grid: some View {
         LazyVGrid(
             columns: YTLiteAdaptive.gridItems(count: columns, spacing: compact ? 12 : 0),
             spacing: compact ? 16 : 0
@@ -1227,6 +1325,71 @@ private struct HomeFeedGridPane: View, Equatable {
         }
         .padding(.horizontal, horizontalPadding)
         .padding(.bottom, YTLiteLayout.rowVertical)
+    }
+}
+
+/// Ranked chart row: cover, place, title, artist and duration.
+private struct ChartTrackRow: View {
+    let rank: Int
+    let item: VideoItem
+    let onPlay: () -> Void
+    let onMore: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: onPlay) {
+                HStack(spacing: 12) {
+                    VideoThumbnail(
+                        url: item.thumbnailURL,
+                        durationText: nil,
+                        width: 48,
+                        height: 48,
+                        cornerRadius: 4,
+                        badgePadding: 0
+                    )
+                    Text("\(rank)")
+                        .font(YTLiteType.rowTitleMedium)
+                        .foregroundStyle(YTLiteColor.onSurface)
+                        .monospacedDigit()
+                        .frame(width: 32, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(YTLiteType.rowTitleMedium)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                            .lineLimit(1)
+                        SongSubtitleLine(
+                            videoId: item.videoId,
+                            text: subtitle,
+                            font: YTLiteType.meta,
+                            color: YTLiteColor.onSurfaceVariant
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onMore) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .rotationEffect(.degrees(90))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(L("common.more"))
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var subtitle: String {
+        let artist = item.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let duration = item.durationText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !artist.isEmpty, !duration.isEmpty { return "\(artist) • \(duration)" }
+        if !artist.isEmpty { return artist }
+        return duration
     }
 }
 
