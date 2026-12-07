@@ -110,16 +110,22 @@ final class WatchPlaybackHost {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
-                self?.syncFromPhone(force: true, retry: true)
+                // willSet still has the previous song. Read after it is stored.
+                DispatchQueue.main.async {
+                    self?.syncFromPhone(force: true, retry: true)
+                }
             }
             .store(in: &playbackCancellables)
 
         playback.$isPlaying
             .removeDuplicates()
             .dropFirst()
-            .sink { [weak self] playing in
-                self?.configurePositionTimer(playing: playing)
-                self?.syncFromPhone(force: true, retry: true)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.configurePositionTimer(playing: self.playback?.isPlaying == true)
+                    self.syncFromPhone(force: true, retry: true)
+                }
             }
             .store(in: &playbackCancellables)
 
@@ -127,7 +133,9 @@ final class WatchPlaybackHost {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
-                self?.syncFromPhone(force: true, retry: true)
+                DispatchQueue.main.async {
+                    self?.syncFromPhone(force: true, retry: true)
+                }
             }
             .store(in: &playbackCancellables)
     }

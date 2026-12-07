@@ -251,13 +251,18 @@ private struct AudioVinylTonearm: View {
         .allowsHitTesting(false)
     }
 
+    /// Arm and stylus follow the theme while playing, and turn white when paused.
+    private var toneColor: Color {
+        isPlaying ? YTLiteColor.accent : Color.white
+    }
+
     private func armBody(radius: CGFloat, length: CGFloat, armWidth: CGFloat, base: CGFloat) -> some View {
         let headWidth = max(armWidth * 2.1, radius * 0.07)
         let headHeight = max(armWidth * 1.35, radius * 0.045)
         let needle = max(2, radius * 0.022)
         return ZStack(alignment: .top) {
             Capsule()
-                .fill(Color(white: 0.76))
+                .fill(toneColor)
                 .frame(width: armWidth, height: length - headHeight)
             Circle()
                 .fill(Color(white: 0.58))
@@ -268,11 +273,11 @@ private struct AudioVinylTonearm: View {
                 }
                 .offset(y: -base / 2)
             Capsule()
-                .fill(Color(white: 0.9))
+                .fill(toneColor)
                 .frame(width: headWidth, height: headHeight)
                 .offset(y: length - headHeight - needle * 0.35)
             Circle()
-                .fill(Color(white: 0.97))
+                .fill(toneColor)
                 .frame(width: needle, height: needle)
                 .offset(y: length - needle)
         }

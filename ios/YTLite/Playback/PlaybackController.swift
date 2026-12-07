@@ -152,6 +152,12 @@ final class PlaybackController: ObservableObject {
     private var cachedPersistedOriginal: [PersistedQueueItem]?
     /// Seek target after cold-start restore + resolve.
     private var pendingSeekSeconds: Double = 0
+    #if !targetEnvironment(macCatalyst)
+    /// Restored session has no player. The next play drops prepare/prime and resolves again.
+    private var coldStartNeedsFreshResolve = false
+    /// That play stays on the restored song if the resume seek fails before any audio.
+    private var coldStartHoldSong = false
+    #endif
     /// While true, time-observer must not overwrite `positionSeconds` with stale `currentTime`.
     private var isSeekInProgress = false
     /// Observe-only: this play began with no AVPlayer (cold restore). Does not affect playback.
@@ -318,18 +324,24 @@ final class PlaybackController: ObservableObject {
         installPlaybackSurfaceSync()
     }
 
-    /// Track / metadata changes. Play and pause own the audio session themselves,
-    /// after `isPlaying` has already been stored (`@Published` emits in `willSet`).
+    /// Song or play/pause changes. `@Published` emits in `willSet`, so the push
+    /// waits until the new value is stored. Covers phone, Watch, widget, and
+    /// lock-screen commands — whoever started the change.
     private func installPlaybackSurfaceSync() {
-        $nowPlaying
+        let song = $nowPlaying
             .map { item -> String in
                 guard let item else { return "|" }
                 return "\(item.videoId)|\(item.title)|\(item.channelName)|\(item.thumbnailURL?.absoluteString ?? "")"
             }
             .removeDuplicates()
             .dropFirst()
+            .map { _ in () }
+        let playing = $isPlaying
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+        Publishers.Merge(song, playing)
             .sink { [weak self] _ in
-                // `nowPlaying` publishes in `willSet`; push after the new value is stored.
                 DispatchQueue.main.async {
                     self?.pushPlaybackSurfaces()
                 }
@@ -993,7 +1005,25 @@ final class PlaybackController: ObservableObject {
         let generation = resolveGeneration
         let expectedVideoId = item.videoId
         let preferLiveHLS = item.isLive
-        let canConsumePrepare = allowPrepareConsume && !preferLiveHLS
+        #if !targetEnvironment(macCatalyst)
+        let discardColdCache = coldStartNeedsFreshResolve
+        if discardColdCache {
+            coldStartNeedsFreshResolve = false
+            coldStartHoldSong = true
+            PlaybackPreparer.shared.clear()
+            NextTrackPrimer.shared.clear()
+            PlayProbe.log(
+                "play.resolve.cold",
+                videoId: expectedVideoId,
+                "discardCache=1 pos=\(Int(pendingSeekSeconds))"
+            )
+        } else {
+            coldStartHoldSong = false
+        }
+        #else
+        let discardColdCache = false
+        #endif
+        let canConsumePrepare = allowPrepareConsume && !preferLiveHLS && !discardColdCache
         resolveTask?.cancel()
         resolveTask = Task {
             do {
@@ -1747,7 +1777,8 @@ final class PlaybackController: ObservableObject {
         }
         pendingStartSeek = nil
         spinnerProbe("spinner.startSeek", "apply target=\(target)")
-        seek(to: target)
+        // Exact seek into an empty buffer fails the item and cold start then skips ahead.
+        seek(to: target, precise: false)
     }
 
     /// Playhead at the moment of an audio/video switch. Prefer the player clock.
@@ -2570,6 +2601,9 @@ final class PlaybackController: ObservableObject {
                         videoId: videoId,
                         "reason=none fromPrepare=\(self.playingFromPrepare) prepareRetry=\(self.preparePlaybackRetryUsed) timeoutRetry=\(self.streamTimeoutReresolveUsed) openRetry=\(self.streamOpenReresolveUsed) hlsVariant=\(self.selectedHLSVariantID != nil) \(flags)"
                     )
+                    if self.recoverColdStartWithoutSkip(videoId: videoId, reason: "item-failed") {
+                        return
+                    }
                     self.isBuffering = false
                     self.isPlaying = false
                     self.syncPausedState()
@@ -2621,6 +2655,9 @@ final class PlaybackController: ObservableObject {
                         return
                     }
                 }
+                if self.recoverColdStartWithoutSkip(videoId: videoId, reason: "fail-to-end") {
+                    return
+                }
                 self.isBuffering = false
                 self.isPlaying = false
                 self.syncPausedState()
@@ -2631,6 +2668,33 @@ final class PlaybackController: ObservableObject {
                 self.refreshRemoteCommandEnabled()
             }
         }
+    }
+
+    /// Cold-start resume seek can fail before any audio. Stay on this song and open it from the start.
+    @discardableResult
+    private func recoverColdStartWithoutSkip(videoId: String?, reason: String) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        guard coldStartHoldSong else { return false }
+        coldStartHoldSong = false
+        handoffProbe("cold.hold", "reason=\(reason) id=\(videoId ?? "-")")
+        isSeekInProgress = false
+        pendingStartSeek = nil
+        lastError = nil
+        needsLoginForPlayback = false
+        guard let url = (player?.currentItem?.asset as? AVURLAsset)?.url else {
+            isBuffering = false
+            isPlaying = false
+            syncPausedState()
+            refreshRemoteCommandEnabled()
+            return true
+        }
+        isBuffering = true
+        isPlaying = true
+        play(url: url, resumePlaying: true, seekTo: nil)
+        return true
+        #endif
     }
 
     /// Watch / remote relative volume (0…1). Applied to `AVPlayer.volume`.
@@ -2797,7 +2861,7 @@ final class PlaybackController: ObservableObject {
         PlaybackSessionStore.clear()
     }
 
-    func seek(to seconds: Double) {
+    func seek(to seconds: Double, precise: Bool = true) {
         let upper = durationSeconds > 0 ? durationSeconds : seconds
         let clamped = min(max(0, seconds), upper)
         seekGeneration += 1
@@ -2812,9 +2876,10 @@ final class PlaybackController: ObservableObject {
         }
 
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
-        spinnerProbe("spinner.seek.begin", "to=\(clamped) gen=\(generation)")
-        // Zero tolerance avoids "near enough" snaps that feel like the thumb jumped back.
-        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        spinnerProbe("spinner.seek.begin", "to=\(clamped) gen=\(generation) precise=\(precise)")
+        // Scrubbing stays exact. The opening resume seek must tolerate an empty buffer.
+        let tolerance: CMTime = precise ? .zero : .positiveInfinity
+        player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             Task { @MainActor in
                 guard let self else { return }
                 guard generation == self.seekGeneration else {
@@ -3261,6 +3326,9 @@ final class PlaybackController: ObservableObject {
         guard videoId == nowPlaying?.videoId else { return }
         guard successfulPlaybackRecordedVideoId != videoId else { return }
         successfulPlaybackRecordedVideoId = videoId
+        #if !targetEnvironment(macCatalyst)
+        coldStartHoldSong = false
+        #endif
         consecutiveAutoSkipFailures = 0
         guard let playing = nowPlaying else { return }
 
@@ -3847,6 +3915,9 @@ final class PlaybackController: ObservableObject {
         pendingSeekSeconds = positionSeconds
         isPlaying = false
         isBuffering = false
+        #if !targetEnvironment(macCatalyst)
+        coldStartNeedsFreshResolve = true
+        #endif
         handoffProbe(
             "spinner.restore",
             "index=\(queueIndex)/\(queue.count) pos=\(Int(positionSeconds)) dur=\(Int(durationSeconds)) pendingSeek=\(Int(pendingSeekSeconds))"
