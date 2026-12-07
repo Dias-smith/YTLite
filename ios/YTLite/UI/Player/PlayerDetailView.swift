@@ -1025,13 +1025,15 @@ struct PlayerDetailView: View {
                     }
                 }
                 #endif
-                overlayPlainIcon(macFullscreenSymbol) {
-                    #if targetEnvironment(macCatalyst)
-                    MacAppLifetime.toggleVideoFullscreen()
-                    #else
-                    fullscreenRequestID += 1
-                    #endif
-                    bumpOverlayAutoHide()
+                if !playback.playsAudioOnly {
+                    overlayPlainIcon(macFullscreenSymbol) {
+                        #if targetEnvironment(macCatalyst)
+                        MacAppLifetime.toggleVideoFullscreen()
+                        #else
+                        fullscreenRequestID += 1
+                        #endif
+                        bumpOverlayAutoHide()
+                    }
                 }
             }
             .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 20))
@@ -2063,10 +2065,12 @@ private struct PlayerQueueRowView: View, Equatable {
                             .font(YTLiteType.rowTitle)
                             .foregroundStyle(isCurrent ? YTLiteColor.accent : YTLiteColor.onSurface)
                             .lineLimit(1)
-                        Text(item.channelName)
-                            .font(YTLiteType.meta)
-                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                            .lineLimit(1)
+                        SongSubtitleLine(
+                            videoId: item.videoId,
+                            text: item.channelName,
+                            font: YTLiteType.meta,
+                            color: YTLiteColor.onSurfaceVariant
+                        )
                     }
                     Spacer(minLength: 0)
                 }

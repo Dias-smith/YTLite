@@ -742,10 +742,12 @@ private struct SearchVideoResultRow: View {
                     .font(YTLiteType.rowTitleMedium)
                     .foregroundStyle(YTLiteColor.onSurface)
                     .lineLimit(2)
-                Text(item.subtitle)
-                    .font(YTLiteType.meta)
-                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                    .lineLimit(1)
+                SongSubtitleLine(
+                    videoId: item.videoId,
+                    text: item.subtitle,
+                    font: YTLiteType.meta,
+                    color: YTLiteColor.onSurfaceVariant
+                )
             }
             .padding(.leading, YTLiteLayout.stackDefault)
 

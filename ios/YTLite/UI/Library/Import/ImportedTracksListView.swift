@@ -319,10 +319,12 @@ struct ImportedTracksListView: View {
                             .font(YTLiteType.rowTitle)
                             .foregroundStyle(YTLiteColor.onSurface)
                             .lineLimit(1)
-                        Text(entry.subtitleLine)
-                            .font(YTLiteType.meta)
-                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                            .lineLimit(1)
+                        SongSubtitleLine(
+                            videoId: entry.id,
+                            text: entry.subtitleLine,
+                            font: YTLiteType.meta,
+                            color: YTLiteColor.onSurfaceVariant
+                        )
                     }
                     Spacer(minLength: 0)
                 }

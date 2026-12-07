@@ -628,10 +628,12 @@ private struct YouVideoShelfCard: View {
                     .lineLimit(2)
                     .frame(width: cardWidth, alignment: .leading)
                 HStack(spacing: 4) {
-                    Text(subtitle)
-                        .font(YTLiteType.iconCaption)
-                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                        .lineLimit(1)
+                    SongSubtitleLine(
+                        videoId: videoId,
+                        text: subtitle,
+                        font: YTLiteType.iconCaption,
+                        color: YTLiteColor.onSurfaceVariant
+                    )
                     Spacer(minLength: 4)
                     #if targetEnvironment(macCatalyst)
                     MacSongCacheButton(videoId: videoId, thumbnailURL: imageURL, isLive: isLive)

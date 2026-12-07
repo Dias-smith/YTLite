@@ -1758,12 +1758,12 @@ struct AlbumTracksView: View {
                             .font(YTLiteType.rowTitleMedium)
                             .foregroundStyle(YTLiteColor.onSurface)
                             .lineLimit(1)
-                        if !item.channelName.isEmpty {
-                            Text(item.channelName)
-                                .font(YTLiteType.meta)
-                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                                .lineLimit(1)
-                        }
+                        SongSubtitleLine(
+                            videoId: item.videoId,
+                            text: item.channelName,
+                            font: YTLiteType.meta,
+                            color: YTLiteColor.onSurfaceVariant
+                        )
                     }
                     Spacer(minLength: 8)
                     if let duration = item.durationText, !duration.isEmpty {

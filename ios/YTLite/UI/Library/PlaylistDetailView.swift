@@ -665,10 +665,12 @@ private struct PlaylistDetailTrackRow: View, Equatable {
                             .font(YTLiteType.rowTitleMedium)
                             .foregroundStyle(YTLiteColor.onSurface)
                             .lineLimit(1)
-                        Text(subtitle)
-                            .font(YTLiteType.meta)
-                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                            .lineLimit(1)
+                        SongSubtitleLine(
+                            videoId: row.trackId,
+                            text: subtitle,
+                            font: YTLiteType.meta,
+                            color: YTLiteColor.onSurfaceVariant
+                        )
                     }
                     Spacer(minLength: 0)
                 }

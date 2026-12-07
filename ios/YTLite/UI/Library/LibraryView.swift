@@ -1874,10 +1874,12 @@ private struct LibrarySongsPane: View, Equatable {
                     .foregroundStyle(YTLiteColor.onSurface)
                     .lineLimit(2)
                 HStack(spacing: 4) {
-                    Text(item.channelName)
-                        .font(YTLiteType.meta)
-                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                        .lineLimit(1)
+                    SongSubtitleLine(
+                        videoId: item.videoId,
+                        text: item.channelName,
+                        font: YTLiteType.meta,
+                        color: YTLiteColor.onSurfaceVariant
+                    )
                     #if targetEnvironment(macCatalyst)
                     Spacer(minLength: 4)
                     MacSongCacheButton(
@@ -1918,10 +1920,12 @@ struct LibrarySongRow: View, Equatable {
                     .font(YTLiteType.rowTitle)
                     .foregroundStyle(YTLiteColor.onSurface)
                     .lineLimit(1)
-                Text(item.channelName)
-                    .font(YTLiteType.meta)
-                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                    .lineLimit(1)
+                SongSubtitleLine(
+                    videoId: item.videoId,
+                    text: item.channelName,
+                    font: YTLiteType.meta,
+                    color: YTLiteColor.onSurfaceVariant
+                )
             }
             Spacer(minLength: 0)
             MacSongCacheSlot(videoId: item.videoId, thumbnailURL: item.thumbnailURL, isLive: item.isLive) {
@@ -2627,10 +2631,12 @@ private struct HistorySongRow: View {
                     .font(YTLiteType.rowTitle)
                     .foregroundStyle(YTLiteColor.onSurface)
                     .lineLimit(1)
-                Text(entry.item.channelName)
-                    .font(YTLiteType.meta)
-                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                    .lineLimit(1)
+                SongSubtitleLine(
+                    videoId: entry.item.videoId,
+                    text: entry.item.channelName,
+                    font: YTLiteType.meta,
+                    color: YTLiteColor.onSurfaceVariant
+                )
                 progressBar
             }
             Spacer(minLength: 0)

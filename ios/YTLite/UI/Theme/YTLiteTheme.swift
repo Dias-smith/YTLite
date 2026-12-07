@@ -436,6 +436,67 @@ private struct MacCacheProgressRing: View {
 }
 #endif
 
+/// Subtitle under a song title. Offline songs (imported or fully cached) lead with an airplane.
+struct SongSubtitleLine: View {
+    let videoId: String
+    let text: String
+    var font: Font = YTLiteType.meta
+    var color: Color = YTLiteColor.onSurfaceVariant
+    var lineLimit: Int = 1
+    var fillsWidth: Bool = false
+
+    @Environment(\.libraryStore) private var libraryStore
+    #if targetEnvironment(macCatalyst)
+    @ObservedObject private var cachedMedia = MacCachedMediaIndex.shared
+    #endif
+    @State private var importedLocally = false
+
+    private var showsAirplane: Bool {
+        if LocalTrackID.isLocal(videoId) || importedLocally { return true }
+        #if targetEnvironment(macCatalyst)
+        if cachedMedia.videoIds.contains(videoId) { return true }
+        #endif
+        return false
+    }
+
+    var body: some View {
+        Group {
+            if showsAirplane || !text.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if showsAirplane {
+                        Image(systemName: "airplane")
+                            .font(font)
+                            .foregroundStyle(color)
+                            .fixedSize()
+                            .accessibilityLabel(L("song.offline_available"))
+                    }
+                    if !text.isEmpty {
+                        Text(text)
+                            .font(font)
+                            .foregroundStyle(color)
+                            .lineLimit(lineLimit)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .task(id: videoId) {
+            if LocalTrackID.isLocal(videoId) {
+                importedLocally = true
+                return
+            }
+            importedLocally = false
+            #if targetEnvironment(macCatalyst)
+            if cachedMedia.videoIds.contains(videoId) { return }
+            #endif
+            let imported = libraryStore?.track(id: videoId)?.isImportedLocally == true
+            guard !Task.isCancelled else { return }
+            importedLocally = imported
+        }
+    }
+}
+
 struct FeedVideoCard: View {
     let item: VideoItem
     var onTap: (() -> Void)? = nil
@@ -491,12 +552,14 @@ struct FeedVideoCard: View {
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                            Text(item.feedMetaLine)
-                                .font(YTLiteType.feedMeta)
-                                .foregroundStyle(YTLiteColor.feedMeta)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            SongSubtitleLine(
+                                videoId: item.videoId,
+                                text: item.feedMetaLine,
+                                font: YTLiteType.feedMeta,
+                                color: YTLiteColor.feedMeta,
+                                lineLimit: 2,
+                                fillsWidth: true
+                            )
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -671,12 +734,12 @@ private struct MacMediaTrackRow: View {
                             .font(YTLiteType.rowTitleMedium)
                             .foregroundStyle(YTLiteColor.onSurface)
                             .lineLimit(1)
-                        if !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(YTLiteType.meta)
-                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                                .lineLimit(1)
-                        }
+                        SongSubtitleLine(
+                            videoId: item.videoId,
+                            text: subtitle,
+                            font: YTLiteType.meta,
+                            color: YTLiteColor.onSurfaceVariant
+                        )
                     }
                     Spacer(minLength: 8)
                 }
