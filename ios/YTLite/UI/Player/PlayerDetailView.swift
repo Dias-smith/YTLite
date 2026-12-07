@@ -124,27 +124,27 @@ private struct AudioVinylDisc: View {
     private var coverLabel: some View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
-            // Matches the inner edge of the grooves so the photo fills the center label.
-            VinylCenterCover(url: coverURL, diameter: side * 0.40)
+            // Slightly past the inner groove so the round photo covers the whole label.
+            VinylCenterCover(url: coverURL, diameter: AudioVinylLabel.diameter(discSide: side))
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
     }
 }
 
-/// Center cover: crop the artwork to a square, then clip that square to a circle.
+/// Center cover. The bitmap is cropped to a circle so the label stays round while the disc spins.
 private struct VinylCenterCover: View {
     let url: URL?
     let diameter: CGFloat
 
     @Environment(\.displayScale) private var displayScale
-    @State private var square: UIImage?
+    @State private var circle: UIImage?
 
     var body: some View {
-        ZStack {
-            if let square {
-                Image(uiImage: square)
+        Group {
+            if let circle {
+                Image(uiImage: circle)
                     .resizable()
-                    .scaledToFill()
+                    .interpolation(.high)
             } else {
                 YTLiteColor.surfaceVariant
             }
@@ -165,7 +165,7 @@ private struct VinylCenterCover: View {
 
     private func load() async {
         guard let url else {
-            square = nil
+            circle = nil
             return
         }
         let pixels = max(1, Int(diameter * displayScale))
@@ -176,17 +176,20 @@ private struct VinylCenterCover: View {
             loaded = await ImageStore.shared.image(for: url, maxPixelSize: pixels)
         }
         guard !Task.isCancelled else { return }
-        square = loaded.map(Self.centerSquare)
+        circle = loaded.map(Self.centerCircle)
     }
 
-    /// Keep the middle of a wide thumbnail. The canvas itself is square, so later circle clipping has no side bars.
-    private static func centerSquare(_ image: UIImage) -> UIImage {
+    /// Center-crop to a square, then clear everything outside the circle.
+    private static func centerCircle(_ image: UIImage) -> UIImage {
         let edge = min(image.size.width, image.size.height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: edge, height: edge), format: format)
-        return renderer.image { _ in
+        return renderer.image { rendererContext in
+            let rect = CGRect(x: 0, y: 0, width: edge, height: edge)
+            rendererContext.cgContext.addEllipse(in: rect)
+            rendererContext.cgContext.clip()
             let origin = CGPoint(
                 x: (edge - image.size.width) / 2,
                 y: (edge - image.size.height) / 2
@@ -196,12 +199,21 @@ private struct VinylCenterCover: View {
     }
 }
 
+private enum AudioVinylLabel {
+    /// Inner groove radius ÷ disc radius. The photo has to cover this whole circle.
+    static let radiusFactor: CGFloat = 0.40
+
+    static func diameter(discSide: CGFloat) -> CGFloat {
+        discSide * radiusFactor + 2
+    }
+}
+
 private struct AudioVinylGrooves: View {
     var body: some View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let outer = min(size.width, size.height) / 2
-            let inner = outer * 0.40
+            let inner = outer * AudioVinylLabel.radiusFactor
             var radius = outer * 0.97
             while radius > inner {
                 let rect = CGRect(
