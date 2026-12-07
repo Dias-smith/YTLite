@@ -1820,6 +1820,7 @@ struct AlbumTracksView: View {
         MacSongCacheDownloads.start(items: tracks, libraryStore: libraryStore, playback: playback)
         let coverJobs = tracks.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL ?? album.thumbnailURL) }
         Task {
+            await PlaybackMediaStore.shared.allowCovers(videoIds: coverJobs.map(\.videoId))
             var savedIds: [String] = []
             await withTaskGroup(of: String?.self) { group in
                 for job in coverJobs {

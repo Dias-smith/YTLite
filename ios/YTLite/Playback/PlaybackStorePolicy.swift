@@ -2,15 +2,7 @@ import Foundation
 
 /// Rules for automatic local playback media persistence.
 enum PlaybackStorePolicy {
-    static let maxStoreBytes: Int64 = 512 * 1024 * 1024
-    static let lowRamMaxStoreBytes: Int64 = 256 * 1024 * 1024
     static let maxStorableDurationSeconds = 30 * 60
-
-    static var maxStoreBytesForDevice: Int64 {
-        ProcessInfo.processInfo.physicalMemory < 2_000_000_000
-            ? lowRamMaxStoreBytes
-            : maxStoreBytes
-    }
 
     static func isStorableDuration(seconds: Double?) -> Bool {
         guard let seconds, seconds.isFinite, seconds > 0 else { return true }
@@ -68,7 +60,7 @@ final class MacCachedMediaIndex: ObservableObject {
     /// Bumped when a download starts or the user cancels, so a stale task cannot clear the next one.
     private var downloadGeneration: [String: UInt] = [:]
     private var activityAt: [String: Date] = [:]
-    /// Queued behind another download. The ring is visible, but a tap must not cancel it yet.
+    /// Queued, not started. The row keeps the download button until this is cleared.
     private var held: Set<String> = []
     /// No byte progress for this long means the ring can be tapped to cancel.
     static let stallAfter: TimeInterval = 8
@@ -91,6 +83,12 @@ final class MacCachedMediaIndex: ObservableObject {
     func releaseHold(videoId: String) {
         guard held.remove(videoId) != nil else { return }
         activityAt[videoId] = Date()
+        objectWillChange.send()
+    }
+
+    /// Waiting for a download slot. The row still shows the download button.
+    func isQueued(videoId: String) -> Bool {
+        held.contains(videoId)
     }
 
     func cancelDownload(videoId: String) {
@@ -351,6 +349,8 @@ enum MacSongCacheDownloads {
         guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
         if saved {
             let coverSource = thumbnailURL ?? metadataSource?.thumbnailURL ?? playback?.thumbnailURL
+            await PlaybackMediaStore.shared.allowCovers(videoIds: [videoId])
+            guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
             _ = await PlaybackMediaStore.shared.ensureCover(videoId: videoId, thumbnailURL: coverSource)
             guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
             MacCachedMediaIndex.shared.includeSaved([videoId])

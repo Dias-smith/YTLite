@@ -678,24 +678,40 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             }
             .buttonStyle(.plain)
 
-            if !isSelectionMode {
-                MacSongCacheSlot(
+            #if targetEnvironment(macCatalyst)
+            if isSelectionMode {
+                MacSongCacheButton(
                     videoId: row.trackId,
                     thumbnailURL: row.item.thumbnailURL,
                     isLive: row.item.isLive
-                ) {
-                    Button(action: onMore) {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                }
+                )
+            } else {
+                trackMenu
             }
+            #else
+            if !isSelectionMode {
+                trackMenu
+            }
+            #endif
         }
         .padding(.vertical, 2)
+    }
+
+    private var trackMenu: some View {
+        MacSongCacheSlot(
+            videoId: row.trackId,
+            thumbnailURL: row.item.thumbnailURL,
+            isLive: row.item.isLive
+        ) {
+            Button(action: onMore) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+        }
     }
 
     private var subtitle: String {

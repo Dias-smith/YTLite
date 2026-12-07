@@ -306,7 +306,7 @@ struct MacSongCacheButton: View {
                 .accessibilityHidden(true)
         } else if isLive {
             Color.clear.frame(width: side, height: side)
-        } else if let fraction = cache.fractions[videoId] {
+        } else if let fraction = cache.fractions[videoId], !cache.isQueued(videoId: videoId) {
             MacCacheProgressControl(
                 videoId: videoId,
                 fraction: fraction,

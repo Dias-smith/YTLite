@@ -598,6 +598,7 @@ struct MacCacheSendSheet: View {
         if FileManager.default.fileExists(atPath: cached.path) { return cached }
         let imported = ImportCoverStorage.fileURL(trackId: videoId)
         if FileManager.default.fileExists(atPath: imported.path) { return imported }
+        await PlaybackMediaStore.shared.allowCovers(videoIds: [videoId])
         return await PlaybackMediaStore.shared.ensureCover(
             videoId: videoId,
             thumbnailURL: Self.coverSourceURL(videoId: videoId, stored: storedThumbnail)

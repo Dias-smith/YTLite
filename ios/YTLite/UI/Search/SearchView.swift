@@ -821,9 +821,7 @@ private struct SearchPlaylistResultRow: View {
                 AppAnalytics.searchResultTap(type: "playlist")
             })
 
-            #if targetEnvironment(macCatalyst)
             savePlaylistButton
-            #endif
         }
         .padding(.horizontal, YTLiteLayout.screenPadding)
         .padding(.vertical, YTLiteLayout.rowVertical)
@@ -857,7 +855,6 @@ private struct SearchPlaylistResultRow: View {
         .contentShape(Rectangle())
     }
 
-    #if targetEnvironment(macCatalyst)
     private var isSaved: Bool {
         if didSave { return true }
         guard let libraryStore else { return false }
@@ -892,7 +889,7 @@ private struct SearchPlaylistResultRow: View {
         .accessibilityLabel(L("common.save"))
     }
 
-    /// Same as album save: a Library playlist of every track, then download those tracks.
+    /// Library playlist of every track, plus a local cover for each song.
     @MainActor
     private func saveEntirePlaylist() async {
         guard !isSaving, let libraryStore else { return }
@@ -928,8 +925,11 @@ private struct SearchPlaylistResultRow: View {
         libraryStore.save()
         trackActions.notifyListsChanged()
         didSave = true
+        #if targetEnvironment(macCatalyst)
         MacSongCacheDownloads.start(items: visible, libraryStore: libraryStore, playback: playback)
+        #endif
         let coverJobs = visible.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL) }
+        await PlaybackMediaStore.shared.allowCovers(videoIds: coverJobs.map(\.videoId))
         Task {
             await saveSongCovers(coverJobs, libraryStore: libraryStore)
         }
@@ -968,7 +968,6 @@ private struct SearchPlaylistResultRow: View {
             }
         }
     }
-    #endif
 }
 
 struct FlowChips: View {

@@ -693,6 +693,7 @@ final class LibraryStore {
             }
         }
         for id in ids {
+            clearCachedCoverReference(trackId: id)
             var lastPlayedDescriptor = FetchDescriptor<UserTrackLastPlayed>(
                 predicate: #Predicate { $0.ownerKey == key && $0.trackId == id }
             )
@@ -1446,8 +1447,7 @@ final class LibraryStore {
         }
     }
 
-    #if targetEnvironment(macCatalyst)
-    /// Keep the Offline row pointed at the JPEG saved next to the downloaded file.
+    /// Keep the row pointed at the JPEG saved beside this song.
     private func rememberCachedCover(on track: LibraryTrack) -> Bool {
         let cover = PlaybackCachedCover.fileURL(videoId: track.trackId)
         guard FileManager.default.fileExists(atPath: cover.path) else { return false }
@@ -1458,7 +1458,7 @@ final class LibraryStore {
         return true
     }
 
-    /// Point catalogue rows at cover JPEGs that were just saved beside downloaded songs.
+    /// Point catalogue rows at cover JPEGs that were just saved for these songs.
     func applyCachedCovers(videoIds: [String]) {
         var changed = false
         for videoId in videoIds {
@@ -1472,6 +1472,16 @@ final class LibraryStore {
         }
     }
 
+    /// The song is gone, so a library row must not keep pointing at its cover file.
+    private func clearCachedCoverReference(trackId: String) {
+        guard let track = track(id: trackId) else { return }
+        guard let high = track.thumbnailHigh, high.hasPrefix("file:") else { return }
+        guard high.contains("/\(trackId)/\(PlaybackCachedCover.fileName)") else { return }
+        track.thumbnailHigh = nil
+        track.updatedAt = .now
+    }
+
+    #if targetEnvironment(macCatalyst)
     /// A finished download with no catalogue row still belongs in Offline.
     private func ensureCachedOfflineTrack(
         videoId: String,
@@ -1523,6 +1533,7 @@ final class LibraryStore {
             saveLocalOnly()
         }
         offlineCachedBytes.removeValue(forKey: trackId)
+        clearCachedCoverReference(trackId: trackId)
         onOfflinePlaylistChanged?()
         Task { await PlaybackMediaStore.shared.remove(videoId: trackId) }
     }

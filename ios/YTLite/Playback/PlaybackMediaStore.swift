@@ -42,9 +42,18 @@ enum PlaybackCachedCover {
         let fm = FileManager.default
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
             let legacy = caches.appendingPathComponent(SaltedLiteral.playbackMediaFolder, isDirectory: true)
-            if fm.fileExists(atPath: legacy.path), !fm.fileExists(atPath: directory.path) {
-                try? fm.createDirectory(at: base, withIntermediateDirectories: true)
-                try? fm.moveItem(at: legacy, to: directory)
+            if fm.fileExists(atPath: legacy.path) {
+                try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+                if let items = try? fm.contentsOfDirectory(
+                    at: legacy,
+                    includingPropertiesForKeys: nil
+                ) {
+                    for item in items {
+                        let dest = directory.appendingPathComponent(item.lastPathComponent)
+                        guard !fm.fileExists(atPath: dest.path) else { continue }
+                        try? fm.moveItem(at: item, to: dest)
+                    }
+                }
             }
         }
         return directory
@@ -207,6 +216,12 @@ actor PlaybackMediaStore {
     private var inflightVideoIds: Set<String> = []
     private var inflightTokens: [String: InflightToken] = [:]
     private var persistTasks: [String: Task<Bool, Never>] = [:]
+    /// Bumped when every cached cover is wiped, so an in-flight save cannot rewrite one.
+    private var coverEpoch: UInt = 0
+    /// Bumped per song when that song's cover must be deleted.
+    private var coverGeneration: [String: UInt] = [:]
+    /// Songs whose cover must stay deleted until the next explicit save.
+    private var coverBlocked: Set<String> = []
 
     private final class InflightToken {}
     private var loadedIndex = false
@@ -340,6 +355,9 @@ actor PlaybackMediaStore {
         }
         inflightVideoIds.removeAll()
         index.removeAll()
+        coverEpoch &+= 1
+        coverGeneration.removeAll()
+        coverBlocked.removeAll()
         if fileManager.fileExists(atPath: rootDirectory.path) {
             try? fileManager.removeItem(at: rootDirectory)
         }
@@ -353,6 +371,7 @@ actor PlaybackMediaStore {
     func remove(videoId: String) {
         loadIndexIfNeeded()
         cancelPersist(videoId: videoId)
+        discardLocalCover(videoId: videoId)
         if let entry = index.removeValue(forKey: videoId) {
             let fileURL = rootDirectory.appendingPathComponent(entry.relativePath)
             try? fileManager.removeItem(at: fileURL)
@@ -402,11 +421,49 @@ actor PlaybackMediaStore {
         guard !loadedIndex else { return }
         loadedIndex = true
         try? fileManager.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
-        guard let data = try? Data(contentsOf: indexURL),
-              let decoded = try? JSONDecoder().decode([PlaybackStoreEntry].self, from: data)
-        else { return }
-        index = Dictionary(uniqueKeysWithValues: decoded.map { ($0.videoId, $0) })
-        pruneMissingFiles()
+        if let data = try? Data(contentsOf: indexURL),
+           let decoded = try? JSONDecoder().decode([PlaybackStoreEntry].self, from: data) {
+            index = Dictionary(uniqueKeysWithValues: decoded.map { ($0.videoId, $0) })
+            pruneMissingFiles()
+        }
+        adoptMediaFilesOnDisk()
+    }
+
+    /// A finished file stays downloaded even when `index.json` missed it.
+    private func adoptMediaFilesOnDisk() {
+        guard let folders = try? fileManager.contentsOfDirectory(
+            at: rootDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey]
+        ) else { return }
+        var changed = false
+        for folder in folders {
+            let videoId = folder.lastPathComponent
+            if videoId == SaltedLiteral.indexFileName || index[videoId] != nil { continue }
+            let isDirectory = (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard isDirectory else { continue }
+            guard let files = try? fileManager.contentsOfDirectory(
+                at: folder,
+                includingPropertiesForKeys: [.fileSizeKey]
+            ) else { continue }
+            guard let media = files.first(where: { url in
+                let name = url.lastPathComponent
+                return name != PlaybackCachedCover.fileName && !name.hasSuffix(".partial")
+            }) else { continue }
+            let size = (try? media.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            let itag = Int(media.deletingPathExtension().lastPathComponent) ?? 0
+            let now = Date()
+            index[videoId] = PlaybackStoreEntry(
+                videoId: videoId,
+                storeKey: PlaybackStorePolicy.storeKey(videoId: videoId, itag: itag),
+                itag: itag,
+                relativePath: "\(videoId)/\(media.lastPathComponent)",
+                fileSize: size,
+                storedAt: now,
+                lastPlayedAt: now
+            )
+            changed = true
+        }
+        if changed { persistIndex() }
     }
 
     private func persistIndex() {
@@ -533,16 +590,53 @@ actor PlaybackMediaStore {
             try? fileManager.removeItem(at: source)
         }
     }
+    #endif
 
-    /// Download remote artwork into `{videoId}/cover.jpg` once media is cached.
+    /// Let a new save store covers again after those songs were deleted.
+    func allowCovers(videoIds: [String]) {
+        for videoId in videoIds where !videoId.isEmpty {
+            coverBlocked.remove(videoId)
+        }
+    }
+
+    /// Download remote artwork into `{videoId}/cover.jpg`.
     func ensureCover(videoId: String, thumbnailURL: URL?) async -> URL? {
+        guard !coverBlocked.contains(videoId) else { return nil }
         await persistCoverIfNeeded(videoId: videoId, thumbnailURL: thumbnailURL)
+        guard !coverBlocked.contains(videoId) else {
+            let dest = PlaybackCachedCover.fileURL(videoId: videoId)
+            if fileManager.fileExists(atPath: dest.path) {
+                try? fileManager.removeItem(at: dest)
+            }
+            return nil
+        }
         let url = PlaybackCachedCover.fileURL(videoId: videoId)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         return url
     }
 
+    /// Drop the local cover and ignore a download that is already in flight.
+    private func discardLocalCover(videoId: String) {
+        coverBlocked.insert(videoId)
+        coverGeneration[videoId, default: 0] &+= 1
+        let dest = PlaybackCachedCover.fileURL(videoId: videoId)
+        if fileManager.fileExists(atPath: dest.path) {
+            try? fileManager.removeItem(at: dest)
+        }
+        Task { await invalidateCoverImageCache(at: dest) }
+    }
+
+    private func coverStamp(videoId: String) -> (epoch: UInt, generation: UInt) {
+        (coverEpoch, coverGeneration[videoId] ?? 0)
+    }
+
+    private func coverStillCurrent(videoId: String, stamp: (epoch: UInt, generation: UInt)) -> Bool {
+        coverEpoch == stamp.epoch && (coverGeneration[videoId] ?? 0) == stamp.generation
+    }
+
     private func persistCoverIfNeeded(videoId: String, thumbnailURL: URL?) async {
+        guard !coverBlocked.contains(videoId) else { return }
+        let stamp = coverStamp(videoId: videoId)
         let dest = PlaybackCachedCover.fileURL(videoId: videoId)
         if fileManager.fileExists(atPath: dest.path) { return }
 
@@ -550,7 +644,7 @@ actor PlaybackMediaStore {
         if let thumbnailURL {
             let clean = Self.strippingFragment(thumbnailURL)
             if clean.isFileURL {
-                if await copyLocalCover(from: clean, to: dest, videoId: videoId) { return }
+                if await copyLocalCover(from: clean, to: dest, videoId: videoId, stamp: stamp) { return }
             } else {
                 candidates.append(clean)
             }
@@ -560,14 +654,19 @@ actor PlaybackMediaStore {
             candidates.append(poster)
         }
         for url in candidates {
-            if await downloadCover(from: url, to: dest, videoId: videoId) { return }
+            if await downloadCover(from: url, to: dest, videoId: videoId, stamp: stamp) { return }
         }
     }
 
-    #if targetEnvironment(macCatalyst)
-    private func copyLocalCover(from source: URL, to dest: URL, videoId: String) async -> Bool {
+    private func copyLocalCover(
+        from source: URL,
+        to dest: URL,
+        videoId: String,
+        stamp: (epoch: UInt, generation: UInt)
+    ) async -> Bool {
         let sourcePath = source.path
         guard fileManager.fileExists(atPath: sourcePath), sourcePath != dest.path else { return false }
+        guard !coverBlocked.contains(videoId), coverStillCurrent(videoId: videoId, stamp: stamp) else { return false }
         do {
             try fileManager.createDirectory(
                 at: dest.deletingLastPathComponent(),
@@ -577,6 +676,10 @@ actor PlaybackMediaStore {
                 try fileManager.removeItem(at: dest)
             }
             try fileManager.copyItem(at: URL(fileURLWithPath: sourcePath), to: dest)
+            guard !coverBlocked.contains(videoId), coverStillCurrent(videoId: videoId, stamp: stamp) else {
+                try? fileManager.removeItem(at: dest)
+                return false
+            }
             await invalidateCoverImageCache(at: dest)
             PlayProbe.log("play.cover_saved", videoId: videoId, "local")
             return true
@@ -585,7 +688,12 @@ actor PlaybackMediaStore {
         }
     }
 
-    private func downloadCover(from url: URL, to dest: URL, videoId: String) async -> Bool {
+    private func downloadCover(
+        from url: URL,
+        to dest: URL,
+        videoId: String,
+        stamp: (epoch: UInt, generation: UInt)
+    ) async -> Bool {
         do {
             var request = URLRequest(url: url)
             request.setValue(
@@ -604,12 +712,17 @@ actor PlaybackMediaStore {
             guard let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9), !jpeg.isEmpty else {
                 return false
             }
+            guard !coverBlocked.contains(videoId), coverStillCurrent(videoId: videoId, stamp: stamp) else { return false }
 
             try fileManager.createDirectory(
                 at: dest.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
             try jpeg.write(to: dest, options: .atomic)
+            guard !coverBlocked.contains(videoId), coverStillCurrent(videoId: videoId, stamp: stamp) else {
+                try? fileManager.removeItem(at: dest)
+                return false
+            }
             await invalidateCoverImageCache(at: dest)
             PlayProbe.log("play.cover_saved", videoId: videoId)
             return true
@@ -633,7 +746,6 @@ actor PlaybackMediaStore {
         guard !videoId.isEmpty, !LocalTrackID.isLocal(videoId) else { return nil }
         return URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg")
     }
-    #endif
 
     private func invalidateCoverImageCache(at dest: URL) async {
         await MainActor.run {
@@ -646,6 +758,7 @@ actor PlaybackMediaStore {
         }
     }
 
+    #if targetEnvironment(macCatalyst)
     private func registerEntry(
         videoId: String,
         itag: Int,
@@ -665,28 +778,6 @@ actor PlaybackMediaStore {
             lastPlayedAt: now
         )
         index[videoId] = entry
-        persistIndex()
-        evictIfNeeded()
-    }
-
-    private func evictIfNeeded() {
-        let limit = PlaybackStorePolicy.maxStoreBytesForDevice
-        var total = index.values.reduce(Int64(0)) { $0 + $1.fileSize }
-        guard total > limit else { return }
-
-        let sorted = index.values.sorted { $0.lastPlayedAt < $1.lastPlayedAt }
-        for entry in sorted where total > limit {
-            let videoDir = rootDirectory.appendingPathComponent(entry.videoId, isDirectory: true)
-            if fileManager.fileExists(atPath: videoDir.path) {
-                try? fileManager.removeItem(at: videoDir)
-            } else {
-                let url = rootDirectory.appendingPathComponent(entry.relativePath)
-                try? fileManager.removeItem(at: url)
-            }
-            index.removeValue(forKey: entry.videoId)
-            total -= entry.fileSize
-            PlayProbe.log(SaltedLiteral.probeEvict, videoId: entry.videoId)
-        }
         persistIndex()
     }
     #endif
