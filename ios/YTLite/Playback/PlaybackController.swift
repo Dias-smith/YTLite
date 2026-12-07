@@ -69,11 +69,11 @@ final class PlaybackController: ObservableObject {
 
     /// App-relative AVPlayer volume 0…1 (Watch remote + local). Multiplies with system output volume.
     @Published private(set) var playerVolume: Float = 1.0
-    /// True when the current item has itag 141, 140, or 139, so the overlay can offer a switch.
+    /// The detail overlay can switch the cover. It does not depend on itag 141/140/139.
     @Published private(set) var canToggleAudioVideo = false
-    /// True while the open stream is the pure-audio toggle choice. The surface shows the cover.
+    /// True while the surface shows the cover instead of the video. The open stream stays the same.
     @Published private(set) var playsAudioOnly = false
-    /// Last Audio/Video choice. Restored on the next launch and applied when a track can switch.
+    /// Last Audio/Video choice. Restored on the next launch and applied to every track.
     @Published private(set) var prefersAudio = false
     private var resolvedFormats: [StreamFormat] = []
     private var resolvedHLSManifestURL: URL?
@@ -942,11 +942,12 @@ final class PlaybackController: ObservableObject {
         clearHLSQualityState()
         resolvedFormats = []
         resolvedHLSManifestURL = nil
-        if !prefersAudio {
-            canToggleAudioVideo = false
-            playsAudioOnly = false
-            syncAudioSurfaceAnchor()
+        canToggleAudioVideo = true
+        playsAudioOnly = prefersAudio
+        if prefersAudio {
+            audioLayerResumeItemID = nil
         }
+        syncAudioSurfaceAnchor()
         pendingAudioSeek = nil
         pendingStartSeek = nil
         spuriousAudioEndCount = 0
@@ -1575,7 +1576,7 @@ final class PlaybackController: ObservableObject {
     private func storeResolvedFormats(_ playback: VideoPlayback) {
         resolvedFormats = playback.formats
         resolvedHLSManifestURL = playback.hlsManifestURL
-        canToggleAudioVideo = PlaybackFormatSelector.selectToggleAudio(in: playback.formats) != nil
+        canToggleAudioVideo = true
     }
 
     /// Switch HLS quality. `nil` = Auto (master playlist).
