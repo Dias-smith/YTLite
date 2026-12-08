@@ -286,6 +286,9 @@ final class HomeViewModel: ObservableObject {
     /// Playable tracks for queue play — updated with `entries`, not recomputed per row.
     @Published private(set) var playableVideos: [VideoItem] = []
     @Published private(set) var feedFilter: HomeFeedFilter
+    /// Charts country. `ZZ` is Global. Separate from the app content region.
+    @Published var chartCountryCode: String = ""
+    @Published private(set) var chartCountries: [MusicChartCountry] = []
 
     private var loadGeneration = 0
     private var rawEntries: [HomeFeedEntry] = []
@@ -298,6 +301,8 @@ final class HomeViewModel: ObservableObject {
     /// Re-entrancy guard — not @Published. Publishing `isRefreshing` during pull-to-refresh
     /// rebuilds the ScrollView and cancels SwiftUI's `.refreshable` task mid-request.
     private var isRefreshInFlight = false
+    /// Country changed while a charts request was already running.
+    private var chartCountryReloadPending = false
     weak var libraryStore: LibraryStore?
 
     init() {
@@ -311,6 +316,17 @@ final class HomeViewModel: ObservableObject {
            orderedCategories.contains(where: { $0.id == saved }) {
             selectedCategoryId = saved
         }
+        if let saved = UserDefaults.standard.string(forKey: Self.chartCountryKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased(),
+           saved.count == 2,
+           saved.allSatisfy(\.isLetter)
+        {
+            chartCountryCode = saved
+        } else {
+            chartCountryCode = CatalogConstants.gl
+        }
+        chartCountries = Self.loadChartCountries()
         applyStoredFeed(for: selectedCategoryId)
     }
 
@@ -339,6 +355,52 @@ final class HomeViewModel: ObservableObject {
         // Align Android: show disk/memory store immediately; network only if empty.
         applyStoredFeed(for: category.id)
         refreshIfNeeded()
+    }
+
+    /// Disk key for a chip. Charts are stored per country so Hong Kong does not replace Global.
+    func feedCacheId(for categoryId: String) -> String {
+        if categoryId == "charts" {
+            return "charts_\(chartCountryCode)"
+        }
+        return categoryId
+    }
+
+    var chartCountryName: String {
+        if let match = chartCountries.first(where: { $0.code == chartCountryCode }) {
+            return match.name
+        }
+        if chartCountryCode == "ZZ" {
+            return L("home.charts.global")
+        }
+        return AppLocalization.locale.localizedString(forRegionCode: chartCountryCode) ?? chartCountryCode
+    }
+
+    /// Pinned rows match YouTube Music: the current country, then Global, then the rest.
+    var chartCountryMenu: (pinned: [MusicChartCountry], rest: [MusicChartCountry]) {
+        let selected = chartCountries.first { $0.code == chartCountryCode }
+        let global = chartCountries.first { $0.code == "ZZ" }
+        var pinned: [MusicChartCountry] = []
+        if let selected { pinned.append(selected) }
+        if let global, global.code != selected?.code { pinned.append(global) }
+        let pinnedCodes = Set(pinned.map(\.code))
+        let rest = chartCountries.filter { !pinnedCodes.contains($0.code) }
+        return (pinned, rest)
+    }
+
+    func selectChartCountry(_ code: String) {
+        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard normalized.count == 2, normalized.allSatisfy(\.isLetter), normalized != chartCountryCode else { return }
+        chartCountryCode = normalized
+        UserDefaults.standard.set(normalized, forKey: Self.chartCountryKey)
+        guard selectedCategoryId == "charts" else { return }
+        if isRefreshInFlight {
+            chartCountryReloadPending = true
+            loadGeneration += 1
+            applyStoredFeed(for: "charts")
+            return
+        }
+        applyStoredFeed(for: "charts")
+        Task { await refresh(force: entries.isEmpty) }
     }
 
     /// Swipe between top chips: negative delta = previous, positive = next.
@@ -403,6 +465,34 @@ final class HomeViewModel: ObservableObject {
         UserDefaults.standard.set(true, forKey: key)
     }
 
+    private static let chartCountryKey = "home.charts.country"
+    private static let chartCountriesKey = "home.charts.countries.v1"
+
+    private static func loadChartCountries() -> [MusicChartCountry] {
+        guard let data = UserDefaults.standard.data(forKey: chartCountriesKey),
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return [] }
+        return rows.compactMap { row in
+            guard let code = (row["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !code.isEmpty,
+                  let name = (row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty
+            else { return nil }
+            return MusicChartCountry(code: code, name: name)
+        }
+    }
+
+    private static func saveChartCountries(_ countries: [MusicChartCountry]) {
+        guard !countries.isEmpty else {
+            UserDefaults.standard.removeObject(forKey: chartCountriesKey)
+            return
+        }
+        let rows = countries.map { ["code": $0.code, "name": $0.name] }
+        if let data = try? JSONSerialization.data(withJSONObject: rows) {
+            UserDefaults.standard.set(data, forKey: chartCountriesKey)
+        }
+    }
+
     func handleContentLocaleChange() {
         loadGeneration += 1
         rawEntries = []
@@ -412,6 +502,11 @@ final class HomeViewModel: ObservableObject {
         allFeedUsesSearchPagination = false
         errorMessage = nil
         didRequestDynamicChips = false
+        chartCountries = []
+        Self.saveChartCountries([])
+        if UserDefaults.standard.string(forKey: Self.chartCountryKey) == nil {
+            chartCountryCode = CatalogConstants.gl
+        }
         dynamicChips = HomeFeedStore.loadDynamicChips()
         // Rebuild static chip search queries for the new `gl`.
         orderedCategories = HomeCategory.applyingSavedOrder(
@@ -480,7 +575,7 @@ final class HomeViewModel: ObservableObject {
                 continuation = page.continuation
             }
             HomeFeedStore.save(
-                categoryId: requestId,
+                categoryId: feedCacheId(for: requestId),
                 entries: merged,
                 continuation: page.continuation,
                 allFeedUsesSearchPagination: requestId == "all" ? allFeedUsesSearchPagination : false
@@ -524,7 +619,12 @@ final class HomeViewModel: ObservableObject {
     }
 
     /// Network only when this category has no stored content (Android preferStore).
+    /// Charts also fetch once when the country menu has not been saved yet.
     private func refreshIfNeeded() {
+        if selectedCategoryId == "charts", chartCountries.isEmpty {
+            Task { await refresh(force: true) }
+            return
+        }
         guard entries.isEmpty else { return }
         Task { await refresh(force: false) }
     }
@@ -575,6 +675,7 @@ final class HomeViewModel: ObservableObject {
         }
         let category = selectedCategory
         let requestId = category.id
+        let requestCountry = chartCountryCode
         // Non-force with existing UI content is a no-op (store already shown).
         if !force, !entries.isEmpty {
             HomeFeedProbe.log(
@@ -613,16 +714,27 @@ final class HomeViewModel: ObservableObject {
                 }
                 HomeFeedProbe.log("refresh.end", "gen=\(generation) category=\(requestId)")
             }
+            if chartCountryReloadPending {
+                chartCountryReloadPending = false
+                Task { await self.refresh(force: self.entries.isEmpty) }
+            }
         }
 
         do {
             let page = try await fetchPage(for: category, preferContinuation: force)
-            guard generation == loadGeneration, requestId == selectedCategoryId else {
+            guard generation == loadGeneration,
+                  requestId == selectedCategoryId,
+                  requestId != "charts" || requestCountry == chartCountryCode
+            else {
                 HomeFeedProbe.log(
                     "refresh.stale",
                     "gen=\(generation)/\(loadGeneration) req=\(requestId) selected=\(selectedCategoryId)"
                 )
                 return
+            }
+            if requestId == "charts", !page.chartCountries.isEmpty {
+                chartCountries = page.chartCountries
+                Self.saveChartCountries(page.chartCountries)
             }
             let newIds = page.entries.map(\.id)
             let overlap = Set(previousIds).intersection(newIds).count
@@ -648,7 +760,7 @@ final class HomeViewModel: ObservableObject {
             } else {
                 errorMessage = nil
                 HomeFeedStore.save(
-                    categoryId: requestId,
+                    categoryId: feedCacheId(for: requestId),
                     entries: page.entries,
                     continuation: page.continuation,
                     allFeedUsesSearchPagination: requestId == "all" ? allFeedUsesSearchPagination : false
@@ -663,7 +775,10 @@ final class HomeViewModel: ObservableObject {
             HomeFeedProbe.log("refresh.cancelled", "gen=\(generation) category=\(requestId)")
             return
         } catch {
-            guard generation == loadGeneration, requestId == selectedCategoryId else { return }
+            guard generation == loadGeneration,
+                  requestId == selectedCategoryId,
+                  requestId != "charts" || requestCountry == chartCountryCode
+            else { return }
             if Task.isCancelled {
                 HomeFeedProbe.log("refresh.taskCancelled", "gen=\(generation)")
                 return
@@ -695,6 +810,7 @@ final class HomeViewModel: ObservableObject {
         let continuation: String?
         var chips: [HomeDynamicChip]? = nil
         var allFeedUsesSearchPagination: Bool = false
+        var chartCountries: [MusicChartCountry] = []
     }
 
     private func fetchPage(
@@ -768,8 +884,12 @@ final class HomeViewModel: ObservableObject {
             )
             return FeedPage(entries: page.entries, continuation: page.continuation)
         case .musicCharts:
-            let videos = try await InnerTubeClient.fetchMusicChartSongs()
-            return FeedPage(entries: videos.map { .track($0) }, continuation: nil)
+            let chart = try await InnerTubeClient.fetchMusicChartSongs(country: chartCountryCode)
+            return FeedPage(
+                entries: chart.songs.map { .track($0) },
+                continuation: nil,
+                chartCountries: chart.countries
+            )
         case .trendingMusic:
             let videos = try await InnerTubeClient.fetchTrendingMusic()
             return FeedPage(entries: videos.map { .track($0) }, continuation: nil)
@@ -810,7 +930,7 @@ final class HomeViewModel: ObservableObject {
     }
 
     private func applyStoredFeed(for categoryId: String) {
-        if let stored = HomeFeedStore.loadFeed(categoryId: categoryId) {
+        if let stored = HomeFeedStore.loadFeed(categoryId: feedCacheId(for: categoryId)) {
             rawEntries = stored.entries
             continuation = stored.continuation
             allFeedUsesSearchPagination = stored.allFeedUsesSearchPagination
@@ -1047,11 +1167,15 @@ struct HomeView: View {
     @ViewBuilder
     private var selectedCategoryContent: some View {
         if viewModel.isRefreshing && viewModel.entries.isEmpty {
-            ProgressView()
-                .tint(YTLiteColor.accent)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                chartCountryPicker
+                ProgressView()
+                    .tint(YTLiteColor.accent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } else if viewModel.entries.isEmpty {
             ScrollView {
+                chartCountryPicker
                 Group {
                     #if targetEnvironment(macCatalyst)
                     ContentUnavailableView(
@@ -1095,6 +1219,7 @@ struct HomeView: View {
                         Color.clear
                             .frame(height: 0)
                             .id("home_feed_top")
+                        chartCountryPicker
                         // Isolate from PlaybackController publish storms while flinging the feed.
                         HomeFeedGridPane(
                             token: homeFeedToken(for: viewModel.selectedCategoryId, entries: viewModel.entries),
@@ -1187,8 +1312,70 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
+    private var chartCountryPicker: some View {
+        if viewModel.selectedCategoryId == "charts" {
+            let menu = viewModel.chartCountryMenu
+            Menu {
+                ForEach(menu.pinned) { country in
+                    chartCountryButton(country)
+                }
+                if !menu.pinned.isEmpty, !menu.rest.isEmpty {
+                    Divider()
+                }
+                ForEach(menu.rest) { country in
+                    chartCountryButton(country)
+                }
+            } label: {
+                HStack(spacing: 0) {
+                    Text(L("home.charts.select_country"))
+                        .font(YTLiteType.label)
+                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.leading, 14)
+                        .padding(.trailing, 10)
+                    Rectangle()
+                        .fill(YTLiteColor.chromeDivider)
+                        .frame(width: 1, height: 14)
+                    HStack(spacing: 6) {
+                        Text(viewModel.chartCountryName)
+                            .font(YTLiteType.labelEmphasized)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, 12)
+                }
+                .padding(.vertical, 8)
+                .background(YTLiteColor.surfaceChip, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(L("home.charts.select_country")), \(viewModel.chartCountryName)")
+            .padding(.horizontal, YTLiteLayout.screenPadding)
+            .padding(.top, YTLiteLayout.stackTight)
+            .padding(.bottom, YTLiteLayout.stackLoose)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func chartCountryButton(_ country: MusicChartCountry) -> some View {
+        Button {
+            viewModel.selectChartCountry(country.code)
+        } label: {
+            if country.code == viewModel.chartCountryCode {
+                Label(country.name, systemImage: "checkmark")
+            } else {
+                Text(country.name)
+            }
+        }
+    }
+
     private func previewEntries(for categoryId: String) -> [HomeFeedEntry] {
-        let raw = HomeFeedStore.loadFeed(categoryId: categoryId)?.entries ?? []
+        let raw = HomeFeedStore.loadFeed(categoryId: viewModel.feedCacheId(for: categoryId))?.entries ?? []
         return raw.compactMap { entry in
             switch entry {
             case .album:

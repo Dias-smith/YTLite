@@ -17,6 +17,18 @@ struct HomeDynamicChip: Codable, Hashable, Identifiable, Sendable {
     let endpoint: HomeChipEndpoint
 }
 
+/// One row in the YouTube Music charts country menu. `ZZ` is Global.
+struct MusicChartCountry: Identifiable, Equatable, Sendable {
+    var code: String
+    var name: String
+    var id: String { code }
+}
+
+struct MusicChartPage: Sendable {
+    var songs: [VideoItem]
+    var countries: [MusicChartCountry]
+}
+
 struct HomeBrowsePage: Sendable {
     let videos: [VideoItem]
     let chips: [HomeDynamicChip]
@@ -607,13 +619,21 @@ enum InnerTubeClient {
     }
 
     /// catalog Music browse (`WEB_REMIX`).
-    static func browseMusic(browseId: String, params: String? = nil) async throws -> Any {
+    /// `formValues` is the charts country menu (`selectedValues`), for example `["HK"]`.
+    static func browseMusic(
+        browseId: String,
+        params: String? = nil,
+        formValues: [String]? = nil
+    ) async throws -> Any {
         var body: [String: Any] = [
             "context": musicClientContext(),
             "browseId": browseId,
         ]
         if let params, !params.isEmpty {
             body["params"] = params
+        }
+        if let formValues, !formValues.isEmpty {
+            body["formData"] = ["selectedValues": formValues]
         }
         return try await postJSON(
             url: CatalogConstants.musicBrowseURL,
@@ -625,14 +645,28 @@ enum InnerTubeClient {
         )
     }
 
-    /// Weekly top songs for the content region. Countries without an inline song list
-    /// link out to chart playlists (for example Top 100); open the best of those.
-    static func fetchMusicChartSongs() async throws -> [VideoItem] {
-        let json = try await browseMusic(browseId: CatalogConstants.musicBrowseIdCharts)
+    /// Chart for one country. `country` is an ISO code, or `ZZ` for Global.
+    /// Countries without an inline song list link out to chart playlists (for example Top 100).
+    static func fetchMusicChartSongs(country: String) async throws -> MusicChartPage {
+        let code = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let json = try await browseMusic(
+            browseId: CatalogConstants.musicBrowseIdCharts,
+            formValues: code.isEmpty ? nil : [code]
+        )
         nonisolated(unsafe) let payload = json
-        let shelf = await parseOffMain {
-            VideoJSONParser.parseMusicChartShelf(from: payload)
+        let parsed = await parseOffMain {
+            (
+                VideoJSONParser.parseMusicChartShelf(from: payload),
+                VideoJSONParser.parseChartCountries(from: payload)
+            )
         }
+        return MusicChartPage(
+            songs: await songs(from: parsed.0),
+            countries: parsed.1
+        )
+    }
+
+    private static func songs(from shelf: VideoJSONParser.MusicChartShelf) async -> [VideoItem] {
         if !shelf.songs.isEmpty {
             if let playlistId = shelf.playlistId {
                 let listed = try? await fetchMusicPlaylistSongs(playlistId: playlistId)
@@ -1831,6 +1865,55 @@ enum VideoJSONParser {
         chosen.playlists = chartPlaylists(from: root)
         return chosen
     }
+
+    /// Country menu on `FEmusic_charts`, in the order YouTube returns it.
+    static func parseChartCountries(from root: Any) -> [MusicChartCountry] {
+        var tokenById: [String: String] = [:]
+        var menuItems: [(key: String, name: String)] = []
+        func scan(_ node: Any, depth: Int) {
+            guard depth < 48 else { return }
+            if let dict = node as? [String: Any] {
+                if let choice = dict["musicFormBooleanChoice"] as? [String: Any],
+                   let id = choice["id"] as? String,
+                   let token = (choice["opaqueToken"] as? String)?.nilIfEmpty
+                {
+                    tokenById[id] = token.uppercased()
+                }
+                if let item = dict["musicMultiSelectMenuItemRenderer"] as? [String: Any],
+                   let key = (item["formItemEntityKey"] as? String)?.nilIfEmpty
+                {
+                    let name = extractText(item["title"])?.nilIfEmpty ?? ""
+                    menuItems.append((key, name))
+                }
+                for key in chartCountryBranchKeys {
+                    if let child = dict[key] {
+                        scan(child, depth: depth + 1)
+                    }
+                }
+            } else if let array = node as? [Any] {
+                for value in array {
+                    scan(value, depth: depth + 1)
+                }
+            }
+        }
+        scan(root, depth: 0)
+        var countries: [MusicChartCountry] = []
+        var seen = Set<String>()
+        for item in menuItems {
+            guard let code = tokenById[item.key], seen.insert(code).inserted else { continue }
+            let name = item.name.isEmpty ? code : item.name
+            countries.append(MusicChartCountry(code: code, name: name))
+        }
+        return countries
+    }
+
+    private static let chartCountryBranchKeys = [
+        "contents", "tabs", "content", "sectionListRenderer", "subheaders", "startItems",
+        "musicShelfRenderer", "musicSideAlignedItemRenderer", "musicSortFilterButtonRenderer",
+        "menu", "musicMultiSelectMenuRenderer", "options", "frameworkUpdates",
+        "entityBatchUpdate", "mutations", "payload", "singleColumnBrowseResultsRenderer",
+        "tabRenderer",
+    ]
 
     /// Explore shelf whose title is the localized “trending” row, not a generic carousel.
     static func parseTrendingMusicShelf(from root: Any) -> [VideoItem] {
