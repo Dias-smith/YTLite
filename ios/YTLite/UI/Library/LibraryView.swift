@@ -111,7 +111,7 @@ struct LibraryView: View {
     @State private var suppressSyncCompletionToast = false
 
     private var showsLibrarySyncModal: Bool {
-        appModel.isLibrarySyncing && !preferCompactLibrarySync
+        appModel.isLibrarySyncing && appModel.librarySyncShowsModal && !preferCompactLibrarySync
     }
 
     private var showsLibrarySyncChip: Bool {
@@ -281,7 +281,15 @@ struct LibraryView: View {
             }
             .onChange(of: playback.isChannelSubscribed) { _, _ in reload() }
             .onChange(of: appModel.isLibrarySyncing) { _, syncing in
+                if syncing, appModel.librarySyncShowsModal {
+                    preferCompactLibrarySync = false
+                }
                 handleLibrarySyncingChange(syncing)
+            }
+            .onChange(of: appModel.librarySyncShowsModal) { _, shows in
+                guard shows, appModel.isLibrarySyncing else { return }
+                preferCompactLibrarySync = false
+                handleLibrarySyncingChange(true)
             }
             .onChange(of: auth.isAuthenticated) { _, signedIn in
                 if !signedIn {
@@ -1347,6 +1355,7 @@ struct LibraryView: View {
     private func handleLibrarySyncingChange(_ syncing: Bool) {
         if syncing {
             promoteCompactSyncTask?.cancel()
+            guard appModel.librarySyncShowsModal else { return }
             if preferCompactLibrarySync { return }
 
             let started = appModel.librarySyncStartedAt ?? Date()
@@ -1365,6 +1374,7 @@ struct LibraryView: View {
         } else {
             promoteCompactSyncTask?.cancel()
             promoteCompactSyncTask = nil
+            preferCompactLibrarySync = false
             // Sync / owner switch may have rewritten playlists — refresh Liked / Watch later / customs.
             reload()
             if suppressSyncCompletionToast {
@@ -1377,11 +1387,11 @@ struct LibraryView: View {
 
     private func requestLibrarySync() {
         guard auth.isAuthenticated, let store, !appModel.isLibrarySyncing else { return }
-        preferCompactLibrarySync = true
+        preferCompactLibrarySync = false
         Task {
             let t0 = SyncProbe.now()
             AppAnalytics.librarySyncStart(source: "manual")
-            appModel.beginLibrarySync()
+            appModel.beginLibrarySync(presentsModal: true)
             defer {
                 AppAnalytics.librarySyncEnd(ok: true, ms: SyncProbe.ms(since: t0))
                 appModel.endLibrarySync()

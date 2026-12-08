@@ -55,6 +55,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var libraryRevision: Int = 0
     /// True after login / logout / account switch until library bucket sync finishes.
     @Published private(set) var isLibrarySyncing: Bool = false
+    /// Manual sign-in or the sync button. Automatic sync only spins the button.
+    @Published private(set) var librarySyncShowsModal: Bool = false
     /// When the current library sync began (for collapsing the modal after 5s).
     private(set) var librarySyncStartedAt: Date?
 
@@ -130,15 +132,19 @@ final class AppModel: ObservableObject {
         libraryRevision += 1
     }
 
-    func beginLibrarySync() {
+    func beginLibrarySync(presentsModal: Bool = false) {
         if !isLibrarySyncing {
             librarySyncStartedAt = Date()
+            librarySyncShowsModal = presentsModal
+        } else if presentsModal {
+            librarySyncShowsModal = true
         }
         isLibrarySyncing = true
     }
 
     func endLibrarySync() {
         isLibrarySyncing = false
+        librarySyncShowsModal = false
         librarySyncStartedAt = nil
         libraryRevision += 1
     }

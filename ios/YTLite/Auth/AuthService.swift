@@ -17,10 +17,19 @@ final class AuthService: ObservableObject {
 
     private var client: SupabaseClient?
     private let appleBridge = AppleSignInBridge()
+    /// Set when the user finishes Google or Apple sign-in. Cold-start restore leaves this false.
+    private var userInitiatedSignIn = false
 
     var isAuthenticated: Bool { session != nil }
     var userId: String? { session?.user.id.uuidString.lowercased() }
     var isConfigured: Bool { client != nil }
+
+    /// True once after the user completes a sign-in or account switch. Restore does not set this.
+    func consumeUserInitiatedSignIn() -> Bool {
+        let value = userInitiatedSignIn
+        userInitiatedSignIn = false
+        return value
+    }
 
     /// Active social provider for the current Supabase session.
     var authProvider: AuthProviderKind? {
@@ -243,6 +252,7 @@ final class AuthService: ObservableObject {
                 webSession.prefersEphemeralWebBrowserSession = ephemeral
             }
             session = newSession
+            userInitiatedSignIn = true
             if let token = newSession.providerToken, !token.isEmpty {
                 storeProviderToken(token)
             }
@@ -351,6 +361,7 @@ final class AuthService: ObservableObject {
             )
         )
         session = newSession
+        userInitiatedSignIn = true
         if let name = formattedName(fullName), !name.isEmpty {
             _ = try? await client.auth.update(
                 user: UserAttributes(data: ["full_name": .string(name)])
@@ -387,6 +398,7 @@ final class AuthService: ObservableObject {
                 webSession.prefersEphemeralWebBrowserSession = true
             }
             session = newSession
+            userInitiatedSignIn = true
             if let token = newSession.providerToken, !token.isEmpty {
                 storeProviderToken(token)
             }

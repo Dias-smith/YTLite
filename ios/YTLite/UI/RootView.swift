@@ -219,7 +219,8 @@ struct RootView: View {
                     }
                     SyncProbe.logTrace("sync.start", "source=\(source)")
                     AppAnalytics.librarySyncStart(source: "login")
-                    appModel.beginLibrarySync()
+                    let userDidSignIn = auth.consumeUserInitiatedSignIn()
+                    appModel.beginLibrarySync(presentsModal: userDidSignIn)
                     defer {
                         let ms = SyncProbe.ms(since: t0)
                         SyncProbe.logTrace("sync.end", "source=\(source) total_ms=\(ms)")
