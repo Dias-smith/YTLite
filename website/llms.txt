@@ -4,10 +4,12 @@
 
 Mixtube on iPhone and iPad is a free App Store download. Mixtube for Mac is a free download from the Mac page. It is not a music subscription. A song plays offline after you save it or import the audio file.
 
+On iPhone, playback can be controlled from a Home Screen widget, the Lock Screen, or Apple Watch. Play, pause, and skip without opening the app. The song keeps playing on the iPhone.
+
 ## Pages
 
 - [Mixtube for Mac](https://www.ytlite.cc/mac.html): save songs on Mac, play them offline, and send them to iPhone
 - [Send songs from Mac to iPhone](https://www.ytlite.cc/mac-to-iphone.html): ten steps, same Wi-Fi, no sign-in
-- [Mixtube](https://www.ytlite.cc/): music and video player for iPhone, iPad, Mac, and Android
+- [Mixtube](https://www.ytlite.cc/): music and video player for iPhone, iPad, Mac, and Android. The homepage links to the Mac page.
 - [Support](https://www.ytlite.cc/support.html): help with the apps
 - [Privacy](https://www.ytlite.cc/privacy.html): what Mixtube stores
