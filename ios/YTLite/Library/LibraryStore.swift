@@ -1329,9 +1329,18 @@ final class LibraryStore {
     /// Imported files plus YouTube tracks that already have a finished offline copy.
     /// Newest added to this list first. Imported rows and cached rows share one timeline.
     func offlinePlaylistTracks() -> [LibraryTrack] {
+        // A playlist entry can still point at a track whose row was deleted.
+        // Reading `trackId` on that instance traps. Use only rows the store still has.
+        let stored = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
+        var liveByIdentifier: [PersistentIdentifier: LibraryTrack] = [:]
+        liveByIdentifier.reserveCapacity(stored.count)
+        for track in stored {
+            liveByIdentifier[track.persistentModelID] = track
+        }
+
         var byId: [String: (track: LibraryTrack, addedAt: Date)] = [:]
         for entry in importedPlaylist()?.entries ?? [] {
-            guard let track = entry.track else { continue }
+            guard let track = entry.track.flatMap({ liveByIdentifier[$0.persistentModelID] }) else { continue }
             let added = entry.createdAt
             if let existing = byId[track.trackId] {
                 if added > existing.addedAt {
@@ -1341,7 +1350,7 @@ final class LibraryStore {
                 byId[track.trackId] = (track, added)
             }
         }
-        for track in importedTracks() where byId[track.trackId] == nil {
+        for track in stored where track.isImportedLocally && byId[track.trackId] == nil {
             byId[track.trackId] = (track, track.updatedAt)
         }
         return byId.values
