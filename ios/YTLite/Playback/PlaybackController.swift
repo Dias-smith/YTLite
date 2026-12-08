@@ -1033,8 +1033,8 @@ final class PlaybackController: ObservableObject {
                     videoId: expectedVideoId,
                     "isLive=\(item.isLive) allowPrepare=\(canConsumePrepare)"
                 )
-                // Imported local music: skip InnerTube resolve entirely.
-                if LocalTrackID.isLocal(expectedVideoId) {
+                // Imported music plays the local file. Do not resolve a stream.
+                if LocalTrackID.isLocal(expectedVideoId) || catalogTrack?.isImportedLocally == true {
                     guard generation == resolveGeneration,
                           !Task.isCancelled,
                           isCurrentResolveTarget(expectedVideoId)
@@ -1042,7 +1042,9 @@ final class PlaybackController: ObservableObject {
                         PlayProbe.log(SaltedLiteral.probeStale, videoId: expectedVideoId)
                         return
                     }
-                    let relative = libraryStore?.track(id: expectedVideoId)?.localRelativePath
+                    PlaybackPreparer.shared.invalidate(videoId: expectedVideoId)
+                    NextTrackPrimer.shared.invalidate(videoId: expectedVideoId)
+                    let relative = catalogTrack?.localRelativePath
                     guard let importURL = LocalMediaStore.shared.audioURL(
                         trackId: expectedVideoId,
                         relativePath: relative
@@ -2030,6 +2032,12 @@ final class PlaybackController: ObservableObject {
         scheduleNextTrackPrepare(afterCurrentVideoId: currentId)
     }
 
+    /// Local files and tracks brought in from another source. Playback must not resolve them.
+    private func isImportedLocalTrack(_ videoId: String) -> Bool {
+        if LocalTrackID.isLocal(videoId) { return true }
+        return libraryStore?.track(id: videoId)?.isImportedLocally == true
+    }
+
     /// Prepare next VOD resolve, then prime its AVPlayerItem when ready.
     /// Call only after the current track reaches `stream.ready` so we do not contend
     /// with the first googlevideo open.
@@ -2038,6 +2046,7 @@ final class PlaybackController: ObservableObject {
         // Live HLS current track: skip (bridge busy / next may also be live).
         if isPlayingHLS { return }
         guard let next = nextPrepareQueueItem(), !next.isLive else { return }
+        guard !isImportedLocalTrack(next.videoId) else { return }
         let nextId = next.videoId
         nextPrepareScheduleTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
@@ -2094,6 +2103,7 @@ final class PlaybackController: ObservableObject {
         guard !isPlayingHLS else { return }
         guard let currentId = nowPlaying?.videoId else { return }
         guard let next = nextPrepareQueueItem(), !next.isLive else { return }
+        guard !isImportedLocalTrack(next.videoId) else { return }
         NextTrackPrimer.shared.invalidate(videoId: next.videoId)
         nearEndPrepareVerifiedVideoId = nil
         let remaining = durationSeconds - positionSeconds
@@ -2141,6 +2151,7 @@ final class PlaybackController: ObservableObject {
         #endif
         guard !isPlayingHLS else { return }
         guard let next = nextPrepareQueueItem(), !next.isLive else { return }
+        guard !isImportedLocalTrack(next.videoId) else { return }
         let nextId = next.videoId
         let primeBefore = NextTrackPrimer.shared.readyVideoId
         PlaybackPreparer.shared.refreshIfStale(videoId: nextId, preferLiveHLS: false)
@@ -2251,7 +2262,8 @@ final class PlaybackController: ObservableObject {
               position.isFinite,
               duration - position <= 60,
               let next = nextPrepareQueueItem(),
-              !next.isLive
+              !next.isLive,
+              !isImportedLocalTrack(next.videoId)
         else { return }
 
         let nextId = next.videoId
