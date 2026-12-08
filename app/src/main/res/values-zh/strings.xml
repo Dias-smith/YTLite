@@ -388,6 +388,12 @@
     <string name="equalizer_preset_pop">流行</string>
     <string name="equalizer_preset_electronic">电子</string>
     <string name="equalizer_preset_classical">古典</string>
+    <string name="equalizer_preset_dance">舞曲</string>
+    <string name="equalizer_preset_hip_hop">嘻哈</string>
+    <string name="equalizer_preset_r_and_b">R&amp;B</string>
+    <string name="equalizer_preset_jazz">爵士</string>
+    <string name="equalizer_preset_acoustic">原声</string>
+    <string name="equalizer_preset_latin">拉丁</string>
     <string name="equalizer_preset_custom">自定义</string>
     <string name="equalizer_volume_boost">音量增强</string>
     <string name="equalizer_volume_boost_value">%1$d%%</string>

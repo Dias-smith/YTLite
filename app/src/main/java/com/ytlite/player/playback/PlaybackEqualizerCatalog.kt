@@ -100,6 +100,12 @@ object PlaybackEqualizerCatalog {
         "equalizer.preset.pop" -> R.string.equalizer_preset_pop
         "equalizer.preset.electronic" -> R.string.equalizer_preset_electronic
         "equalizer.preset.classical" -> R.string.equalizer_preset_classical
+        "equalizer.preset.dance" -> R.string.equalizer_preset_dance
+        "equalizer.preset.hip_hop" -> R.string.equalizer_preset_hip_hop
+        "equalizer.preset.r_and_b" -> R.string.equalizer_preset_r_and_b
+        "equalizer.preset.jazz" -> R.string.equalizer_preset_jazz
+        "equalizer.preset.acoustic" -> R.string.equalizer_preset_acoustic
+        "equalizer.preset.latin" -> R.string.equalizer_preset_latin
         "equalizer.preset.custom" -> R.string.equalizer_preset_custom
         else -> R.string.equalizer_preset_flat
     }

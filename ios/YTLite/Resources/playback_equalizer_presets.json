@@ -40,6 +40,36 @@
       "id": "classical",
       "nameKey": "equalizer.preset.classical",
       "gainsDb": [3, 2, 1, 0, 0, 0, 0, 1, 2, 3]
+    },
+    {
+      "id": "dance",
+      "nameKey": "equalizer.preset.dance",
+      "gainsDb": [4, 4, 3, 1, 0, -1, 0, 1, 2, 2]
+    },
+    {
+      "id": "hip_hop",
+      "nameKey": "equalizer.preset.hip_hop",
+      "gainsDb": [6, 5, 2, 0, -1, 0, 1, 2, 1, 0]
+    },
+    {
+      "id": "r_and_b",
+      "nameKey": "equalizer.preset.r_and_b",
+      "gainsDb": [3, 3, 2, 1, 2, 3, 2, 1, 0, -1]
+    },
+    {
+      "id": "jazz",
+      "nameKey": "equalizer.preset.jazz",
+      "gainsDb": [2, 1, 0, -1, -1, 0, 2, 3, 3, 2]
+    },
+    {
+      "id": "acoustic",
+      "nameKey": "equalizer.preset.acoustic",
+      "gainsDb": [-2, -1, 0, 1, 2, 3, 3, 2, 2, 1]
+    },
+    {
+      "id": "latin",
+      "nameKey": "equalizer.preset.latin",
+      "gainsDb": [3, 2, 1, 0, 0, 1, 2, 3, 3, 2]
     }
   ]
 }

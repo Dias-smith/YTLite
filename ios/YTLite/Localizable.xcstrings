@@ -5129,6 +5129,84 @@
         }
       }
     },
+    "equalizer.preset.dance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "رقص" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Dance" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Baile" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Danse" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "डांस" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Dança" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "舞曲" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "舞曲" } }
+      }
+    },
+    "equalizer.preset.hip_hop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "هيب هوب" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Hip-Hop" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Hip-hop" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Hip-hop" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "हिप-हॉप" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Hip-hop" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "嘻哈" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "嘻哈" } }
+      }
+    },
+    "equalizer.preset.r_and_b" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "R&B" } }
+      }
+    },
+    "equalizer.preset.jazz" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "جاز" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Jazz" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Jazz" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Jazz" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "जैज़" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Jazz" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "爵士" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "爵士" } }
+      }
+    },
+    "equalizer.preset.acoustic" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "أكوستيك" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Acoustic" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Acústica" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Acoustique" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "एकॉस्टिक" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Acústica" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "原声" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "原聲" } }
+      }
+    },
+    "equalizer.preset.latin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "لاتيني" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Latin" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Latina" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Latine" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "लैटिन" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Latina" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "拉丁" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "拉丁" } }
+      }
+    },
     "equalizer.preset.custom" : {
       "extractionState" : "manual",
       "localizations" : {
