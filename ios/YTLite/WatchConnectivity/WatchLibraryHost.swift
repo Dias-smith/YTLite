@@ -200,10 +200,11 @@ final class WatchLibraryHost {
     private func playPlaylist(id playlistId: String, startAt index: Int, shuffle: Bool) {
         guard let store, let playback else { return }
         guard let playlist = store.playlist(id: playlistId) else { return }
+        let live = store.liveTracksByIdentifier()
         let items = playlist.entries
             .sorted { $0.position < $1.position }
             .compactMap { entry -> VideoItem? in
-                guard let track = entry.track else { return nil }
+                guard let track = store.storedTrack(for: entry, live: live) else { return nil }
                 return store.displayItem(for: track.asVideoItem)
             }
         guard !items.isEmpty else { return }
@@ -304,10 +305,11 @@ final class WatchLibraryHost {
     }
 
     private func makeSnapshot(from store: LibraryStore) -> WatchConnectivityProtocol.LibrarySnapshot {
+        let live = store.liveTracksByIdentifier()
         let playlists = Array(store.playlistsInLibraryOrder().prefix(Self.maxPlaylists)).map { playlist in
             let sortedEntries = playlist.entries.sorted { $0.position < $1.position }
             let tracks = Array(sortedEntries.prefix(Self.maxTracksPerPlaylist)).compactMap { entry -> WatchConnectivityProtocol.LibraryTrackDTO? in
-                guard let track = entry.track else { return nil }
+                guard let track = store.storedTrack(for: entry, live: live) else { return nil }
                 let displayed = store.displayItem(for: track.asVideoItem)
                 return WatchConnectivityProtocol.LibraryTrackDTO(
                     videoId: displayed.videoId,
@@ -344,7 +346,7 @@ final class WatchLibraryHost {
             guard let fav = store.favoritesPlaylist() else { return [] }
             return fav.entries
                 .sorted { $0.position < $1.position }
-                .compactMap(\.track?.trackId)
+                .compactMap { store.storedTrack(for: $0, live: live)?.trackId }
         }()
 
         let isGuest = !(auth?.isAuthenticated ?? false)

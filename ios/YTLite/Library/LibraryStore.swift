@@ -319,10 +319,11 @@ final class LibraryStore {
     }
 
     private func mergeEntries(from source: LibraryPlaylist, into target: LibraryPlaylist) {
-        let existingIds = Set(target.entries.compactMap { $0.track?.trackId })
+        let live = liveTracksByIdentifier()
+        let existingIds = Set(target.entries.compactMap { storedTrack(for: $0, live: live)?.trackId })
         var nextPos = target.entries.count
         for entry in source.entries.sorted(by: { $0.position < $1.position }) {
-            guard let track = entry.track, !existingIds.contains(track.trackId) else { continue }
+            guard let track = storedTrack(for: entry, live: live), !existingIds.contains(track.trackId) else { continue }
             let copy = LibraryPlaylistEntry(
                 position: nextPos,
                 track: track,
@@ -522,12 +523,50 @@ final class LibraryStore {
         ))) ?? 0
     }
 
+    /// Rows still in the store. A playlist entry can keep a deleted track; reading it traps.
+    func liveTracksByIdentifier() -> [PersistentIdentifier: LibraryTrack] {
+        let stored = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
+        var live: [PersistentIdentifier: LibraryTrack] = [:]
+        live.reserveCapacity(stored.count)
+        for track in stored {
+            live[track.persistentModelID] = track
+        }
+        return live
+    }
+
+    func storedTrack(
+        for entry: LibraryPlaylistEntry,
+        live: [PersistentIdentifier: LibraryTrack]
+    ) -> LibraryTrack? {
+        guard let related = entry.track else { return nil }
+        return live[related.persistentModelID]
+    }
+
+    /// Drop entries whose track row is already gone, without reading the dead row.
+    func discardEntriesPointingAtMissingTracks() {
+        let live = liveTracksByIdentifier()
+        let playlists = (try? modelContext.fetch(FetchDescriptor<LibraryPlaylist>())) ?? []
+        var changed = false
+        for playlist in playlists {
+            for entry in Array(playlist.entries) {
+                guard let related = entry.track else { continue }
+                guard live[related.persistentModelID] == nil else { continue }
+                modelContext.delete(entry)
+                changed = true
+            }
+        }
+        if changed {
+            saveLocalOnly()
+        }
+    }
+
     /// Distinct tracks saved in this account's library playlists (liked, custom, imported, watch later).
     func savedLibrarySongCount() -> Int {
+        let live = liveTracksByIdentifier()
         var ids = Set<String>()
         for playlist in fetchPlaylists(ownerKey: ownerKey) {
             for entry in playlist.entries {
-                guard let id = entry.track?.trackId, !id.isEmpty else { continue }
+                guard let id = storedTrack(for: entry, live: live)?.trackId, !id.isEmpty else { continue }
                 ids.insert(id)
             }
         }
@@ -566,13 +605,14 @@ final class LibraryStore {
             uniquingKeysWith: { a, b in max(a, b) }
         )
 
+        let live = liveTracksByIdentifier()
         var songPlaylists = allPlaylists()
         if let watchLater = fetchPlaylist(systemType: SystemPlaylistType.watchLater) {
             songPlaylists.append(watchLater)
         }
         for playlist in songPlaylists {
             for entry in playlist.entries {
-                guard let track = entry.track else { continue }
+                guard let track = storedTrack(for: entry, live: live) else { continue }
                 let id = track.trackId
                 let item = displayItem(for: track.asVideoItem, metaById: metaById)
                 let saved = entry.createdAt
@@ -671,13 +711,14 @@ final class LibraryStore {
         {
             playlistsToScan.append(watchLater)
         }
+        let live = liveTracksByIdentifier()
         for playlist in playlistsToScan {
             let doomed = playlist.entries.filter { entry in
-                guard let tid = entry.track?.trackId else { return false }
+                guard let tid = storedTrack(for: entry, live: live)?.trackId else { return false }
                 return ids.contains(tid)
             }
             guard !doomed.isEmpty else { continue }
-            let removedIds = doomed.compactMap(\.track?.trackId)
+            let removedIds = doomed.compactMap { storedTrack(for: $0, live: live)?.trackId }
             for entry in doomed {
                 modelContext.delete(entry)
             }
@@ -840,13 +881,15 @@ final class LibraryStore {
     }
 
     func isFavorite(videoId: String) -> Bool {
-        guard let fav = favoritesPlaylist() else { return false }
-        return fav.entries.contains { $0.track?.trackId == videoId }
+        guard let fav = favoritesPlaylist(), let live = track(id: videoId) else { return false }
+        let identifier = live.persistentModelID
+        return fav.entries.contains { $0.track?.persistentModelID == identifier }
     }
 
     func toggleFavorite(item: VideoItem) {
         guard let fav = favoritesPlaylist() else { return }
-        if let entry = fav.entries.first(where: { $0.track?.trackId == item.videoId }) {
+        if let live = track(id: item.videoId),
+           let entry = fav.entries.first(where: { $0.track?.persistentModelID == live.persistentModelID }) {
             modelContext.delete(entry)
             AppAnalytics.libraryRemove(action: "like")
         } else {
@@ -891,7 +934,8 @@ final class LibraryStore {
         persist: Bool = true,
         markDirty: Bool = true
     ) {
-        if playlist.entries.contains(where: { $0.track?.trackId == item.videoId }) {
+        if let live = track(id: item.videoId),
+           playlist.entries.contains(where: { $0.track?.persistentModelID == live.persistentModelID }) {
             return
         }
         let track = upsertTrack(from: item)
@@ -1119,9 +1163,10 @@ final class LibraryStore {
     }
 
     func reorderPlaylistTracks(_ playlist: LibraryPlaylist, orderedTrackIds: [String]) {
+        let live = liveTracksByIdentifier()
         let byId = Dictionary(
             uniqueKeysWithValues: playlist.entries.compactMap { entry -> (String, LibraryPlaylistEntry)? in
-                guard let id = entry.track?.trackId else { return nil }
+                guard let id = storedTrack(for: entry, live: live)?.trackId else { return nil }
                 return (id, entry)
             }
         )
@@ -1161,7 +1206,9 @@ final class LibraryStore {
     }
 
     func remove(trackId: String, from playlist: LibraryPlaylist) {
-        guard let entry = playlist.entries.first(where: { $0.track?.trackId == trackId }) else { return }
+        guard let liveTrack = track(id: trackId),
+              let entry = playlist.entries.first(where: { $0.track?.persistentModelID == liveTrack.persistentModelID })
+        else { return }
         let playlistId = playlist.playlistId
         modelContext.delete(entry)
         for (index, remaining) in playlist.entries.sorted(by: { $0.position < $1.position }).enumerated() {
@@ -1329,18 +1376,10 @@ final class LibraryStore {
     /// Imported files plus YouTube tracks that already have a finished offline copy.
     /// Newest added to this list first. Imported rows and cached rows share one timeline.
     func offlinePlaylistTracks() -> [LibraryTrack] {
-        // A playlist entry can still point at a track whose row was deleted.
-        // Reading `trackId` on that instance traps. Use only rows the store still has.
-        let stored = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
-        var liveByIdentifier: [PersistentIdentifier: LibraryTrack] = [:]
-        liveByIdentifier.reserveCapacity(stored.count)
-        for track in stored {
-            liveByIdentifier[track.persistentModelID] = track
-        }
-
+        let live = liveTracksByIdentifier()
         var byId: [String: (track: LibraryTrack, addedAt: Date)] = [:]
         for entry in importedPlaylist()?.entries ?? [] {
-            guard let track = entry.track.flatMap({ liveByIdentifier[$0.persistentModelID] }) else { continue }
+            guard let track = storedTrack(for: entry, live: live) else { continue }
             let added = entry.createdAt
             if let existing = byId[track.trackId] {
                 if added > existing.addedAt {
@@ -1350,7 +1389,7 @@ final class LibraryStore {
                 byId[track.trackId] = (track, added)
             }
         }
-        for track in stored where track.isImportedLocally && byId[track.trackId] == nil {
+        for track in live.values where track.isImportedLocally && byId[track.trackId] == nil {
             byId[track.trackId] = (track, track.updatedAt)
         }
         return byId.values
@@ -1424,14 +1463,17 @@ final class LibraryStore {
             #else
             guard let track = track(id: videoId) else { continue }
             #endif
-            if playlist.entries.contains(where: { $0.track?.trackId == videoId }) { continue }
+            if playlist.entries.contains(where: { $0.track?.persistentModelID == track.persistentModelID }) {
+                continue
+            }
             let entry = LibraryPlaylistEntry(position: playlist.entries.count, track: track, isSynced: true)
             playlist.entries.append(entry)
             changed = true
         }
 
+        let live = liveTracksByIdentifier()
         let stale = playlist.entries.filter { entry in
-            guard let id = entry.track?.trackId else { return false }
+            guard let id = storedTrack(for: entry, live: live)?.trackId else { return false }
             if isImportedLocalTrack(id) { return false }
             return !cachedIds.contains(id)
         }
@@ -1533,8 +1575,8 @@ final class LibraryStore {
             onOfflinePlaylistChanged?()
             return
         }
-        if let playlist = importedPlaylist() {
-            for entry in playlist.entries.filter({ $0.track?.trackId == trackId }) {
+        if let playlist = importedPlaylist(), let live = track(id: trackId) {
+            for entry in playlist.entries.filter({ $0.track?.persistentModelID == live.persistentModelID }) {
                 modelContext.delete(entry)
             }
             playlist.updatedAt = .now
@@ -1604,7 +1646,7 @@ final class LibraryStore {
         guard let playlist = importedPlaylist(),
               let track = track(id: trackId)
         else { return }
-        if playlist.entries.contains(where: { $0.track?.trackId == trackId }) {
+        if playlist.entries.contains(where: { $0.track?.persistentModelID == track.persistentModelID }) {
             return
         }
         let entry = LibraryPlaylistEntry(position: playlist.entries.count, track: track)
@@ -1624,8 +1666,9 @@ final class LibraryStore {
         let playlists = (try? modelContext.fetch(FetchDescriptor<LibraryPlaylist>(
             predicate: #Predicate { $0.ownerKey == ownerKey }
         ))) ?? []
+        let live = liveTracksByIdentifier()
         for playlist in playlists {
-            for entry in playlist.entries.filter({ $0.track?.trackId == trackId }) {
+            for entry in playlist.entries.filter({ storedTrack(for: $0, live: live)?.trackId == trackId }) {
                 modelContext.delete(entry)
             }
         }

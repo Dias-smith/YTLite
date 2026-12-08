@@ -42,6 +42,8 @@ final class LibrarySyncService {
         store.saveLocalOnly()
         SyncProbe.logTrace("save.local", "phase=after_push ms=\(SyncProbe.ms(since: tSave2))")
 
+        store.discardEntriesPointingAtMissingTracks()
+
         SyncProbe.logTrace("bidirectional.end", "total_ms=\(SyncProbe.ms(since: t0))")
     }
 
@@ -111,12 +113,13 @@ final class LibrarySyncService {
         var dirtyEntries: [(playlistId: String, entry: LibraryPlaylistEntry)] = []
         var tracksById: [String: LibraryTrack] = [:]
 
+        let live = store.liveTracksByIdentifier()
         for playlist in store.allPlaylists() {
             // Imported music playlist is device-local only.
             if playlist.systemType == SystemPlaylistType.imported { continue }
             let entries = playlist.entries.filter { entry in
                 guard !entry.isSynced else { return false }
-                guard let track = entry.track else { return false }
+                guard let track = store.storedTrack(for: entry, live: live) else { return false }
                 return !track.isImportedLocally && !LocalTrackID.isLocal(track.trackId)
             }
             let needsPlaylistUpsert = !playlist.isSynced
@@ -127,7 +130,7 @@ final class LibrarySyncService {
                 playlistsToUpsert.append(playlist)
             }
             for entry in entries {
-                guard let track = entry.track else { continue }
+                guard let track = store.storedTrack(for: entry, live: live) else { continue }
                 dirtyEntries.append((playlist.playlistId, entry))
                 tracksById[track.trackId] = track
             }
@@ -201,7 +204,7 @@ final class LibrarySyncService {
         if !dirtyEntries.isEmpty {
             let tE = SyncProbe.now()
             let entryRows: [(playlistId: String, trackId: String, position: Int, createdAt: Date)] = dirtyEntries.compactMap { item in
-                guard let trackId = item.entry.track?.trackId else { return nil }
+                guard let trackId = store.storedTrack(for: item.entry, live: live)?.trackId else { return nil }
                 return (
                     playlistId: item.playlistId,
                     trackId: trackId,

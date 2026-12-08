@@ -481,20 +481,21 @@ struct PlaylistDetailView: View {
 
     /// Rebuild track snapshot once — batch metadata, no per-row SwiftData hits.
     private func reloadTracks(resetOrder: Bool) {
-        let live = store?.playlist(id: playlist.playlistId) ?? playlist
-        cachedPlaylistId = live.playlistId
-        cachedName = live.name
-        cachedSystemType = live.systemType
+        let playlistModel = store?.playlist(id: playlist.playlistId) ?? playlist
+        cachedPlaylistId = playlistModel.playlistId
+        cachedName = playlistModel.name
+        cachedSystemType = playlistModel.systemType
 
         let metaById: [String: UserTrackMetadata] = {
             guard let store else { return [:] }
             return Dictionary(uniqueKeysWithValues: store.allMetadata().map { ($0.trackId, $0) })
         }()
 
-        let rows: [PlaylistDetailTrack] = live.entries.compactMap { entry in
-            guard let track = entry.track else { return nil }
+        let liveTracks = store?.liveTracksByIdentifier() ?? [:]
+        let rows: [PlaylistDetailTrack] = playlistModel.entries.compactMap { entry in
+            guard let store, let track = store.storedTrack(for: entry, live: liveTracks) else { return nil }
             let raw = track.asVideoItem
-            let item = store?.displayItem(for: raw, metaById: metaById) ?? raw
+            let item = store.displayItem(for: raw, metaById: metaById)
             return PlaylistDetailTrack(
                 trackId: track.trackId,
                 item: item,
@@ -509,7 +510,7 @@ struct PlaylistDetailView: View {
             return partial + (seconds > 0 ? seconds : 0)
         }
 
-        if let url = PlaylistCoverStorage.resolveURL(live.coverUrlOrPath) {
+        if let url = PlaylistCoverStorage.resolveURL(playlistModel.coverUrlOrPath) {
             coverURLs = [url]
         } else {
             coverURLs = Array(
