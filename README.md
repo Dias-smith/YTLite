@@ -1,6 +1,10 @@
 # Mixtube
 
-Hybrid YouTube / music-style client (repo / package ids may still say `YTLite` / `ytlite`).
+[Mixtube](https://www.ytlite.cc/) is a free music and video player for iPhone, iPad, and Mac. Save songs on a Mac and send them to iPhone on the same Wi-Fi. Those songs play offline on both.
+
+[Mixtube for Mac](https://www.ytlite.cc/mac.html) · [Send songs from Mac to iPhone](https://www.ytlite.cc/mac-to-iphone.html)
+
+Repo and package ids may still say `YTLite` / `ytlite`.
 
 | Path | Role |
 |------|------|
