@@ -1,6 +1,7 @@
 package com.ytlite.player.data.repository
 
 import com.ytlite.player.data.local.YTLiteDatabase
+import com.ytlite.player.data.local.dao.UserTrackLastPlayedDao
 import com.ytlite.player.data.local.entity.ArtistEntity
 import com.ytlite.player.data.local.entity.PlaybackHistoryEntity
 import com.ytlite.player.data.local.entity.TrackEntity
@@ -73,6 +74,10 @@ class PlaybackHistoryRepository(
                 lastPlayedAt = now,
                 progressMs = progressMs,
             ),
+        )
+        userTrackLastPlayedDao.deleteOlderThan(
+            ownerKey,
+            UserTrackLastPlayedDao.HISTORY_LIMIT - 1,
         )
         if (userId != null) {
             syncToRemote(userId, ownerKey, trackId, historyId, now, progressMs)

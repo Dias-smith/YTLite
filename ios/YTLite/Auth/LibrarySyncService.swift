@@ -402,6 +402,7 @@ final class LibrarySyncService {
                     progressMs: row.progress_ms ?? 0
                 )
             }
+            store.trimHistoryIfNeeded()
             SyncProbe.logTrace("pull.last_played.end", "rows=\(rows.count) ms=\(SyncProbe.ms(since: t0))")
         } catch {
             SyncProbe.logTrace("pull.last_played.end", "error=1 ms=\(SyncProbe.ms(since: t0))")
@@ -414,24 +415,17 @@ final class LibrarySyncService {
         let progress_ms: Int64?
     }
 
-    /// Pages past the previous 100-row cap so a full history comes down.
+    /// Newest History rows. Older plays stay on the server and are not pulled back in.
     private func fetchAllLastPlayed(client: SupabaseClient, userId: String) async throws -> [RemoteLastPlayed] {
-        let pageSize = 1000
-        var offset = 0
-        var all: [RemoteLastPlayed] = []
-        while true {
-            let page: [RemoteLastPlayed] = try await client
-                .from("user_track_last_played")
-                .select()
-                .eq("user_id", value: userId)
-                .order("last_played_at", ascending: false)
-                .range(from: offset, to: offset + pageSize - 1)
-                .execute()
-                .value
-            all.append(contentsOf: page)
-            if page.count < pageSize { return all }
-            offset += pageSize
-        }
+        let limit = LibraryStore.historyLimit
+        return try await client
+            .from("user_track_last_played")
+            .select()
+            .eq("user_id", value: userId)
+            .order("last_played_at", ascending: false)
+            .range(from: 0, to: limit - 1)
+            .execute()
+            .value
     }
 
     private func pullMetadata(into store: LibraryStore) async {

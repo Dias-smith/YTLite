@@ -35,8 +35,8 @@ interface UserTrackLastPlayedDao {
     )
     fun observeHistoryRows(ownerKey: String, limit: Int = 20): Flow<List<LibraryVideoRow>>
 
-    @Query("SELECT COUNT(*) FROM user_track_last_played WHERE ownerKey = :ownerKey")
-    fun observeHistoryCount(ownerKey: String): Flow<Int>
+    @Query("SELECT MIN(COUNT(*), :limit) FROM user_track_last_played WHERE ownerKey = :ownerKey")
+    fun observeHistoryCount(ownerKey: String, limit: Int = HISTORY_LIMIT): Flow<Int>
 
     @Query(
         """
@@ -58,9 +58,24 @@ interface UserTrackLastPlayedDao {
         LEFT JOIN user_track_metadata m ON m.ownerKey = :ownerKey AND m.trackId = t.trackId
         WHERE u.ownerKey = :ownerKey
         ORDER BY u.lastPlayedAt DESC
+        LIMIT :limit
         """,
     )
-    fun observeAllHistoryRows(ownerKey: String): Flow<List<LibraryVideoRow>>
+    fun observeAllHistoryRows(ownerKey: String, limit: Int = HISTORY_LIMIT): Flow<List<LibraryVideoRow>>
+
+    @Query(
+        """
+        DELETE FROM user_track_last_played
+        WHERE ownerKey = :ownerKey
+        AND lastPlayedAt < (
+            SELECT lastPlayedAt FROM user_track_last_played
+            WHERE ownerKey = :ownerKey
+            ORDER BY lastPlayedAt DESC
+            LIMIT 1 OFFSET :offset
+        )
+        """,
+    )
+    suspend fun deleteOlderThan(ownerKey: String, offset: Int)
 
     @Query("SELECT * FROM user_track_last_played WHERE ownerKey = :ownerKey")
     suspend fun getAllByOwner(ownerKey: String): List<UserTrackLastPlayedEntity>
@@ -76,4 +91,8 @@ interface UserTrackLastPlayedDao {
 
     @Query("UPDATE user_track_last_played SET ownerKey = :newOwnerKey WHERE ownerKey = :oldOwnerKey")
     suspend fun migrateOwnerKey(oldOwnerKey: String, newOwnerKey: String)
+
+    companion object {
+        const val HISTORY_LIMIT = 500
+    }
 }

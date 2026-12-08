@@ -14,6 +14,9 @@ final class LibraryStore {
     var onUnsubscribeChannel: ((String) -> Void)?
     /// Fired after tracks leave a playlist so an active queue from that playlist can prune itself.
     var onTracksRemovedFromPlaylist: ((String, [String]) -> Void)?
+    /// Newest songs kept on the History list. Older last-played rows are dropped.
+    static let historyLimit = 500
+
     /// Bumps when History rows change (order / progress / membership) so History UI can refresh.
     private(set) var historyEpoch: Int = 0
     /// Fired when offline-playlist membership changes so Library can refresh without a cloud sync.
@@ -35,6 +38,7 @@ final class LibraryStore {
         ensureSystemPlaylists()
         migrateLegacyPlaylistCovers()
         restoreAccountLibraryCacheIfNeeded()
+        trimHistoryIfNeeded()
     }
 
     /// Switch active bucket without deleting other owners' data.
@@ -46,6 +50,7 @@ final class LibraryStore {
         ownerKey = key
         ensureSystemPlaylists()
         restoreAccountLibraryCacheIfNeeded()
+        trimHistoryIfNeeded()
     }
 
     func ensureSystemPlaylists() {
@@ -177,6 +182,7 @@ final class LibraryStore {
         ownerKey = userKey
         deduplicateSystemPlaylists(for: userKey)
         _ = deduplicateCustomPlaylists(for: userKey)
+        trimHistoryIfNeeded(persist: false)
         try? modelContext.save()
         SyncProbe.logTrace("store.merge.end", "ms=\(SyncProbe.ms(since: t0))")
     }
@@ -458,9 +464,10 @@ final class LibraryStore {
     }
 
     /// History rows with last-played progress for the History screen.
-    /// `nil` returns every row. Pass a limit only for a bounded preview.
+    /// The list never exceeds `historyLimit`. Pass a smaller limit for a preview.
     func historyDisplayItems(limit: Int? = nil) -> [HistoryDisplayItem] {
-        let rows = lastPlayed(limit: limit)
+        let capped = min(limit ?? Self.historyLimit, Self.historyLimit)
+        let rows = lastPlayed(limit: capped)
         guard !rows.isEmpty else { return [] }
         let ids = rows.map(\.trackId)
         let tracksById = Dictionary(
@@ -1012,8 +1019,28 @@ final class LibraryStore {
                 )
             )
         }
+        trimHistoryIfNeeded(persist: false)
         save()
         noteHistoryChanged()
+    }
+
+    /// Drop History songs past `historyLimit`, oldest first.
+    func trimHistoryIfNeeded(persist: Bool = true) {
+        let key = ownerKey
+        var descriptor = FetchDescriptor<UserTrackLastPlayed>(
+            predicate: #Predicate { $0.ownerKey == key },
+            sortBy: [SortDescriptor(\.lastPlayedAt, order: .reverse)]
+        )
+        guard let rows = try? modelContext.fetch(descriptor),
+              rows.count > Self.historyLimit
+        else { return }
+        for row in rows.dropFirst(Self.historyLimit) {
+            modelContext.delete(row)
+        }
+        if persist {
+            save()
+            noteHistoryChanged()
+        }
     }
 
     func upsertLastPlayedRemote(

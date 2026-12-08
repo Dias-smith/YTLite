@@ -7,6 +7,7 @@ import com.ytlite.player.data.auth.SupabaseClientProvider
 import com.ytlite.player.data.auth.UserProfile
 import com.ytlite.player.data.auth.UserSession
 import com.ytlite.player.data.local.YTLiteDatabase
+import com.ytlite.player.data.local.dao.UserTrackLastPlayedDao
 import com.ytlite.player.data.local.entity.ArtistEntity
 import com.ytlite.player.data.local.entity.PlaylistEntity
 import com.ytlite.player.data.local.entity.PlaylistDisplayOrderEntity
@@ -1175,6 +1176,10 @@ class LibraryRepository(
                 userTrackLastPlayedDao.upsert(remoteEntity.copy(ownerKey = userOwnerKey))
             }
         }
+        userTrackLastPlayedDao.deleteOlderThan(
+            userOwnerKey,
+            UserTrackLastPlayedDao.HISTORY_LIMIT - 1,
+        )
 
         syncAllPlaylistsFromRemote(userId, userOwnerKey)
         pullUserTrackMetadataFromRemote(userId, userOwnerKey)
