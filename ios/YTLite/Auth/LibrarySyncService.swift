@@ -26,7 +26,8 @@ final class LibrarySyncService {
         var orphanPlaylistIds = Set(store.deduplicateCustomPlaylists())
 
         // Pull first so Library can refresh quickly; push only dirty rows after.
-        orphanPlaylistIds.formUnion(await pullRemote(into: store))
+        let playlistPull = await pullRemote(into: store)
+        orphanPlaylistIds.formUnion(playlistPull.orphans)
         orphanPlaylistIds.formUnion(store.deduplicateCustomPlaylists())
 
         let tSave1 = SyncProbe.now()
@@ -41,6 +42,10 @@ final class LibrarySyncService {
         let tSave2 = SyncProbe.now()
         store.saveLocalOnly()
         SyncProbe.logTrace("save.local", "phase=after_push ms=\(SyncProbe.ms(since: tSave2))")
+
+        if playlistPull.ready, let userId = auth.userId {
+            store.persistAccountLibraryCache(userId: userId)
+        }
 
         store.discardEntriesPointingAtMissingTracks()
 
@@ -260,27 +265,36 @@ final class LibrarySyncService {
         SyncProbe.logTrace("push.end", "total_ms=\(SyncProbe.ms(since: t0))")
     }
 
-    private func pullRemote(into store: LibraryStore) async -> [String] {
-        guard auth.supabaseClient() != nil, auth.userId != nil else { return [] }
+    private func pullRemote(into store: LibraryStore) async -> PlaylistPullOutcome {
+        guard auth.supabaseClient() != nil, auth.userId != nil else {
+            return PlaylistPullOutcome(orphans: [], ready: false)
+        }
 
         let t0 = SyncProbe.now()
         SyncProbe.logTrace("pull.begin")
 
         // Playlists first (owns the heavy track fetch); then lighter tables in parallel.
-        let playlistOrphans = await pullPlaylists(into: store)
+        let playlistPull = await pullPlaylists(into: store)
         async let lastPlayedDone: Void = pullLastPlayed(into: store)
         async let metadataDone: Void = pullMetadata(into: store)
         async let channelsDone: Void = pullSubscribedChannels(into: store)
         _ = await (lastPlayedDone, metadataDone, channelsDone)
 
         SyncProbe.logTrace("pull.end", "total_ms=\(SyncProbe.ms(since: t0))")
-        return playlistOrphans
+        return playlistPull
+    }
+
+    private struct PlaylistPullOutcome {
+        var orphans: [String]
+        var ready: Bool
     }
 
     /// Returns local playlistIds replaced by remote ids during name-based match (remote orphans).
     @discardableResult
-    func pullPlaylists(into store: LibraryStore) async -> [String] {
-        guard let client = auth.supabaseClient(), let userId = auth.userId else { return [] }
+    private func pullPlaylists(into store: LibraryStore) async -> PlaylistPullOutcome {
+        guard let client = auth.supabaseClient(), let userId = auth.userId else {
+            return PlaylistPullOutcome(orphans: [], ready: false)
+        }
         let t0 = SyncProbe.now()
         SyncProbe.logTrace("pull.playlists.begin")
         var adoptedOrphans: [String] = []
@@ -365,11 +379,11 @@ final class LibrarySyncService {
                 "pull.playlists.end",
                 "playlists=\(rows.count) targets=\(targets.count) ms=\(SyncProbe.ms(since: t0))"
             )
-            return adoptedOrphans
+            return PlaylistPullOutcome(orphans: adoptedOrphans, ready: true)
         } catch {
-            // Soft-fail
+            // Soft-fail. Keep the previous account cache.
             SyncProbe.logTrace("pull.playlists.end", "error=1 ms=\(SyncProbe.ms(since: t0))")
-            return adoptedOrphans
+            return PlaylistPullOutcome(orphans: adoptedOrphans, ready: false)
         }
     }
 

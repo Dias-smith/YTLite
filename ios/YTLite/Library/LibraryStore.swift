@@ -34,6 +34,7 @@ final class LibraryStore {
         migrateUnscopedRowsIfNeeded(to: ownerKey)
         ensureSystemPlaylists()
         migrateLegacyPlaylistCovers()
+        restoreAccountLibraryCacheIfNeeded()
     }
 
     /// Switch active bucket without deleting other owners' data.
@@ -44,6 +45,7 @@ final class LibraryStore {
         }
         ownerKey = key
         ensureSystemPlaylists()
+        restoreAccountLibraryCacheIfNeeded()
     }
 
     func ensureSystemPlaylists() {
@@ -1715,6 +1717,9 @@ final class LibraryStore {
             }
             modelContext.delete(playlist)
         }
+        if let userId = Self.accountUserId(from: key) {
+            AccountLibraryCache.remove(userId: userId)
+        }
 
         let history = (try? modelContext.fetch(
             FetchDescriptor<PlaybackHistoryItem>(predicate: #Predicate { $0.ownerKey == key })
@@ -1914,6 +1919,183 @@ final class LibraryStore {
         if changed {
             PlaybackSessionStore.save(snapshot)
         }
+    }
+
+    /// Write the signed-in account's playlists and their songs after a successful sync.
+    func persistAccountLibraryCache(userId: String) {
+        guard Self.accountUserId(from: ownerKey) == userId.lowercased() else { return }
+        AccountLibraryCache.save(makeAccountLibraryCache(), userId: userId)
+    }
+
+    private func restoreAccountLibraryCacheIfNeeded() {
+        guard let userId = Self.accountUserId(from: ownerKey) else { return }
+        guard !hasAccountPlaylistContent() else { return }
+        guard let snapshot = AccountLibraryCache.load(userId: userId) else { return }
+        applyAccountLibraryCache(snapshot)
+    }
+
+    private static func accountUserId(from ownerKey: String) -> String? {
+        let prefix = "user:"
+        guard ownerKey.hasPrefix(prefix) else { return nil }
+        let id = String(ownerKey.dropFirst(prefix.count))
+        return id.isEmpty ? nil : id
+    }
+
+    /// Liked songs or any custom playlist. Imported files stay on device and do not count.
+    private func hasAccountPlaylistContent() -> Bool {
+        for playlist in fetchPlaylists(ownerKey: ownerKey) {
+            if playlist.systemType == SystemPlaylistType.imported { continue }
+            if playlist.systemType == nil { return true }
+            if !playlist.entries.isEmpty { return true }
+        }
+        return false
+    }
+
+    private func makeAccountLibraryCache() -> AccountLibraryCache {
+        let live = liveTracksByIdentifier()
+        let playlists = fetchPlaylists(ownerKey: ownerKey).compactMap { playlist -> AccountLibraryCache.Playlist? in
+            if playlist.systemType == SystemPlaylistType.imported { return nil }
+            let tracks = playlist.entries.compactMap { entry -> AccountLibraryCache.Track? in
+                guard let track = storedTrack(for: entry, live: live) else { return nil }
+                return AccountLibraryCache.Track(
+                    trackId: track.trackId,
+                    title: track.title,
+                    artist: track.primaryArtistName,
+                    durationSeconds: track.durationSeconds,
+                    durationText: track.durationText,
+                    thumbnailURL: track.thumbnailURLString,
+                    position: entry.position,
+                    addedAt: entry.createdAt
+                )
+            }.sorted { $0.position < $1.position }
+            return AccountLibraryCache.Playlist(
+                playlistId: playlist.playlistId,
+                name: playlist.name,
+                coverUrlOrPath: playlist.coverUrlOrPath,
+                descriptionText: playlist.descriptionText,
+                systemType: playlist.systemType,
+                isPinned: playlist.isPinned,
+                createdAt: playlist.createdAt,
+                updatedAt: playlist.updatedAt,
+                tracks: tracks
+            )
+        }
+        return AccountLibraryCache(savedAt: Date(), playlists: playlists)
+    }
+
+    private func applyAccountLibraryCache(_ cache: AccountLibraryCache) {
+        for cached in cache.playlists {
+            if cached.systemType == SystemPlaylistType.imported { continue }
+            let playlist = ownedPlaylist(for: cached) ?? insertCachedPlaylist(cached)
+            playlist.name = cached.name
+            if playlist.coverUrlOrPath == nil {
+                playlist.coverUrlOrPath = cached.coverUrlOrPath
+            }
+            playlist.descriptionText = cached.descriptionText
+            playlist.isPinned = cached.isPinned
+            playlist.isSynced = true
+            for track in cached.tracks.sorted(by: { $0.position < $1.position }) {
+                let item = VideoItem(
+                    videoId: track.trackId,
+                    title: track.title,
+                    channelName: track.artist ?? "",
+                    thumbnailURL: track.thumbnailURL.flatMap(URL.init(string:)),
+                    durationText: track.durationText
+                )
+                _ = upsertTrack(from: item, durationSeconds: track.durationSeconds)
+                add(item: item, to: playlist, persist: false, markDirty: false)
+            }
+        }
+        saveLocalOnly()
+    }
+
+    private func ownedPlaylist(for cached: AccountLibraryCache.Playlist) -> LibraryPlaylist? {
+        if let system = cached.systemType, let existing = fetchPlaylist(systemType: system) {
+            return existing
+        }
+        return fetchPlaylists(ownerKey: ownerKey).first { $0.playlistId == cached.playlistId }
+    }
+
+    private func insertCachedPlaylist(_ cached: AccountLibraryCache.Playlist) -> LibraryPlaylist {
+        let playlist = LibraryPlaylist(
+            ownerKey: ownerKey,
+            playlistId: cached.playlistId,
+            name: cached.name,
+            coverUrlOrPath: cached.coverUrlOrPath,
+            descriptionText: cached.descriptionText,
+            systemType: cached.systemType,
+            isPinned: cached.isPinned,
+            isSynced: true,
+            createdAt: cached.createdAt,
+            updatedAt: cached.updatedAt
+        )
+        modelContext.insert(playlist)
+        return playlist
+    }
+}
+
+/// Last successful sync for one signed-in account. Survives an offline launch.
+private struct AccountLibraryCache: Codable {
+    var savedAt: Date
+    var playlists: [Playlist]
+
+    struct Playlist: Codable {
+        var playlistId: String
+        var name: String
+        var coverUrlOrPath: String?
+        var descriptionText: String?
+        var systemType: String?
+        var isPinned: Bool
+        var createdAt: Date?
+        var updatedAt: Date
+        var tracks: [Track]
+    }
+
+    struct Track: Codable {
+        var trackId: String
+        var title: String
+        var artist: String?
+        var durationSeconds: Int
+        var durationText: String?
+        var thumbnailURL: String?
+        var position: Int
+        var addedAt: Date
+    }
+
+    static func save(_ cache: AccountLibraryCache, userId: String) {
+        guard let url = fileURL(userId: userId) else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(cache) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func load(userId: String) -> AccountLibraryCache? {
+        guard let url = fileURL(userId: userId),
+              let data = try? Data(contentsOf: url)
+        else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(AccountLibraryCache.self, from: data)
+    }
+
+    static func remove(userId: String) {
+        guard let url = fileURL(userId: userId) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private static func fileURL(userId: String) -> URL? {
+        let safe = userId.lowercased()
+        guard !safe.isEmpty, safe.allSatisfy({ $0.isHexDigit || $0 == "-" }) else { return nil }
+        let directory = cacheDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("\(safe).json")
+    }
+
+    private static func cacheDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL.applicationSupportDirectory
+        return base.appendingPathComponent("MixtubeLibrary/account-cache", isDirectory: true)
     }
 }
 

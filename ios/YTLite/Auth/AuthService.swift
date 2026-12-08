@@ -190,6 +190,10 @@ final class AuthService: ObservableObject {
             return
         }
         client = SupabaseClient(supabaseURL: url, supabaseKey: config.supabaseAnonKey)
+        if let cached = client?.auth.currentSession {
+            session = cached
+            hasResolvedSession = true
+        }
         Task { await refreshSession() }
     }
 
@@ -202,10 +206,13 @@ final class AuthService: ObservableObject {
             hasResolvedSession = true
             return
         }
+        let kept = session ?? client.auth.currentSession
         do {
             session = try await client.auth.session
         } catch {
-            session = nil
+            if session == nil {
+                session = kept
+            }
         }
         hasResolvedSession = true
     }
