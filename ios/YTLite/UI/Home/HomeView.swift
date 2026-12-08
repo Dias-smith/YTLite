@@ -357,6 +357,7 @@ final class HomeViewModel: ObservableObject {
         Self.migrateAlbumsChipSourceIfNeeded()
         Self.migratePodcastsChipSourceIfNeeded()
         Self.migrateChartsChipSourceIfNeeded()
+        Self.migrateTrendingChipSourceIfNeeded()
         applyStoredFeed(for: selectedCategoryId)
         refreshIfNeeded()
         refreshDynamicChipsIfNeeded()
@@ -383,6 +384,14 @@ final class HomeViewModel: ObservableObject {
         let key = "home.charts.source.music_charts.v1"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         HomeFeedStore.clearCategory("charts")
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    /// Trending used the global most-popular chart. Drop that list once so the localized page can load.
+    private static func migrateTrendingChipSourceIfNeeded() {
+        let key = "home.trending.source.locale.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        HomeFeedStore.clearCategory("trending")
         UserDefaults.standard.set(true, forKey: key)
     }
 

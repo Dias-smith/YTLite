@@ -1052,8 +1052,40 @@ enum InnerTubeClient {
         return collected
     }
 
-    /// Music videos that are most popular right now in the content region.
+    /// Songs trending now for the app language (`hl`) and content region (`gl`).
     static func fetchTrendingMusic() async throws -> [VideoItem] {
+        if let songs = try? await fetchLocalizedTrendingMusic(), !songs.isEmpty {
+            return songs
+        }
+        return try await fetchMostPopularMusicVideos()
+    }
+
+    /// YouTube Music explore shelf, then the Music tab of Trending. Both use `hl` and `gl`.
+    private static func fetchLocalizedTrendingMusic() async throws -> [VideoItem] {
+        let explore = try await browseMusic(browseId: "FEmusic_explore")
+        nonisolated(unsafe) let explorePayload = explore
+        let fromExplore = await parseOffMain {
+            VideoJSONParser.parseTrendingMusicShelf(from: explorePayload)
+        }
+        if !fromExplore.isEmpty {
+            return fromExplore
+        }
+
+        let body: [String: Any] = [
+            "context": clientContext(),
+            "browseId": "FEtrending",
+            // Music tab of Trending. The page is built for this request's hl/gl.
+            "params": "4gINGgt5dG1hX2NoYXJ0cw==",
+        ]
+        let trending = try await postJSON(url: browseURL, body: body, label: "trending_music")
+        nonisolated(unsafe) let trendingPayload = trending
+        return await parseOffMain {
+            VideoJSONParser.parseVideos(from: trendingPayload)
+        }
+    }
+
+    /// Data API most-popular music videos. Region only; used when the localized page is empty.
+    private static func fetchMostPopularMusicVideos() async throws -> [VideoItem] {
         let apiKey = CatalogConstants.hotKeywordsApiKey
         guard !apiKey.isEmpty else { return [] }
         let region = CatalogConstants.gl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "US"
@@ -1798,6 +1830,35 @@ enum VideoJSONParser {
         var chosen = songShelves.first ?? shelves.first ?? MusicChartShelf(songs: [], playlistId: nil)
         chosen.playlists = chartPlaylists(from: root)
         return chosen
+    }
+
+    /// Explore shelf whose title is the localized “trending” row, not a generic carousel.
+    static func parseTrendingMusicShelf(from root: Any) -> [VideoItem] {
+        var match: [VideoItem] = []
+        walk(root, limit: 20_000) { dict in
+            guard match.isEmpty else { return }
+            let shelf = (dict["musicCarouselShelfRenderer"] as? [String: Any])
+                ?? (dict["musicShelfRenderer"] as? [String: Any])
+            guard let shelf else { return }
+            guard isTrendingShelf(shelfTitle(shelf)) else { return }
+            let songs = songsInMusicShelf(shelf)
+            if !songs.isEmpty {
+                match = songs
+            }
+        }
+        return match
+    }
+
+    private static func isTrendingShelf(_ title: String) -> Bool {
+        let value = title.lowercased()
+        if value.contains("new release") || value.contains("新发行") || value.contains("新發行") {
+            return false
+        }
+        let keys = [
+            "trending", "热门", "熱門", "趋势", "趨勢", "急上昇", "인기",
+            "tendencias", "tendances", "em alta", "爆红", "爆紅",
+        ]
+        return keys.contains { value.contains($0) }
     }
 
     /// Chart cards such as "Top 100 Music Videos", best match first.
