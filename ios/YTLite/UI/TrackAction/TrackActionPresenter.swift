@@ -29,6 +29,7 @@ final class TrackActionPresenter: ObservableObject {
         canRemoveFromPlaylist: Bool = false,
         canRemoveFromQueue: Bool = false,
         canDeleteFromLibrary: Bool = false,
+        canRemoveOffline: Bool = false,
         canRemoveFromHistory: Bool = false
     ) {
         present(
@@ -38,6 +39,7 @@ final class TrackActionPresenter: ObservableObject {
                 canRemoveFromPlaylist: canRemoveFromPlaylist,
                 canRemoveFromQueue: canRemoveFromQueue,
                 canDeleteFromLibrary: canDeleteFromLibrary,
+                canRemoveOffline: canRemoveOffline,
                 canRemoveFromHistory: canRemoveFromHistory
             )
         )
@@ -81,6 +83,7 @@ final class TrackActionPresenter: ObservableObject {
             canRemoveFromPlaylist: current.canRemoveFromPlaylist,
             canRemoveFromQueue: current.canRemoveFromQueue,
             canDeleteFromLibrary: current.canDeleteFromLibrary,
+            canRemoveOffline: current.canRemoveOffline,
             canRemoveFromHistory: current.canRemoveFromHistory
         )
     }

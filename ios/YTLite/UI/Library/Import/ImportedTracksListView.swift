@@ -385,7 +385,7 @@ struct ImportedTracksListView: View {
                     isLive: entry.item.isLive
                 ) {
                     Button {
-                        trackActions.present(item: entry.item, canDeleteFromLibrary: true)
+                        trackActions.present(item: entry.item, canRemoveOffline: true)
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 16, weight: .semibold))
@@ -448,12 +448,15 @@ struct ImportedTracksListView: View {
 
     private func deleteSelected() {
         guard let store else { return }
-        for id in selectedIds {
-            store.removeFromOfflinePlaylist(trackId: id)
-        }
+        let ids = Array(selectedIds)
         exitSelectionMode()
-        reload()
-        trackActions.notifyListsChanged()
+        Task {
+            for id in ids {
+                await store.removeFromOfflinePlaylist(trackId: id)
+            }
+            reload()
+            trackActions.notifyListsChanged()
+        }
     }
 
     private func reload() {

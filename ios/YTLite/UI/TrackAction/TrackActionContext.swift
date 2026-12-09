@@ -16,6 +16,8 @@ struct TrackActionContext: Identifiable, Equatable, Sendable {
     let canRemoveFromQueue: Bool
     /// When true (Library Songs), show Delete from library.
     let canDeleteFromLibrary: Bool
+    /// When true (Offline), drop the offline file and leave playlist songs in place.
+    let canRemoveOffline: Bool
     /// When true (History detail), show Remove from history.
     let canRemoveFromHistory: Bool
 
@@ -29,6 +31,7 @@ struct TrackActionContext: Identifiable, Equatable, Sendable {
         canRemoveFromPlaylist: Bool = false,
         canRemoveFromQueue: Bool = false,
         canDeleteFromLibrary: Bool = false,
+        canRemoveOffline: Bool = false,
         canRemoveFromHistory: Bool = false
     ) {
         self.videoId = videoId
@@ -40,6 +43,7 @@ struct TrackActionContext: Identifiable, Equatable, Sendable {
         self.canRemoveFromPlaylist = canRemoveFromPlaylist
         self.canRemoveFromQueue = canRemoveFromQueue
         self.canDeleteFromLibrary = canDeleteFromLibrary
+        self.canRemoveOffline = canRemoveOffline
         self.canRemoveFromHistory = canRemoveFromHistory
     }
 
@@ -49,6 +53,7 @@ struct TrackActionContext: Identifiable, Equatable, Sendable {
         canRemoveFromPlaylist: Bool = false,
         canRemoveFromQueue: Bool = false,
         canDeleteFromLibrary: Bool = false,
+        canRemoveOffline: Bool = false,
         canRemoveFromHistory: Bool = false
     ) {
         self.init(
@@ -61,6 +66,7 @@ struct TrackActionContext: Identifiable, Equatable, Sendable {
             canRemoveFromPlaylist: canRemoveFromPlaylist,
             canRemoveFromQueue: canRemoveFromQueue,
             canDeleteFromLibrary: canDeleteFromLibrary,
+            canRemoveOffline: canRemoveOffline,
             canRemoveFromHistory: canRemoveFromHistory
         )
     }

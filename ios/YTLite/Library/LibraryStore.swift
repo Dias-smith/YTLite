@@ -1409,6 +1409,7 @@ final class LibraryStore {
         var byId: [String: (track: LibraryTrack, addedAt: Date)] = [:]
         for entry in importedPlaylist()?.entries ?? [] {
             guard let track = storedTrack(for: entry, live: live) else { continue }
+            if track.isImportedLocally, !hasLocalImportFile(track) { continue }
             let added = entry.createdAt
             if let existing = byId[track.trackId] {
                 if added > existing.addedAt {
@@ -1419,6 +1420,7 @@ final class LibraryStore {
             }
         }
         for track in live.values where track.isImportedLocally && byId[track.trackId] == nil {
+            guard hasLocalImportFile(track) else { continue }
             byId[track.trackId] = (track, track.updatedAt)
         }
         return byId.values
@@ -1597,25 +1599,67 @@ final class LibraryStore {
     }
     #endif
 
-    /// Removes an offline-playlist row. Imported files are deleted; cached streams only lose the cache copy.
-    func removeFromOfflinePlaylist(trackId: String) {
-        if isImportedLocalTrack(trackId) {
-            removeImportedTrack(trackId: trackId)
-            onOfflinePlaylistChanged?()
-            return
-        }
-        if let playlist = importedPlaylist(), let live = track(id: trackId) {
-            for entry in playlist.entries.filter({ $0.track?.persistentModelID == live.persistentModelID }) {
-                modelContext.delete(entry)
+    /// Drops the offline copy only. Songs stay in Liked and every other playlist.
+    func removeFromOfflinePlaylist(trackId: String) async {
+        let id = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return }
+        let row = track(id: id)
+        let keptInPlaylist = playlistMemberships(of: id)
+            .contains { $0.systemType != SystemPlaylistType.imported }
+        detachFromImportedPlaylist(row: row)
+        var deletedCatalogRow = false
+        if let row, isImportedLocalTrack(id) {
+            LocalMediaStore.shared.remove(trackId: id)
+            if keptInPlaylist {
+                row.localRelativePath = nil
+                row.contentHash = nil
+                if row.remoteURI?.hasPrefix("mac-cache:") == true {
+                    row.remoteURI = nil
+                }
+                row.updatedAt = .now
+            } else {
+                modelContext.delete(row)
+                deletedCatalogRow = true
             }
-            playlist.updatedAt = .now
-            playlist.isSynced = true
-            saveLocalOnly()
         }
-        offlineCachedBytes.removeValue(forKey: trackId)
-        clearCachedCoverReference(trackId: trackId)
+        offlineCachedBytes.removeValue(forKey: id)
+        if !deletedCatalogRow {
+            clearCachedCoverReference(trackId: id)
+        }
+        saveLocalOnly()
+        await PlaybackMediaStore.shared.remove(videoId: id)
         onOfflinePlaylistChanged?()
-        Task { await PlaybackMediaStore.shared.remove(videoId: trackId) }
+    }
+
+    private func hasLocalImportFile(_ track: LibraryTrack) -> Bool {
+        LocalMediaStore.shared.audioURL(
+            trackId: track.trackId,
+            relativePath: track.localRelativePath
+        ) != nil
+    }
+
+    /// Playlists other than Offline that still contain this song.
+    private func playlistMemberships(of trackId: String) -> [LibraryPlaylist] {
+        guard track(id: trackId) != nil else { return [] }
+        let live = liveTracksByIdentifier()
+        return fetchPlaylists(ownerKey: ownerKey).filter { playlist in
+            playlist.entries.contains { storedTrack(for: $0, live: live)?.trackId == trackId }
+        }
+    }
+
+    private func detachFromImportedPlaylist(row: LibraryTrack?) {
+        guard let playlist = importedPlaylist(), let row else { return }
+        let doomed = playlist.entries.filter { $0.track?.persistentModelID == row.persistentModelID }
+        guard !doomed.isEmpty else { return }
+        for entry in doomed {
+            modelContext.delete(entry)
+        }
+        let remaining = playlist.entries.filter { !$0.isDeleted }
+        for (index, entry) in remaining.sorted(by: { $0.position < $1.position }).enumerated() {
+            entry.position = index
+        }
+        playlist.updatedAt = .now
+        playlist.isSynced = true
     }
 
     private func isImportedLocalTrack(_ id: String) -> Bool {

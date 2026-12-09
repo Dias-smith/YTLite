@@ -446,13 +446,14 @@ struct SongSubtitleLine: View {
     var fillsWidth: Bool = false
 
     @Environment(\.libraryStore) private var libraryStore
+    @EnvironmentObject private var appModel: AppModel
     #if targetEnvironment(macCatalyst)
     @ObservedObject private var cachedMedia = MacCachedMediaIndex.shared
     #endif
     @State private var importedLocally = false
 
     private var showsAirplane: Bool {
-        if LocalTrackID.isLocal(videoId) || importedLocally { return true }
+        if importedLocally { return true }
         #if targetEnvironment(macCatalyst)
         if cachedMedia.videoIds.contains(videoId) { return true }
         #endif
@@ -481,19 +482,27 @@ struct SongSubtitleLine: View {
                 }
             }
         }
-        .task(id: videoId) {
-            if LocalTrackID.isLocal(videoId) {
-                importedLocally = true
-                return
-            }
-            importedLocally = false
-            #if targetEnvironment(macCatalyst)
-            if cachedMedia.videoIds.contains(videoId) { return }
-            #endif
-            let imported = libraryStore?.track(id: videoId)?.isImportedLocally == true
+        .task(id: "\(videoId)#\(appModel.libraryRevision)") {
+            let offline = Self.canPlayFromLocalFile(videoId: videoId, store: libraryStore)
             guard !Task.isCancelled else { return }
-            importedLocally = imported
+            importedLocally = offline
         }
+    }
+
+    /// True only while a local file for this song is still on disk.
+    private static func canPlayFromLocalFile(videoId: String, store: LibraryStore?) -> Bool {
+        guard let store, !videoId.isEmpty else { return false }
+        if let track = store.track(id: videoId),
+           LocalMediaStore.shared.audioURL(trackId: videoId, relativePath: track.localRelativePath) != nil {
+            return true
+        }
+        guard !LocalTrackID.isLocal(videoId),
+              let transferred = store.importedTrack(remoteURI: "mac-cache:\(videoId)")
+        else { return false }
+        return LocalMediaStore.shared.audioURL(
+            trackId: transferred.trackId,
+            relativePath: transferred.localRelativePath
+        ) != nil
     }
 }
 

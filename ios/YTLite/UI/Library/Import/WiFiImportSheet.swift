@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage.CIFilterBuiltins
 import Network
+import ObjectiveC
 import SwiftUI
 import UIKit
 
@@ -729,6 +730,607 @@ private enum MacSendSort: String, CaseIterable, Identifiable {
         )
     }
 }
+
+/// Songs the phone just asked this Mac to download and send back.
+@MainActor
+final class MacPhoneSyncBoard: ObservableObject {
+    static let shared = MacPhoneSyncBoard()
+
+    struct Row: Identifiable, Equatable {
+        let videoId: String
+        var title: String
+        var artist: String
+        var id: String { videoId }
+    }
+
+    @Published private(set) var rows: [Row] = []
+    @Published private(set) var downloaded: Set<String> = []
+    @Published private(set) var failed: Set<String> = []
+    @Published private(set) var syncFractions: [String: Double] = [:]
+
+    private init() {}
+
+    func present(_ requests: [MacCacheDownloadRequest], ready: Set<String>) {
+        rows = requests.map { request in
+            let title = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Row(
+                videoId: request.videoId,
+                title: title.isEmpty ? request.videoId : title,
+                artist: request.artist
+            )
+        }
+        downloaded = ready
+        failed = []
+        syncFractions = [:]
+        MacPhoneSyncPanel.show()
+    }
+
+    func noteDownloaded(_ videoId: String) {
+        guard rows.contains(where: { $0.videoId == videoId }) else { return }
+        var done = downloaded
+        done.insert(videoId)
+        downloaded = done
+        var broken = failed
+        broken.remove(videoId)
+        failed = broken
+    }
+
+    func noteDownloadFailed(_ videoId: String) {
+        guard rows.contains(where: { $0.videoId == videoId }), !downloaded.contains(videoId) else { return }
+        var broken = failed
+        broken.insert(videoId)
+        failed = broken
+    }
+
+    func noteSyncProgress(videoId: String, sent: Int64, total: Int64) {
+        guard rows.contains(where: { $0.videoId == videoId }), total > 0 else { return }
+        let fraction = min(1, Double(sent) / Double(total))
+        guard fraction > (syncFractions[videoId] ?? 0) else { return }
+        var next = syncFractions
+        next[videoId] = fraction
+        syncFractions = next
+    }
+
+    func noteTransferred(_ videoId: String) {
+        guard rows.contains(where: { $0.videoId == videoId }) else { return }
+        var next = syncFractions
+        next[videoId] = 1
+        syncFractions = next
+    }
+}
+
+/// Close control for the sync panel. A private nested type is not visible to AppKit actions.
+final class MacPhoneSyncChromeTarget: NSObject {
+    @objc func closePanel(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            MacPhoneSyncPanel.dismiss()
+        }
+    }
+}
+
+/// Small floating panel drawn with AppKit. A SwiftUI view cannot be moved into its own Mac window here.
+@MainActor
+enum MacPhoneSyncPanel {
+    private static var panel: NSObject?
+    private static var document: NSObject?
+    private static var scrollView: NSObject?
+    private static var cards: [String: Card] = [:]
+    private static var renderedIDs: [String] = []
+    private static var renderedWidth: CGFloat = 0
+    private static var timer: Timer?
+    private static let chromeTarget = MacPhoneSyncChromeTarget()
+    private static let headerHeight: CGFloat = 56
+    private static let cardHeight: CGFloat = 148
+    private static let cardGap: CGFloat = 10
+
+    private struct Card {
+        let box: NSObject
+        let downloadFill: NSObject
+        let syncFill: NSObject
+        let downloadPercent: NSObject
+        let syncPercent: NSObject
+        let barWidth: CGFloat
+    }
+
+    static func show() {
+        if panel == nil {
+            guard let created = makePanel() else {
+                MacCacheProbe.log("sync-window", "panel=missing")
+                return
+            }
+            panel = created
+        }
+        refresh()
+        panel?.perform(NSSelectorFromString("makeKeyAndOrderFront:"), with: nil)
+        if let panel {
+            for kind: UInt in 0...2 {
+                hideStandardButton(kind, of: panel)
+            }
+        }
+        startTimer()
+    }
+
+    /// Hides the list. Downloads already running on the Mac keep going.
+    static func dismiss() {
+        timer?.invalidate()
+        timer = nil
+        panel?.perform(NSSelectorFromString("orderOut:"), with: nil)
+    }
+
+    private static func makePanel() -> NSObject? {
+        let size = CGSize(width: 420, height: 560)
+        guard let panel = allocatePanel(size: size),
+              let root = view(className: "NSView", frame: CGRect(origin: .zero, size: size)),
+              let header = view(className: "NSView", frame: CGRect(x: 0, y: size.height - headerHeight, width: size.width, height: headerHeight)),
+              let close = makeCloseButton(),
+              let scroll = makeScroll(width: size.width, height: size.height - headerHeight)
+        else { return nil }
+        let title = label(
+            L("import.mac.sync_window"),
+            size: 17,
+            weight: 0.3,
+            color: ThemeRuntime.activePalette.onSurface
+        )
+        document = scroll.document
+        scrollView = scroll.scroll
+        paint(root, ThemeRuntime.activePalette.background)
+        setAutoresizing(18, of: root)
+        setAutoresizing(34, of: header)
+        place(title, in: header, frame: CGRect(x: 20, y: 17, width: size.width - 88, height: 22))
+        setAutoresizing(2, of: title)
+        place(close, in: header, frame: CGRect(x: size.width - 48, y: 14, width: 28, height: 28))
+        setAutoresizing(1, of: close)
+        root.perform(NSSelectorFromString("addSubview:"), with: header)
+        root.perform(NSSelectorFromString("addSubview:"), with: scroll.scroll)
+        panel.setValue(root, forKey: "contentView")
+        panel.setValue(false, forKey: "hidesOnDeactivate")
+        panel.setValue(false, forKey: "floatingPanel")
+        panel.setValue(false, forKey: "releasedWhenClosed")
+        panel.setValue(true, forKey: "movableByWindowBackground")
+        panel.setValue("", forKey: "title")
+        setInt(1, "setTitleVisibility:", of: panel)
+        setInt(1, "setTitlebarSeparatorStyle:", of: panel)
+        panel.setValue(true, forKey: "titlebarAppearsTransparent")
+        if let background = nsColor(ThemeRuntime.activePalette.background) {
+            panel.setValue(background, forKey: "backgroundColor")
+        }
+        if let appearance = windowAppearance(dark: ThemeRuntime.activePalette.appearance == .dark) {
+            panel.setValue(appearance, forKey: "appearance")
+        }
+        for kind: UInt in 0...2 {
+            hideStandardButton(kind, of: panel)
+        }
+        // Floating, and not allowed to become a fullscreen window.
+        setInt(3, "setLevel:", of: panel)
+        setUInt(512, "setCollectionBehavior:", of: panel)
+        setSize(CGSize(width: 360, height: 280), "setContentMinSize:", of: panel)
+        setSize(CGSize(width: 360, height: 280), "setMinSize:", of: panel)
+        panel.perform(NSSelectorFromString("center"))
+        return panel
+    }
+
+    private static func allocatePanel(size: CGSize) -> NSObject? {
+        guard let cls = NSClassFromString("NSPanel") as? NSObject.Type else { return nil }
+        guard let allocated = cls.perform(NSSelectorFromString("alloc"))?.takeRetainedValue() as? NSObject else {
+            return nil
+        }
+        let selector = NSSelectorFromString("initWithContentRect:styleMask:backing:defer:")
+        typealias InitIMP = @convention(c) (AnyObject, Selector, CGRect, UInt, UInt, Bool) -> AnyObject?
+        let function = unsafeBitCast(allocated.method(for: selector), to: InitIMP.self)
+        // Titled, closable, resizable, full-size content, buffered.
+        // Traffic lights are hidden; the header is drawn in-app.
+        let style: UInt = 1 | 2 | 8 | (1 << 15)
+        return function(allocated, selector, CGRect(origin: .zero, size: size), style, 2, false) as? NSObject
+    }
+
+    private static func hideStandardButton(_ kind: UInt, of window: NSObject) {
+        let selector = NSSelectorFromString("standardWindowButton:")
+        guard window.responds(to: selector) else { return }
+        typealias ButtonIMP = @convention(c) (AnyObject, Selector, UInt) -> AnyObject?
+        let function = unsafeBitCast(window.method(for: selector), to: ButtonIMP.self)
+        guard let button = function(window, selector, kind) as? NSObject else { return }
+        button.setValue(true, forKey: "hidden")
+    }
+
+    private static func makeScroll(width: CGFloat, height: CGFloat) -> (scroll: NSObject, document: NSObject)? {
+        guard let scroll = view(className: "NSScrollView", frame: CGRect(x: 0, y: 0, width: width, height: height)),
+              let document = view(className: "NSView", frame: CGRect(x: 0, y: 0, width: width, height: height))
+        else { return nil }
+        let background = ThemeRuntime.activePalette.background
+        setBool(true, "setHasVerticalScroller:", of: scroll)
+        setBool(false, "setHasHorizontalScroller:", of: scroll)
+        setBool(true, "setAutohidesScrollers:", of: scroll)
+        setInt(0, "setBorderType:", of: scroll)
+        setInt(1, "setScrollerStyle:", of: scroll)
+        setAutoresizing(18, of: scroll)
+        if let color = nsColor(background) {
+            setBool(true, "setDrawsBackground:", of: scroll)
+            scroll.setValue(color, forKey: "backgroundColor")
+            if let clip = scroll.value(forKey: "contentView") as? NSObject {
+                clip.setValue(color, forKey: "backgroundColor")
+            }
+        }
+        paint(document, background)
+        scroll.perform(NSSelectorFromString("setDocumentView:"), with: document)
+        return (scroll, document)
+    }
+
+    private static func makeCloseButton() -> NSObject? {
+        guard let button = view(className: "NSButton", frame: CGRect(x: 0, y: 0, width: 28, height: 28)) else { return nil }
+        setInt(5, "setButtonType:", of: button)
+        setBool(false, "setBordered:", of: button)
+        button.setValue("", forKey: "title")
+        paint(button, ThemeRuntime.activePalette.surfaceVariant, radius: 14)
+        if let image = symbol("xmark", pointSize: 11, weight: 0.4) {
+            image.setValue(true, forKey: "template")
+            button.setValue(image, forKey: "image")
+            setInt(1, "setImagePosition:", of: button)
+            if let tint = nsColor(ThemeRuntime.activePalette.onSurface) {
+                button.setValue(tint, forKey: "contentTintColor")
+            }
+        } else {
+            button.setValue("×", forKey: "title")
+            if let font = font(size: 14, weight: 0.4) {
+                button.setValue(font, forKey: "font")
+            }
+        }
+        let action = NSSelectorFromString("closePanel:")
+        let setAction = NSSelectorFromString("setAction:")
+        let setTarget = NSSelectorFromString("setTarget:")
+        if button.responds(to: setAction) {
+            typealias SetAction = @convention(c) (AnyObject, Selector, Selector) -> Void
+            unsafeBitCast(button.method(for: setAction), to: SetAction.self)(button, setAction, action)
+        }
+        if button.responds(to: setTarget) {
+            typealias SetTarget = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+            unsafeBitCast(button.method(for: setTarget), to: SetTarget.self)(button, setTarget, chromeTarget)
+        }
+        button.setValue(L("common.close"), forKey: "toolTip")
+        return button
+    }
+
+    private static func startTimer() {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 0.25, repeats: true) { _ in
+            MainActor.assumeIsolated { refresh() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private static func refresh() {
+        let rows = MacPhoneSyncBoard.shared.rows
+        let ids = rows.map(\.videoId)
+        let width = contentWidth()
+        if ids != renderedIDs || abs(width - renderedWidth) > 1 {
+            rebuild(rows, width: width, resetScroll: ids != renderedIDs)
+            renderedIDs = ids
+            renderedWidth = width
+        }
+        let cache = MacCachedMediaIndex.shared
+        let board = MacPhoneSyncBoard.shared
+        for row in rows {
+            guard let card = cards[row.videoId] else { continue }
+            let download = downloadFraction(row.videoId, board: board, cache: cache)
+            let sync = min(1, max(0, board.syncFractions[row.videoId] ?? 0))
+            setFill(card.downloadFill, fraction: download, width: card.barWidth)
+            setFill(card.syncFill, fraction: sync, width: card.barWidth)
+            card.downloadPercent.setValue(percent(download), forKey: "stringValue")
+            card.syncPercent.setValue(percent(sync), forKey: "stringValue")
+        }
+    }
+
+    private static func downloadFraction(
+        _ videoId: String,
+        board: MacPhoneSyncBoard,
+        cache: MacCachedMediaIndex
+    ) -> Double {
+        if board.downloaded.contains(videoId) || cache.videoIds.contains(videoId) { return 1 }
+        return min(1, max(0, cache.fractions[videoId] ?? 0))
+    }
+
+    private static func contentWidth() -> CGFloat {
+        if let scrollView, let bounds = rect(scrollView.value(forKey: "bounds")), bounds.width > 1 {
+            return bounds.width
+        }
+        return max(rect(panel?.value(forKey: "frame"))?.width ?? 420, 360)
+    }
+
+    private static func rebuild(_ rows: [MacPhoneSyncBoard.Row], width: CGFloat, resetScroll: Bool) {
+        guard let document else { return }
+        let savedY = resetScroll ? nil : currentScrollY()
+        for subview in (document.value(forKey: "subviews") as? [NSObject] ?? []) {
+            subview.perform(NSSelectorFromString("removeFromSuperview"))
+        }
+        cards = [:]
+        paint(document, ThemeRuntime.activePalette.background)
+        let cardWidth = max(280, width - 32)
+        let height = CGFloat(rows.count) * (cardHeight + cardGap) + 8
+        setFrame(CGRect(x: 0, y: 0, width: width, height: max(height, 120)), of: document)
+        for (index, row) in rows.enumerated() {
+            let y = height - 8 - CGFloat(index + 1) * cardHeight - CGFloat(index) * cardGap
+            let card = makeCard(row, frame: CGRect(x: 16, y: y, width: cardWidth, height: cardHeight))
+            document.perform(NSSelectorFromString("addSubview:"), with: card.box)
+            cards[row.videoId] = card.controls
+        }
+        if let savedY {
+            scroll(to: savedY)
+        } else {
+            Self.scrollToTop()
+        }
+    }
+
+    private static func makeCard(
+        _ row: MacPhoneSyncBoard.Row,
+        frame: CGRect
+    ) -> (box: NSObject, controls: Card) {
+        let palette = ThemeRuntime.activePalette
+        let box = view(className: "NSView", frame: frame) ?? NSObject()
+        paint(box, palette.surfaceElevated, radius: 12)
+        let title = label(row.title, size: 15, weight: 0.3, color: palette.onSurface)
+        let artist = label(row.artist, size: 12, weight: 0, color: palette.onSurfaceVariant)
+        let downloadName = label(L("import.mac.download_bar"), size: 12, weight: 0, color: palette.onSurfaceVariant)
+        let downloadPercent = label("0%", size: 12, weight: 0, color: palette.onSurface, monospaced: true)
+        let syncName = label(L("import.mac.sync_action"), size: 12, weight: 0, color: palette.onSurfaceVariant)
+        let syncPercent = label("0%", size: 12, weight: 0, color: palette.onSurface, monospaced: true)
+        let barWidth = frame.width - 28
+        let downloadBar = progressTrack(width: barWidth)
+        let syncBar = progressTrack(width: barWidth)
+        place(title, in: box, frame: CGRect(x: 14, y: frame.height - 36, width: barWidth, height: 20))
+        place(artist, in: box, frame: CGRect(x: 14, y: frame.height - 54, width: barWidth, height: 16))
+        place(downloadName, in: box, frame: CGRect(x: 14, y: frame.height - 84, width: barWidth - 52, height: 16))
+        place(downloadPercent, in: box, frame: CGRect(x: frame.width - 62, y: frame.height - 84, width: 48, height: 16))
+        place(downloadBar.track, in: box, frame: CGRect(x: 14, y: frame.height - 96, width: barWidth, height: 6))
+        place(syncName, in: box, frame: CGRect(x: 14, y: frame.height - 124, width: barWidth - 52, height: 16))
+        place(syncPercent, in: box, frame: CGRect(x: frame.width - 62, y: frame.height - 124, width: 48, height: 16))
+        place(syncBar.track, in: box, frame: CGRect(x: 14, y: frame.height - 136, width: barWidth, height: 6))
+        downloadPercent.setValue(NSNumber(value: 2), forKey: "alignment")
+        syncPercent.setValue(NSNumber(value: 2), forKey: "alignment")
+        return (box, Card(
+            box: box,
+            downloadFill: downloadBar.fill,
+            syncFill: syncBar.fill,
+            downloadPercent: downloadPercent,
+            syncPercent: syncPercent,
+            barWidth: barWidth
+        ))
+    }
+
+    private static func place(_ view: NSObject, in parent: NSObject, frame: CGRect) {
+        setFrame(frame, of: view)
+        parent.perform(NSSelectorFromString("addSubview:"), with: view)
+    }
+
+    private static func scrollToTop() {
+        guard let document, let docFrame = rect(document.value(forKey: "frame")) else { return }
+        let clip = scrollView?.value(forKey: "contentView") as? NSObject
+        let clipHeight = rect(clip?.value(forKey: "bounds"))?.height
+            ?? rect(scrollView?.value(forKey: "bounds"))?.height
+            ?? 0
+        scroll(to: max(0, docFrame.height - clipHeight))
+    }
+
+    private static func currentScrollY() -> CGFloat? {
+        guard let clip = scrollView?.value(forKey: "contentView") as? NSObject,
+              let origin = rect(clip.value(forKey: "bounds"))
+        else { return nil }
+        return origin.origin.y
+    }
+
+    private static func scroll(to y: CGFloat) {
+        guard let scroll = scrollView,
+              let clip = scroll.value(forKey: "contentView") as? NSObject
+        else { return }
+        let selector = NSSelectorFromString("scrollToPoint:")
+        typealias ScrollIMP = @convention(c) (AnyObject, Selector, CGPoint) -> Void
+        guard clip.responds(to: selector) else { return }
+        let function = unsafeBitCast(clip.method(for: selector), to: ScrollIMP.self)
+        function(clip, selector, CGPoint(x: 0, y: y))
+        scroll.perform(NSSelectorFromString("reflectScrolledClipView:"), with: clip)
+    }
+
+    private static func percent(_ fraction: Double) -> String {
+        "\(Int((min(1, max(0, fraction)) * 100).rounded()))%"
+    }
+
+    private static func setFill(_ fill: NSObject, fraction: Double, width: CGFloat) {
+        guard var frame = rect(fill.value(forKey: "frame")) else { return }
+        frame.size.width = max(0, width * min(1, max(0, fraction)))
+        setFrame(frame, of: fill)
+    }
+
+    private static func progressTrack(width: CGFloat) -> (track: NSObject, fill: NSObject) {
+        let palette = ThemeRuntime.activePalette
+        let track = view(className: "NSView", frame: CGRect(x: 0, y: 0, width: width, height: 6)) ?? NSObject()
+        let fill = view(className: "NSView", frame: CGRect(x: 0, y: 0, width: 0, height: 6)) ?? NSObject()
+        paint(track, palette.surfaceVariant, radius: 3)
+        paint(fill, palette.accent, radius: 3)
+        track.perform(NSSelectorFromString("addSubview:"), with: fill)
+        return (track, fill)
+    }
+
+    private static func label(
+        _ text: String,
+        size: CGFloat,
+        weight: CGFloat,
+        color: CodableColor,
+        monospaced: Bool = false
+    ) -> NSObject {
+        let field = classObject("NSTextField")?.perform(
+            NSSelectorFromString("labelWithString:"),
+            with: text as NSString
+        )?.takeUnretainedValue() as? NSObject ?? NSObject()
+        if let font = font(size: size, weight: weight, monospaced: monospaced) {
+            field.setValue(font, forKey: "font")
+        }
+        if let textColor = nsColor(color) {
+            field.setValue(textColor, forKey: "textColor")
+        }
+        field.setValue(text, forKey: "stringValue")
+        field.setValue(false, forKey: "drawsBackground")
+        return field
+    }
+
+    private static func paint(_ view: NSObject, _ color: CodableColor, radius: CGFloat = 0) {
+        view.setValue(true, forKey: "wantsLayer")
+        guard let layer = view.value(forKey: "layer") as? NSObject,
+              let fill = nsColor(color),
+              let cg = fill.perform(NSSelectorFromString("CGColor"))?.takeUnretainedValue()
+        else { return }
+        layer.setValue(cg, forKey: "backgroundColor")
+        if radius > 0 {
+            setDouble(Double(radius), "setCornerRadius:", of: layer)
+            layer.setValue(true, forKey: "masksToBounds")
+        }
+    }
+
+    private static func nsColor(_ color: CodableColor) -> NSObject? {
+        guard let colorClass = classObject("NSColor") else { return nil }
+        let selector = NSSelectorFromString("colorWithSRGBRed:green:blue:alpha:")
+        guard let meta = object_getClass(colorClass),
+              let implementation = class_getMethodImplementation(meta, selector)
+        else { return nil }
+        typealias ColorIMP = @convention(c) (AnyObject, Selector, CGFloat, CGFloat, CGFloat, CGFloat) -> AnyObject?
+        return unsafeBitCast(implementation, to: ColorIMP.self)(
+            colorClass,
+            selector,
+            CGFloat(color.r),
+            CGFloat(color.g),
+            CGFloat(color.b),
+            CGFloat(color.a)
+        ) as? NSObject
+    }
+
+    private static func windowAppearance(dark: Bool) -> NSObject? {
+        guard let appearanceClass = classObject("NSAppearance") else { return nil }
+        let selector = NSSelectorFromString("appearanceNamed:")
+        guard let meta = object_getClass(appearanceClass),
+              let implementation = class_getMethodImplementation(meta, selector)
+        else { return nil }
+        typealias AppearanceIMP = @convention(c) (AnyObject, Selector, NSString) -> AnyObject?
+        let name = dark ? "NSAppearanceNameDarkAqua" : "NSAppearanceNameAqua"
+        return unsafeBitCast(implementation, to: AppearanceIMP.self)(
+            appearanceClass,
+            selector,
+            name as NSString
+        ) as? NSObject
+    }
+
+    private static func symbol(_ name: String, pointSize: CGFloat, weight: CGFloat) -> NSObject? {
+        guard let imageClass = classObject("NSImage") else { return nil }
+        let selector = NSSelectorFromString("imageWithSystemSymbolName:accessibilityDescription:")
+        guard let meta = object_getClass(imageClass),
+              let implementation = class_getMethodImplementation(meta, selector)
+        else { return nil }
+        typealias ImageIMP = @convention(c) (AnyObject, Selector, NSString, NSString?) -> AnyObject?
+        guard let image = unsafeBitCast(implementation, to: ImageIMP.self)(
+            imageClass,
+            selector,
+            name as NSString,
+            nil
+        ) as? NSObject else { return nil }
+        let configSelector = NSSelectorFromString("configurationWithPointSize:weight:scale:")
+        guard let configImplementation = class_getMethodImplementation(meta, configSelector) else { return image }
+        typealias ConfigIMP = @convention(c) (AnyObject, Selector, CGFloat, CGFloat, Int) -> AnyObject?
+        guard let config = unsafeBitCast(configImplementation, to: ConfigIMP.self)(
+            imageClass,
+            configSelector,
+            pointSize,
+            weight,
+            2
+        ) else { return image }
+        let apply = NSSelectorFromString("imageWithSymbolConfiguration:")
+        typealias ApplyIMP = @convention(c) (AnyObject, Selector, AnyObject) -> AnyObject?
+        guard image.responds(to: apply) else { return image }
+        return unsafeBitCast(image.method(for: apply), to: ApplyIMP.self)(image, apply, config) as? NSObject ?? image
+    }
+
+    private static func view(className: String, frame: CGRect) -> NSObject? {
+        guard let allocated = classObject(className)?.perform(NSSelectorFromString("alloc"))?.takeRetainedValue() as? NSObject
+        else { return nil }
+        let selector = NSSelectorFromString("initWithFrame:")
+        typealias InitIMP = @convention(c) (AnyObject, Selector, CGRect) -> AnyObject?
+        let function = unsafeBitCast(allocated.method(for: selector), to: InitIMP.self)
+        return function(allocated, selector, frame) as? NSObject
+    }
+
+    private static func classObject(_ name: String) -> NSObject.Type? {
+        NSClassFromString(name) as? NSObject.Type
+    }
+
+    private static func font(size: CGFloat, weight: CGFloat, monospaced: Bool = false) -> NSObject? {
+        guard let fontClass = classObject("NSFont") else { return nil }
+        let selector = NSSelectorFromString(
+            monospaced ? "monospacedDigitSystemFontOfSize:weight:" : "systemFontOfSize:weight:"
+        )
+        guard let meta = object_getClass(fontClass),
+              let implementation = class_getMethodImplementation(meta, selector)
+        else { return nil }
+        typealias FontIMP = @convention(c) (AnyObject, Selector, CGFloat, CGFloat) -> AnyObject?
+        return unsafeBitCast(implementation, to: FontIMP.self)(fontClass, selector, size, weight) as? NSObject
+    }
+
+    private static func rect(_ value: Any?) -> CGRect? {
+        if let rect = value as? CGRect { return rect }
+        guard let value = value as? NSValue else { return nil }
+        let selector = NSSelectorFromString("rectValue")
+        guard value.responds(to: selector) else { return nil }
+        typealias RectIMP = @convention(c) (AnyObject, Selector) -> CGRect
+        return unsafeBitCast(value.method(for: selector), to: RectIMP.self)(value, selector)
+    }
+
+    private static func setFrame(_ frame: CGRect, of view: NSObject) {
+        let selector = NSSelectorFromString("setFrame:")
+        guard view.responds(to: selector) else { return }
+        typealias SetterIMP = @convention(c) (AnyObject, Selector, CGRect) -> Void
+        let function = unsafeBitCast(view.method(for: selector), to: SetterIMP.self)
+        function(view, selector, frame)
+    }
+
+    private static func setSize(_ size: CGSize, _ name: String, of window: NSObject) {
+        let selector = NSSelectorFromString(name)
+        guard window.responds(to: selector) else { return }
+        typealias SetterIMP = @convention(c) (AnyObject, Selector, CGSize) -> Void
+        let function = unsafeBitCast(window.method(for: selector), to: SetterIMP.self)
+        function(window, selector, size)
+    }
+
+    private static func setDouble(_ value: Double, _ name: String, of object: NSObject) {
+        let selector = NSSelectorFromString(name)
+        guard object.responds(to: selector) else { return }
+        typealias SetterIMP = @convention(c) (AnyObject, Selector, Double) -> Void
+        let function = unsafeBitCast(object.method(for: selector), to: SetterIMP.self)
+        function(object, selector, value)
+    }
+
+    private static func setInt(_ value: Int, _ name: String, of object: NSObject) {
+        let selector = NSSelectorFromString(name)
+        guard object.responds(to: selector) else { return }
+        typealias SetterIMP = @convention(c) (AnyObject, Selector, Int) -> Void
+        let function = unsafeBitCast(object.method(for: selector), to: SetterIMP.self)
+        function(object, selector, value)
+    }
+
+    private static func setUInt(_ value: UInt, _ name: String, of object: NSObject) {
+        let selector = NSSelectorFromString(name)
+        guard object.responds(to: selector) else { return }
+        typealias SetterIMP = @convention(c) (AnyObject, Selector, UInt) -> Void
+        let function = unsafeBitCast(object.method(for: selector), to: SetterIMP.self)
+        function(object, selector, value)
+    }
+
+    private static func setBool(_ value: Bool, _ name: String, of object: NSObject) {
+        let selector = NSSelectorFromString(name)
+        guard object.responds(to: selector) else { return }
+        typealias SetterIMP = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let function = unsafeBitCast(object.method(for: selector), to: SetterIMP.self)
+        function(object, selector, value)
+    }
+
+    private static func setAutoresizing(_ mask: UInt, of view: NSObject) {
+        setUInt(mask, "setAutoresizingMask:", of: view)
+    }
+}
 #endif
 
 #if !targetEnvironment(macCatalyst)
@@ -861,7 +1463,7 @@ struct MacCacheReceiveSheet: View {
                                 .font(YTLiteType.meta)
                                 .foregroundStyle(YTLiteColor.onSurfaceVariant)
                         }
-                        Button(connectedActionTitle) {
+                        Button {
                             focusedField = nil
                             importTask?.cancel()
                             if receiveMode == .importMac {
@@ -870,16 +1472,19 @@ struct MacCacheReceiveSheet: View {
                                 let items = phoneSourceItems.filter { phoneSelected.contains($0.videoId) }
                                 importTask = Task { await syncFromPhone(items) }
                             }
+                        } label: {
+                            Text(connectedActionTitle)
+                                .font(YTLiteType.labelEmphasized)
+                                .foregroundStyle(connectedActionDisabled ? YTLiteColor.onSurface : YTLiteColor.onAccent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(
+                                    connectedActionDisabled ? YTLiteColor.surfaceVariant : YTLiteColor.accent,
+                                    in: Capsule()
+                                )
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .font(YTLiteType.labelEmphasized)
-                        .foregroundStyle(connectedActionDisabled ? YTLiteColor.onSurface : YTLiteColor.onAccent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(
-                            connectedActionDisabled ? YTLiteColor.surfaceVariant : YTLiteColor.accent,
-                            in: Capsule()
-                        )
                         .disabled(connectedActionDisabled)
                     }
                     .padding(.horizontal, YTLiteLayout.screenPadding)
@@ -1608,19 +2213,18 @@ struct MacCacheReceiveSheet: View {
     /// Hides songs this phone already imported, or can already play from a local file.
     private func phoneAlreadyKeeps(_ videoId: String) -> Bool {
         guard let store, !videoId.isEmpty else { return false }
-        if let track = store.track(id: videoId) {
-            if track.isImportedLocally || LocalTrackID.isLocal(videoId) { return true }
-            if LocalMediaStore.shared.audioURL(
-                trackId: videoId,
-                relativePath: track.localRelativePath
-            ) != nil {
-                return true
-            }
-        } else if LocalTrackID.isLocal(videoId),
-                  LocalMediaStore.shared.audioURL(trackId: videoId, relativePath: nil) != nil {
+        if let track = store.track(id: videoId),
+           LocalMediaStore.shared.audioURL(
+               trackId: videoId,
+               relativePath: track.localRelativePath
+           ) != nil {
             return true
         }
-        return store.importedTrack(remoteURI: "mac-cache:\(videoId)") != nil
+        guard let transferred = store.importedTrack(remoteURI: "mac-cache:\(videoId)") else { return false }
+        return LocalMediaStore.shared.audioURL(
+            trackId: transferred.trackId,
+            relativePath: transferred.localRelativePath
+        ) != nil
     }
 
     private func showMacOffer(_ listed: [MacCacheTrackRecord], selectingNew: Bool) {

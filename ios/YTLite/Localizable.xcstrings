@@ -1182,6 +1182,59 @@
         }
       }
     },
+    "action.remove_offline" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إزالة الملف غير المتصل"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove offline file"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitar archivo sin conexión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirer le fichier hors ligne"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ऑफ़लाइन फ़ाइल हटाएँ"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remover arquivo offline"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除离线文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除離線檔案"
+          }
+        }
+      }
+    },
     "action.save_to_library" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10778,49 +10831,49 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "حذف %lld من المقاطع المستوردة؟"
+            "value" : "إزالة الملفات غير المتصلة لـ %lld من الأغاني؟"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delete %lld imported track(s)?"
+            "value" : "Remove offline files for %lld song(s)?"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Eliminar %lld pista(s) importada(s)?"
+            "value" : "¿Quitar los archivos sin conexión de %lld canciones?"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Supprimer %lld titre(s) importé(s) ?"
+            "value" : "Retirer les fichiers hors ligne de %lld titres ?"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld आयात किए गाने हटाएँ?"
+            "value" : "%lld गानों की ऑफ़लाइन फ़ाइलें हटाएँ?"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Excluir %lld faixa(s) importada(s)?"
+            "value" : "Remover os arquivos offline de %lld músicas?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除 %lld 首已导入曲目？"
+            "value" : "移除 %lld 首歌曲的离线文件？"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "刪除 %lld 首已匯入曲目？"
+            "value" : "移除 %lld 首歌曲的離線檔案？"
           }
         }
       }
@@ -11300,6 +11353,19 @@
             "value" : "兩台裝置同時傳輸中"
           }
         }
+      }
+    },
+    "import.mac.download_bar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تنزيل" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Download" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Descarga" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Téléchargement" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "डाउनलोड" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Download" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下载" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "下載" } }
       }
     },
     "import.mac.download_copied" : {
@@ -12686,6 +12752,19 @@
         "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "A porta ainda está em uso. Feche completamente qualquer outro Mixtube e abra esta página de novo." } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "端口仍被占用。请完全退出其他 Mixtube 后，再重新打开这一页。" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "連接埠仍被占用。請完全結束其他 Mixtube 後，再重新打開這一頁。" } }
+      }
+    },
+    "import.mac.sync_window" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "المزامنة مع iPhone" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sync to iPhone" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar con el iPhone" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Synchroniser vers l’iPhone" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "iPhone पर सिंक करें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar com o iPhone" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "同步到 iPhone" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "同步到 iPhone" } }
       }
     },
     "import.mac.unknown_song" : {
@@ -25018,6 +25097,59 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已標記為不感興趣"
+          }
+        }
+      }
+    },
+    "toast.offline_removed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تمت إزالة الملف غير المتصل"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline file removed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archivo sin conexión quitado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fichier hors ligne retiré"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ऑफ़लाइन फ़ाइल हटा दी गई"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivo offline removido"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除离线文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除離線檔案"
           }
         }
       }

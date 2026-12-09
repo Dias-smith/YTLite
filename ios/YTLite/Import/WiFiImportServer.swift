@@ -1051,15 +1051,22 @@ final class MacCacheTransferServer: ObservableObject {
                 libraryStore: store
             )
         }
+        let shown = requests.filter { request in items.contains { $0.videoId == request.videoId } }
+        if !shown.isEmpty {
+            let ready = Set(items.filter { $0.state == "ready" }.map(\.videoId))
+            MacPhoneSyncBoard.shared.present(shown, ready: ready)
+        }
         return items
     }
 
     func noteDownloadSettled(videoId: String, saved: Bool) {
         guard downloadRequests[videoId] != nil || downloadStates[videoId] != nil else { return }
         if saved {
+            MacPhoneSyncBoard.shared.noteDownloaded(videoId)
             Task { await self.attachCachedFile(videoId: videoId) }
         } else if audioFiles[videoId] == nil {
             downloadStates[videoId] = "failed"
+            MacPhoneSyncBoard.shared.noteDownloadFailed(videoId)
         }
     }
 
@@ -1263,11 +1270,14 @@ final class MacCacheTransferServer: ObservableObject {
                         Task { @MainActor [weak self] in
                             guard let self, let index = self.activeSends.firstIndex(where: { $0.id == sendID }) else { return }
                             self.activeSends[index].sentBytes = sent
+                            let total = self.activeSends[index].totalBytes
+                            MacPhoneSyncBoard.shared.noteSyncProgress(videoId: videoId, sent: sent, total: total)
                         }
                     },
                     onFinished: { [weak self] in
                         Task { @MainActor in
                             guard let self else { return }
+                            MacPhoneSyncBoard.shared.noteTransferred(videoId)
                             self.noteTransferEnded(host)
                             self.activeSends.removeAll { $0.id == sendID }
                             self.servedCount += 1

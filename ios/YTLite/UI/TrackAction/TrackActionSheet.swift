@@ -67,6 +67,7 @@ struct TrackActionSheet: View {
                     if context.canRemoveFromQueue
                         || context.canRemoveFromPlaylist
                         || context.canDeleteFromLibrary
+                        || context.canRemoveOffline
                         || context.canRemoveFromHistory
                     {
                         Divider().overlay(YTLiteColor.surfaceVariant)
@@ -111,6 +112,18 @@ struct TrackActionSheet: View {
                             playback.removeFromQueue(videoIds: [context.videoId])
                             trackActions.notifyListsChanged()
                             trackActions.showToast(L("toast.song_deleted"))
+                            dismiss()
+                        }
+                    }
+
+                    if context.canRemoveOffline {
+                        actionRow(systemImage: "airplane", title: L("action.remove_offline"), destructive: true) {
+                            let videoId = context.videoId
+                            Task {
+                                await store?.removeFromOfflinePlaylist(trackId: videoId)
+                                trackActions.notifyListsChanged()
+                            }
+                            trackActions.showToast(L("toast.offline_removed"))
                             dismiss()
                         }
                     }
