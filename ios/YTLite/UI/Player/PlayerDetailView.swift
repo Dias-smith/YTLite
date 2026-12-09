@@ -30,7 +30,7 @@ private enum PlayerListSort: String, CaseIterable {
     }
 }
 
-private struct AirPlayRoutePicker: UIViewRepresentable {
+struct AirPlayRoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.prioritizesVideoDevices = true
@@ -744,6 +744,7 @@ struct PlayerDetailView: View {
             } else if let player = playback.player {
                 PipPlayerView(
                     player: player,
+                    playback: playback,
                     pipRequestID: pipRequestID,
                     fullscreenRequestID: fullscreenRequestID,
                     isPlaying: playback.isPlaying,
@@ -1774,7 +1775,7 @@ struct PlayerDetailView: View {
 // MARK: - Subviews
 
 /// Progress labels and bar. Owns the playback clock so ticks do not refresh the detail page.
-private struct PlayerOverlayProgress: View {
+struct PlayerOverlayProgress: View {
     @EnvironmentObject private var progressClock: PlaybackProgressModel
     var onSeek: (Double) -> Void
 
@@ -1813,7 +1814,7 @@ private struct PlayerOverlayProgress: View {
 }
 
 /// Sleep-timer countdown. Subscribes to the clock only while a timer is running.
-private struct PlayerSleepTimerCountdown: View {
+struct PlayerSleepTimerCountdown: View {
     @EnvironmentObject private var progressClock: PlaybackProgressModel
     let endsAt: Date
 
@@ -2158,10 +2159,22 @@ struct SystemShareSheet: UIViewControllerRepresentable {
 struct SpeedPickerSheet: View {
     @Binding var selected: Float
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var isCompactHeight: Bool { verticalSizeClass == .compact }
 
     var body: some View {
         NavigationStack {
-            List(PlaybackSpeeds.options, id: \.self) { speed in
+            if isCompactHeight {
+                landscapeSpeedChoices
+            } else {
+                speedList
+            }
+        }
+    }
+
+    private var speedList: some View {
+        List(PlaybackSpeeds.options, id: \.self) { speed in
                 Button {
                     selected = speed
                     dismiss()
@@ -2191,7 +2204,52 @@ struct SpeedPickerSheet: View {
                     Button(L("common.close")) { dismiss() }
                 }
             }
+    }
+
+    /// Landscape fullscreen is short, so the speeds sit in a wrapping grid instead of a tall list.
+    private var landscapeSpeedChoices: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 96), spacing: 8)],
+                spacing: 8
+            ) {
+                ForEach(PlaybackSpeeds.options, id: \.self) { speed in
+                    let isSelected = abs(speed - selected) < 0.001
+                    Button {
+                        selected = speed
+                        dismiss()
+                    } label: {
+                        Text(
+                            speed == 1
+                                ? Lf("player.normal_speed", PlaybackSpeeds.formatLabel(speed))
+                                : PlaybackSpeeds.formatLabel(speed)
+                        )
+                        .font(isSelected ? YTLiteType.labelEmphasized : YTLiteType.label)
+                        .foregroundStyle(isSelected ? YTLiteColor.onAccent : YTLiteColor.onSurface)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            Capsule().fill(isSelected ? YTLiteColor.accent : YTLiteColor.surfaceChip)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(YTLiteLayout.screenPadding)
         }
+        .background(YTLiteColor.surfaceElevated)
+        .navigationTitle(L("player.playback_speed"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                YTLiteCompactCloseButton { dismiss() }
+            }
+            .ytLiteHidesSharedBackground()
+        }
+        .toolbarBackground(YTLiteColor.surfaceElevated, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 
@@ -2253,12 +2311,23 @@ struct HLSQualityPickerSheet: View {
 struct SleepTimerSheet: View {
     @EnvironmentObject private var playback: PlaybackController
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var options: [Int?] { [nil] + SleepTimerOptions.minutesOptions.map { Optional($0) } }
+    private var isCompactHeight: Bool { verticalSizeClass == .compact }
 
     var body: some View {
         NavigationStack {
-            List(options, id: \.self) { minutes in
+            if isCompactHeight {
+                landscapeSleepChoices
+            } else {
+                sleepList
+            }
+        }
+    }
+
+    private var sleepList: some View {
+        List(options, id: \.self) { minutes in
                 Button {
                     playback.setSleepTimer(minutes: minutes)
                     dismiss()
@@ -2284,7 +2353,48 @@ struct SleepTimerSheet: View {
                     Button(L("common.close")) { dismiss() }
                 }
             }
+    }
+
+    /// Landscape fullscreen keeps the five choices on one line.
+    private var landscapeSleepChoices: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 108), spacing: 8)],
+                spacing: 8
+            ) {
+                ForEach(options, id: \.self) { minutes in
+                    let isSelected = minutes == playback.sleepTimerMinutes
+                    Button {
+                        playback.setSleepTimer(minutes: minutes)
+                        dismiss()
+                    } label: {
+                        Text(SleepTimerOptions.formatLabel(minutes: minutes))
+                            .font(isSelected ? YTLiteType.labelEmphasized : YTLiteType.label)
+                            .foregroundStyle(isSelected ? YTLiteColor.onAccent : YTLiteColor.onSurface)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(
+                                Capsule().fill(isSelected ? YTLiteColor.accent : YTLiteColor.surfaceChip)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(YTLiteLayout.screenPadding)
         }
+        .background(YTLiteColor.surfaceElevated)
+        .navigationTitle(L("player.sleep_timer"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                YTLiteCompactCloseButton { dismiss() }
+            }
+            .ytLiteHidesSharedBackground()
+        }
+        .toolbarBackground(YTLiteColor.surfaceElevated, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 

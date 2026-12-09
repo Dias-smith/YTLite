@@ -44,6 +44,35 @@ struct YTLiteSheetGrabHandle: View {
     }
 }
 
+/// Landscape sheet close control. The system toolbar platter stays at the standard size,
+/// so this draws its own smaller circle and opts out of that platter.
+struct YTLiteCompactCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(YTLiteColor.onSurface)
+                .frame(width: 28, height: 28)
+                .background(YTLiteColor.surfaceVariant, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L("common.close"))
+    }
+}
+
+extension ToolbarContent {
+    @ToolbarContentBuilder
+    func ytLiteHidesSharedBackground() -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}
+
 struct YTLiteSheetTitle: View {
     let title: String
 

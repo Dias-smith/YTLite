@@ -5,6 +5,7 @@ struct EqualizerSheet: View {
     @EnvironmentObject private var equalizerStore: PlaybackEqualizerStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var isWideCanvas: Bool {
         #if targetEnvironment(macCatalyst)
@@ -14,9 +15,21 @@ struct EqualizerSheet: View {
         #endif
     }
 
+    /// iPhone landscape fullscreen. The portrait list is too tall for that height.
+    private var isCompactHeight: Bool { verticalSizeClass == .compact && !isWideCanvas }
+
     var body: some View {
         NavigationStack {
-            List {
+            if isCompactHeight {
+                landscapeContent
+            } else {
+                portraitList
+            }
+        }
+    }
+
+    private var portraitList: some View {
+        List {
                 if playback.isPlayingHLS {
                     Text(L("equalizer.live_unavailable"))
                         .font(YTLiteType.meta)
@@ -125,6 +138,100 @@ struct EqualizerSheet: View {
             #if targetEnvironment(macCatalyst)
             .frame(minWidth: 640, idealWidth: 720, minHeight: 560, idealHeight: 640)
             #endif
+    }
+
+    /// Presets and loudness on the left, the ten bands across the remaining width.
+    private var landscapeContent: some View {
+        HStack(alignment: .top, spacing: 24) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if playback.isPlayingHLS {
+                        Text(L("equalizer.live_unavailable"))
+                            .font(YTLiteType.meta)
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    }
+                    Text(L("equalizer.presets"))
+                        .font(YTLiteType.label)
+                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    EqualizerPresetChipRow(
+                        presets: PlaybackEqualizerCatalog.presets,
+                        selectedPresetID: equalizerStore.selectedPresetID,
+                        disabled: playback.isPlayingHLS,
+                        wraps: true,
+                        onSelect: { presetID in
+                            equalizerStore.selectPreset(presetID)
+                            playback.refreshEqualizer()
+                        }
+                    )
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(L("equalizer.volume_boost"))
+                                .foregroundStyle(YTLiteColor.onSurface)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.75)
+                            Spacer(minLength: 6)
+                            Text(Lf("equalizer.volume_boost_value", Int(equalizerStore.volumeBoostPercent)))
+                                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                                .fixedSize()
+                        }
+                        EqualizerVolumeSlider(
+                            value: $equalizerStore.volumeBoostPercent,
+                            range: PlaybackEqualizerCatalog.minVolumeBoostPercent...PlaybackEqualizerCatalog.maxVolumeBoostPercent,
+                            step: 5
+                        )
+                        .disabled(playback.isPlayingHLS)
+                        .onChange(of: equalizerStore.volumeBoostPercent) { _, _ in
+                            playback.refreshEqualizer()
+                        }
+                    }
+                    Button(L("equalizer.reset_custom")) {
+                        equalizerStore.resetCustomBands()
+                        playback.refreshEqualizer()
+                    }
+                    .font(YTLiteType.label)
+                    .foregroundStyle(YTLiteColor.accent)
+                    .disabled(playback.isPlayingHLS)
+                    Text(L("equalizer.airplay_notice"))
+                        .font(YTLiteType.meta)
+                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                }
+            }
+            .frame(width: 220)
+            EqualizerBandBoard(
+                isWide: true,
+                trackHeightLimit: 132,
+                fitsWidth: true,
+                disabled: playback.isPlayingHLS || !equalizerStore.isEnabled,
+                gainBinding: binding(for:)
+            )
+            .id(equalizerStore.selectedPresetID)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.bottom, 8)
+        .background(YTLiteColor.surfaceElevated)
+        .navigationTitle(L("equalizer.title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                YTLiteCompactCloseButton { dismiss() }
+            }
+            .ytLiteHidesSharedBackground()
+            ToolbarItem(placement: .confirmationAction) {
+                Toggle("", isOn: $equalizerStore.isEnabled)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .tint(YTLiteColor.accent)
+                    .disabled(playback.isPlayingHLS)
+                    .fixedSize()
+            }
+        }
+        .toolbarBackground(YTLiteColor.surfaceElevated, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .onChange(of: equalizerStore.isEnabled) { _, _ in
+            playback.refreshEqualizer()
         }
     }
 
@@ -141,6 +248,8 @@ struct EqualizerSheet: View {
 
 private struct EqualizerBandBoard: View {
     let isWide: Bool
+    var trackHeightLimit: CGFloat? = nil
+    var fitsWidth: Bool = false
     let disabled: Bool
     let gainBinding: (Int) -> Binding<Float>
 
@@ -148,9 +257,11 @@ private struct EqualizerBandBoard: View {
         GeometryReader { geo in
             let count = CGFloat(PlaybackEqualizerCatalog.bandCount)
             let spacing: CGFloat = isWide ? 14 : 6
-            let usable = max(geo.size.width - spacing * (count - 1), count * 28)
+            let usable = fitsWidth
+                ? max(geo.size.width - spacing * (count - 1), 0)
+                : max(geo.size.width - spacing * (count - 1), count * 28)
             let bandWidth = usable / count
-            let trackHeight: CGFloat = isWide ? 260 : 320
+            let trackHeight: CGFloat = trackHeightLimit ?? (isWide ? 260 : 320)
 
             Group {
                 if isWide {
@@ -176,7 +287,8 @@ private struct EqualizerBandBoard: View {
                     gainDb: gainBinding(index),
                     bandWidth: bandWidth,
                     trackHeight: trackHeight,
-                    compact: !isWide
+                    compact: !isWide,
+                    fitsWidth: fitsWidth
                 )
             }
         }
@@ -351,6 +463,7 @@ private struct EqualizerBandSlider: View {
     var bandWidth: CGFloat = 28
     var trackHeight: CGFloat = 320
     var compact: Bool = true
+    var fitsWidth: Bool = false
 
     private var trackWidth: CGFloat { compact ? 3 : 4 }
     private var thumbSize: CGFloat { compact ? 14 : 16 }
@@ -407,7 +520,7 @@ private struct EqualizerBandSlider: View {
                 .font(.system(size: labelFont, weight: .regular))
                 .foregroundStyle(YTLiteColor.onSurfaceVariant)
         }
-        .frame(width: max(bandWidth, compact ? 28 : 36))
+        .frame(width: fitsWidth ? bandWidth : max(bandWidth, compact ? 28 : 36))
     }
 
     private func thumbCenterY(in height: CGFloat) -> CGFloat {

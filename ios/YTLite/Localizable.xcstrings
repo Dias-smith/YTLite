@@ -17980,6 +17980,58 @@
         }
       }
     },
+    "player.fullscreen.brightness" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "السطوع" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Brightness" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Brillo" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Luminosité" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "चमक" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Brilho" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "亮度" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "亮度" } }
+      }
+    },
+    "player.fullscreen.lock" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "قفل" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Lock" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Bloquear" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Verrouiller" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "लॉक" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Bloquear" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "锁定" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "鎖定" } }
+      }
+    },
+    "player.fullscreen.unlock" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إلغاء القفل" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unlock" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Desbloquear" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Déverrouiller" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "अनलॉक" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Desbloquear" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "解锁" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "解鎖" } }
+      }
+    },
+    "player.fullscreen.volume" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مستوى الصوت" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Volume" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Volumen" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Volume" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "वॉल्यूम" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Volume" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "音量" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "音量" } }
+      }
+    },
     "player.dislike" : {
       "extractionState" : "manual",
       "localizations" : {
