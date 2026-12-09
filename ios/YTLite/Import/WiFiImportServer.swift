@@ -1019,8 +1019,7 @@ final class MacCacheTransferServer: ObservableObject {
 
     /// Phone sent catalog songs. Already stored files are offered immediately; the rest are downloaded.
     func enqueueDownloads(_ requests: [MacCacheDownloadRequest]) async -> [MacCacheDownloadStatus] {
-        var items: [MacCacheDownloadStatus] = []
-        var toStart: [MacCacheDownloadRequest] = []
+        var accepted: [MacCacheDownloadRequest] = []
         var seen = Set<String>()
         for request in requests {
             let videoId = request.videoId
@@ -1029,12 +1028,26 @@ final class MacCacheTransferServer: ObservableObject {
                   !LocalTrackID.isLocal(videoId)
             else { continue }
             downloadRequests[videoId] = request
+            accepted.append(request)
+        }
+        // Open the list before any disk lookup, so the window is up when the phone taps Sync.
+        let alreadyVisible = Set(accepted.map(\.videoId).filter { audioFiles[$0] != nil })
+        if !accepted.isEmpty {
+            MacPhoneSyncBoard.shared.present(accepted, ready: alreadyVisible)
+        }
+        var items: [MacCacheDownloadStatus] = []
+        var toStart: [MacCacheDownloadRequest] = []
+        for request in accepted {
+            let videoId = request.videoId
             let alreadyOffered = audioFiles[videoId] != nil
             let stored = await PlaybackMediaStore.shared.localFileURL(videoId: videoId) != nil
             if alreadyOffered || stored {
                 await attachCachedFile(videoId: videoId)
                 downloadStates[videoId] = "ready"
                 items.append(MacCacheDownloadStatus(videoId: videoId, state: "ready"))
+                if !alreadyVisible.contains(videoId) {
+                    MacPhoneSyncBoard.shared.noteDownloaded(videoId)
+                }
             } else if downloadStates[videoId] == "queued" {
                 items.append(MacCacheDownloadStatus(videoId: videoId, state: "queued"))
             } else {
@@ -1050,11 +1063,6 @@ final class MacCacheTransferServer: ObservableObject {
                 thumbnailURL: request.thumbnailURL.flatMap(URL.init(string:)),
                 libraryStore: store
             )
-        }
-        let shown = requests.filter { request in items.contains { $0.videoId == request.videoId } }
-        if !shown.isEmpty {
-            let ready = Set(items.filter { $0.state == "ready" }.map(\.videoId))
-            MacPhoneSyncBoard.shared.present(shown, ready: ready)
         }
         return items
     }

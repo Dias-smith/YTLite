@@ -840,14 +840,25 @@ enum MacPhoneSyncPanel {
             }
             panel = created
         }
-        refresh()
-        panel?.perform(NSSelectorFromString("makeKeyAndOrderFront:"), with: nil)
-        if let panel {
-            for kind: UInt in 0...2 {
-                hideStandardButton(kind, of: panel)
-            }
-        }
+        // Put the window on screen before the song cards are built.
+        bringToFront()
         startTimer()
+        Task { @MainActor in
+            refresh()
+            bringToFront()
+        }
+    }
+
+    private static func bringToFront() {
+        guard let panel else { return }
+        let front = NSSelectorFromString("orderFrontRegardless")
+        if panel.responds(to: front) {
+            panel.perform(front)
+        }
+        panel.perform(NSSelectorFromString("makeKeyAndOrderFront:"), with: nil)
+        for kind: UInt in 0...2 {
+            hideStandardButton(kind, of: panel)
+        }
     }
 
     /// Hides the list. Downloads already running on the Mac keep going.
@@ -1220,6 +1231,7 @@ enum MacPhoneSyncPanel {
         guard let imageClass = classObject("NSImage") else { return nil }
         let selector = NSSelectorFromString("imageWithSystemSymbolName:accessibilityDescription:")
         guard let meta = object_getClass(imageClass),
+              class_respondsToSelector(meta, selector),
               let implementation = class_getMethodImplementation(meta, selector)
         else { return nil }
         typealias ImageIMP = @convention(c) (AnyObject, Selector, NSString, NSString?) -> AnyObject?
@@ -1229,11 +1241,17 @@ enum MacPhoneSyncPanel {
             name as NSString,
             nil
         ) as? NSObject else { return nil }
+        // This method lives on NSImageSymbolConfiguration, not NSImage.
+        guard let configClass = classObject("NSImageSymbolConfiguration"),
+              let configMeta = object_getClass(configClass)
+        else { return image }
         let configSelector = NSSelectorFromString("configurationWithPointSize:weight:scale:")
-        guard let configImplementation = class_getMethodImplementation(meta, configSelector) else { return image }
+        guard class_respondsToSelector(configMeta, configSelector),
+              let configImplementation = class_getMethodImplementation(configMeta, configSelector)
+        else { return image }
         typealias ConfigIMP = @convention(c) (AnyObject, Selector, CGFloat, CGFloat, Int) -> AnyObject?
         guard let config = unsafeBitCast(configImplementation, to: ConfigIMP.self)(
-            imageClass,
+            configClass,
             configSelector,
             pointSize,
             weight,
@@ -1362,6 +1380,7 @@ struct MacCacheReceiveSheet: View {
     @State private var isSyncing = false
     @State private var receiveMode: MacReceiveMode = .importMac
     /// `nil` is every syncable song on this iPhone. A playlist id limits the list to that playlist.
+    /// `historySourceID` is the History chip, which is not a playlist.
     @State private var phoneSourceID: String?
     @State private var phoneSelected: Set<String> = []
 
@@ -1686,18 +1705,22 @@ struct MacCacheReceiveSheet: View {
                 Spacer(minLength: 0)
             }
             if receiveMode == .syncPhone {
+                let playlists = store?.allPlaylists() ?? []
+                let liked = playlists.filter { $0.systemType == SystemPlaylistType.favorites }
+                let rest = playlists.filter { $0.systemType != SystemPlaylistType.favorites }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         sourceChip(title: L("import.mac.all_tracks"), selected: phoneSourceID == nil) {
                             selectPhoneSource(nil)
                         }
-                        ForEach(store?.allPlaylists() ?? [], id: \.playlistId) { playlist in
-                            sourceChip(
-                                title: playlistTitle(playlist),
-                                selected: phoneSourceID == playlist.playlistId
-                            ) {
-                                selectPhoneSource(playlist.playlistId)
-                            }
+                        ForEach(liked, id: \.playlistId) { playlist in
+                            playlistSourceChip(playlist)
+                        }
+                        sourceChip(title: L("library.history"), selected: phoneSourceID == Self.historySourceID) {
+                            selectPhoneSource(Self.historySourceID)
+                        }
+                        ForEach(rest, id: \.playlistId) { playlist in
+                            playlistSourceChip(playlist)
                         }
                     }
                 }
@@ -1705,6 +1728,15 @@ struct MacCacheReceiveSheet: View {
         }
         .padding(.horizontal, YTLiteLayout.screenPadding)
         .padding(.bottom, 4)
+    }
+
+    /// Not a playlist id. History is a separate chip after Liked.
+    private static let historySourceID = "ytlite.sync.history"
+
+    private func playlistSourceChip(_ playlist: LibraryPlaylist) -> some View {
+        sourceChip(title: playlistTitle(playlist), selected: phoneSourceID == playlist.playlistId) {
+            selectPhoneSource(playlist.playlistId)
+        }
     }
 
     /// Filter under the mode chips: outline and smaller, so it does not read as another mode.
@@ -1729,6 +1761,9 @@ struct MacCacheReceiveSheet: View {
     }
 
     private var phoneSourceItems: [VideoItem] {
+        if phoneSourceID == Self.historySourceID {
+            return syncableHistoryItems()
+        }
         if let phoneSourceID, let playlist = store?.playlist(id: phoneSourceID) {
             return syncableItems(in: playlist)
         }
@@ -1756,6 +1791,16 @@ struct MacCacheReceiveSheet: View {
             return L("library.liked")
         }
         return playlist.name
+    }
+
+    private func syncableHistoryItems() -> [VideoItem] {
+        guard let store else { return [] }
+        var seen = Set<String>()
+        return store.historyVideos().filter { item in
+            guard seen.insert(item.videoId).inserted else { return false }
+            guard MacCacheHTTP.isSafeTrackID(item.videoId) else { return false }
+            return !phoneAlreadyKeeps(item.videoId)
+        }
     }
 
     private func syncableItems(in playlist: LibraryPlaylist) -> [VideoItem] {
