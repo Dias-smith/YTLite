@@ -199,6 +199,8 @@ enum MacSongCacheDownloads {
     private static var queue: [DownloadJob] = []
     private static var pending: Set<String> = []
     private static var cancelled: Set<String> = []
+    /// Phone asked the Mac to fetch a song. Called on the main actor when that download finishes.
+    static var onSettled: (@MainActor (String, Bool) -> Void)?
 
     private struct DownloadJob {
         let videoId: String
@@ -391,6 +393,7 @@ enum MacSongCacheDownloads {
             libraryStore?.applyCachedCovers(videoIds: [videoId])
         }
         libraryStore?.syncOfflinePlaylist(cached: cached)
+        onSettled?(videoId, saved)
     }
 
     /// Stops the in-flight file so the row can show the download button again.

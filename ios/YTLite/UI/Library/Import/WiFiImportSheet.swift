@@ -162,6 +162,9 @@ struct MacCacheSendSheet: View {
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var server = MacCacheTransferServer.shared
+    #if targetEnvironment(macCatalyst)
+    @ObservedObject private var cacheIndex = MacCachedMediaIndex.shared
+    #endif
     @State private var tracks: [MacCacheTrackRecord] = []
     @State private var audioById: [String: URL] = [:]
     @State private var coverById: [String: URL] = [:]
@@ -208,7 +211,16 @@ struct MacCacheSendSheet: View {
             .ytLiteAppBackground()
             .navigationBarHidden(true)
             .interactiveDismissDisabled(true)
-            .task { await reload() }
+            .task {
+                server.downloadLibraryStore = store
+                await reload()
+            }
+            #if targetEnvironment(macCatalyst)
+            .onChange(of: cacheIndex.videoIds) { _, _ in
+                guard loaded else { return }
+                Task { await reload() }
+            }
+            #endif
             .onDisappear { server.stop() }
         }
     }
@@ -230,10 +242,22 @@ struct MacCacheSendSheet: View {
                     .font(YTLiteType.body)
                     .foregroundStyle(YTLiteColor.onSurfaceVariant)
                     .multilineTextAlignment(.center)
-                Text(server.pairingCode)
-                    .font(YTLiteType.pageTitle)
-                    .monospacedDigit()
-                    .foregroundStyle(YTLiteColor.onSurface)
+                HStack(spacing: 10) {
+                    Text(server.pairingCode)
+                        .font(YTLiteType.pageTitle)
+                        .monospacedDigit()
+                        .foregroundStyle(YTLiteColor.onSurface)
+                    Button {
+                        server.refreshPairingCode()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("common.refresh"))
+                }
                 if let address = server.listenAddress {
                     Text(L("import.mac.address_hint"))
                         .font(YTLiteType.body)
@@ -519,11 +543,14 @@ struct MacCacheSendSheet: View {
         }
         records = await filledPlaceholders(records)
         guard !Task.isCancelled else { return }
+        let incoming = Set(records.map(\.videoId))
+        let added = incoming.subtracting(tracks.map(\.videoId))
         finishedAt = finished
+        let keepSelection = loaded
         tracks = records
         audioById = audio
         coverById = covers
-        selected = Set(records.map(\.videoId))
+        selected = keepSelection ? selected.intersection(incoming).union(added) : incoming
         loaded = true
         publishOffer(selected, restart: !server.isRunning)
     }
@@ -719,7 +746,6 @@ struct MacCacheReceiveSheet: View {
     @FocusState private var focusedField: MacField?
     @State private var session: MacCacheTransferSession?
     @State private var tracks: [MacCacheTrackRecord] = []
-    @State private var importedIDs: Set<String> = []
     @State private var selected: Set<String> = []
     @State private var message: String?
     @State private var toastMessage: String?
@@ -731,6 +757,11 @@ struct MacCacheReceiveSheet: View {
     @State private var importTask: Task<Void, Never>?
     @State private var presenceTask: Task<Void, Never>?
     @State private var showScanner = false
+    @State private var isSyncing = false
+    @State private var receiveMode: MacReceiveMode = .importMac
+    /// `nil` is every syncable song on this iPhone. A playlist id limits the list to that playlist.
+    @State private var phoneSourceID: String?
+    @State private var phoneSelected: Set<String> = []
 
     var body: some View {
         NavigationStack {
@@ -754,26 +785,40 @@ struct MacCacheReceiveSheet: View {
                 }
                 .padding(.top, 12)
                 .padding(.trailing, YTLiteLayout.screenPadding)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if session == nil {
-                            browseBody
-                        } else {
-                            trackBody
-                        }
-                        if let message {
-                            Text(message)
-                                .font(YTLiteType.meta)
-                                .foregroundStyle(.red)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, YTLiteLayout.screenPadding)
-                    .padding(.top, 8)
-                    .padding(.bottom, 16)
+                if session != nil {
+                    connectedModeHeader
                 }
-                .scrollDismissesKeyboard(.immediately)
-                .refreshable { await refreshCurrent() }
+                GeometryReader { proxy in
+                    if session != nil, receiveMode == .syncPhone, phoneSourceItems.isEmpty {
+                        syncEmptyState
+                            .padding(.horizontal, YTLiteLayout.screenPadding)
+                            .padding(.top, 8)
+                            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                if session == nil {
+                                    browseBody
+                                } else if receiveMode == .importMac {
+                                    trackBody
+                                } else {
+                                    phoneTrackBody
+                                }
+                                if let message {
+                                    Text(message)
+                                        .font(YTLiteType.meta)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, YTLiteLayout.screenPadding)
+                            .padding(.top, 8)
+                            .padding(.bottom, 16)
+                        }
+                        .scrollDismissesKeyboard(.immediately)
+                        .refreshable { await refreshCurrent() }
+                    }
+                }
                 if isBusy, !transfer.title.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(transfer.title)
@@ -809,18 +854,35 @@ struct MacCacheReceiveSheet: View {
                     }
                     .padding(.top, 8)
                     .padding(.bottom, 12)
-                } else if !tracks.isEmpty {
-                    HStack {
-                        Spacer(minLength: 0)
-                        YTLiteChip(title: L("import.mac.import_songs"), selected: true) {
+                } else {
+                    VStack(spacing: 8) {
+                        if let progressText, isSyncing {
+                            Text(progressText)
+                                .font(YTLiteType.meta)
+                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                        }
+                        Button(connectedActionTitle) {
                             focusedField = nil
                             importTask?.cancel()
-                            importTask = Task { await importSelected() }
+                            if receiveMode == .importMac {
+                                importTask = Task { await importSelected() }
+                            } else {
+                                let items = phoneSourceItems.filter { phoneSelected.contains($0.videoId) }
+                                importTask = Task { await syncFromPhone(items) }
+                            }
                         }
-                        .disabled(isBusy || selected.isEmpty)
-                        .opacity(isBusy || selected.isEmpty ? 0.4 : 1)
-                        Spacer(minLength: 0)
+                        .buttonStyle(.plain)
+                        .font(YTLiteType.labelEmphasized)
+                        .foregroundStyle(connectedActionDisabled ? YTLiteColor.onSurface : YTLiteColor.onAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(
+                            connectedActionDisabled ? YTLiteColor.surfaceVariant : YTLiteColor.accent,
+                            in: Capsule()
+                        )
+                        .disabled(connectedActionDisabled)
                     }
+                    .padding(.horizontal, YTLiteLayout.screenPadding)
                     .padding(.top, 8)
                     .padding(.bottom, 12)
                 }
@@ -986,29 +1048,235 @@ struct MacCacheReceiveSheet: View {
         return text
     }
 
+    private enum MacReceiveMode {
+        case syncPhone
+        case importMac
+    }
+
+    private var connectedActionTitle: String {
+        receiveMode == .importMac ? L("import.mac.import_songs") : L("import.mac.sync_action")
+    }
+
+    private var connectedActionDisabled: Bool {
+        if isBusy || isSyncing { return true }
+        if receiveMode == .importMac { return selected.isEmpty }
+        return phoneSelected.isEmpty
+    }
+
+    private var connectedModeHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                YTLiteChip(title: L("import.mac.import_songs"), selected: receiveMode == .importMac) {
+                    guard receiveMode != .importMac else { return }
+                    receiveMode = .importMac
+                }
+                .disabled(isBusy || isSyncing)
+                YTLiteChip(title: L("import.mac.sync_library"), selected: receiveMode == .syncPhone) {
+                    guard receiveMode != .syncPhone else { return }
+                    receiveMode = .syncPhone
+                    phoneSourceID = nil
+                    phoneSelected = Set(allSyncableItems.map(\.videoId))
+                }
+                .disabled(isBusy || isSyncing)
+                Spacer(minLength: 0)
+            }
+            if receiveMode == .syncPhone {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        sourceChip(title: L("import.mac.all_tracks"), selected: phoneSourceID == nil) {
+                            selectPhoneSource(nil)
+                        }
+                        ForEach(store?.allPlaylists() ?? [], id: \.playlistId) { playlist in
+                            sourceChip(
+                                title: playlistTitle(playlist),
+                                selected: phoneSourceID == playlist.playlistId
+                            ) {
+                                selectPhoneSource(playlist.playlistId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.bottom, 4)
+    }
+
+    /// Filter under the mode chips: outline and smaller, so it does not read as another mode.
+    private func sourceChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? YTLiteColor.accent : YTLiteColor.onSurfaceVariant)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(selected ? YTLiteColor.accent.opacity(0.14) : Color.clear)
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        selected ? YTLiteColor.accent : YTLiteColor.chromeDivider,
+                        lineWidth: 1
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var phoneSourceItems: [VideoItem] {
+        if let phoneSourceID, let playlist = store?.playlist(id: phoneSourceID) {
+            return syncableItems(in: playlist)
+        }
+        return allSyncableItems
+    }
+
+    private var allSyncableItems: [VideoItem] {
+        var seen = Set<String>()
+        var items: [VideoItem] = []
+        for playlist in store?.allPlaylists() ?? [] {
+            for item in syncableItems(in: playlist) where seen.insert(item.videoId).inserted {
+                items.append(item)
+            }
+        }
+        return items
+    }
+
+    private func selectPhoneSource(_ playlistID: String?) {
+        phoneSourceID = playlistID
+        phoneSelected = Set(phoneSourceItems.map(\.videoId))
+    }
+
+    private func playlistTitle(_ playlist: LibraryPlaylist) -> String {
+        if playlist.systemType == SystemPlaylistType.favorites {
+            return L("library.liked")
+        }
+        return playlist.name
+    }
+
+    private func syncableItems(in playlist: LibraryPlaylist) -> [VideoItem] {
+        guard let store else { return [] }
+        let live = store.liveTracksByIdentifier()
+        var seen = Set<String>()
+        return playlist.entries
+            .sorted { $0.position < $1.position }
+            .compactMap { entry -> VideoItem? in
+                guard let track = store.storedTrack(for: entry, live: live) else { return nil }
+                guard seen.insert(track.trackId).inserted else { return nil }
+                guard MacCacheHTTP.isSafeTrackID(track.trackId) else { return nil }
+                guard !phoneAlreadyKeeps(track.trackId) else { return nil }
+                return track.asVideoItem
+            }
+    }
+
+    private var phoneTrackBody: some View {
+        let items = phoneSourceItems
+        return VStack(alignment: .leading, spacing: 12) {
+            selectionHeader(
+                chosen: phoneSelected.count,
+                total: items.count,
+                selectAll: { phoneSelected = Set(items.map(\.videoId)) },
+                clearAll: { phoneSelected = [] }
+            )
+            if !items.isEmpty {
+                ForEach(items) { item in
+                    Button {
+                        if phoneSelected.contains(item.videoId) {
+                            phoneSelected.remove(item.videoId)
+                        } else {
+                            phoneSelected.insert(item.videoId)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: phoneSelected.contains(item.videoId) ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(YTLiteColor.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(YTLiteType.rowTitle)
+                                    .foregroundStyle(YTLiteColor.onSurface)
+                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    if !item.channelName.isEmpty {
+                                        Text(item.channelName)
+                                            .lineLimit(1)
+                                    }
+                                    if let duration = item.durationText, !duration.isEmpty {
+                                        Text(duration)
+                                    }
+                                }
+                                .font(YTLiteType.meta)
+                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy || isSyncing)
+                }
+            }
+        }
+    }
+
+    /// Shown in the middle of the list area when this iPhone has nothing left to sync.
+    private var syncEmptyState: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            selectionHeader(
+                chosen: phoneSelected.count,
+                total: 0,
+                selectAll: { phoneSelected = [] },
+                clearAll: { phoneSelected = [] }
+            )
+            if let message {
+                Text(message)
+                    .font(YTLiteType.meta)
+                    .foregroundStyle(.red)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay {
+            Text(L("import.mac.sync_none"))
+                .font(YTLiteType.body)
+                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+    }
+
+    private func selectionHeader(
+        chosen: Int,
+        total: Int,
+        selectAll: @escaping () -> Void,
+        clearAll: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(Lf("import.mac.selected_count", chosen, total))
+                .font(YTLiteType.sectionTitle)
+                .foregroundStyle(YTLiteColor.onSurface)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 16) {
+                Button(L("common.select_all"), action: selectAll)
+                    .buttonStyle(.plain)
+                    .disabled(total == 0 || chosen == total)
+                Button(L("common.deselect_all"), action: clearAll)
+                    .buttonStyle(.plain)
+                    .disabled(chosen == 0)
+            }
+            .font(YTLiteType.labelEmphasized)
+            .foregroundStyle(YTLiteColor.accent)
+        }
+    }
+
     private var trackBody: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Text(Lf("import.mac.selected_count", selected.count, tracks.count))
-                    .font(YTLiteType.sectionTitle)
-                    .foregroundStyle(YTLiteColor.onSurface)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                HStack(spacing: 16) {
-                    Button(L("common.select_all")) {
-                        selected = Set(tracks.map(\.videoId))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(tracks.isEmpty || selected.count == tracks.count)
-                    Button(L("common.deselect_all")) {
-                        selected = []
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(selected.isEmpty)
-                }
-                .font(YTLiteType.labelEmphasized)
-                .foregroundStyle(YTLiteColor.accent)
-            }
+            selectionHeader(
+                chosen: selected.count,
+                total: tracks.count,
+                selectAll: { selected = Set(tracks.map(\.videoId)) },
+                clearAll: { selected = [] }
+            )
             if tracks.isEmpty {
                 Text(L("import.mac.no_songs"))
                     .font(YTLiteType.body)
@@ -1037,12 +1305,6 @@ struct MacCacheReceiveSheet: View {
                                     }
                                     if let duration = DurationFormat.text(seconds: track.durationSeconds) {
                                         Text(duration)
-                                    }
-                                    if importedIDs.contains(track.videoId) {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(Color.green)
-                                            .accessibilityLabel(L("toast.already_imported"))
                                     }
                                 }
                                 .font(YTLiteType.meta)
@@ -1147,13 +1409,8 @@ struct MacCacheReceiveSheet: View {
     private func loadOffer(_ session: MacCacheTransferSession) async {
         do {
             let listed = try await session.tracks()
-            let previousIDs = Set(tracks.map(\.videoId))
-            let listedIDs = Set(listed.map(\.videoId))
-            let added = listedIDs.subtracting(previousIDs)
-            self.selected = self.selected.intersection(listedIDs).union(added)
-            self.tracks = listed
+            showMacOffer(listed, selectingNew: true)
             self.message = nil
-            refreshImportedMarks()
         } catch is CancellationError {
             return
         } catch MacCacheTransferError.unauthorized {
@@ -1175,11 +1432,84 @@ struct MacCacheReceiveSheet: View {
             )
             let listed = try await paired.tracks()
             session = paired
-            tracks = listed
-            selected = Set(listed.map(\.videoId))
-            refreshImportedMarks()
+            showMacOffer(listed, selectingNew: false)
             browser.stop()
             startPresence(paired)
+        } catch is CancellationError {
+            return
+        } catch MacCacheTransferError.unauthorized {
+            message = L("import.mac.pair_failed")
+        } catch {
+            message = L("import.mac.same_wifi")
+        }
+    }
+
+    /// Asks the paired Mac to download these catalog songs, then pulls the files back.
+    private func syncFromPhone(_ items: [VideoItem]) async {
+        guard let session, let store else { return }
+        var seen = Set<String>()
+        let requests: [MacCacheDownloadRequest] = items.compactMap { item in
+            guard seen.insert(item.videoId).inserted,
+                  !item.isLive,
+                  MacCacheHTTP.isSafeTrackID(item.videoId),
+                  !phoneAlreadyKeeps(item.videoId)
+            else { return nil }
+            return MacCacheDownloadRequest(
+                videoId: item.videoId,
+                title: item.title,
+                artist: item.channelName,
+                durationSeconds: DurationFormat.seconds(from: item.durationText),
+                thumbnailURL: item.thumbnailURL?.absoluteString
+            )
+        }
+        guard !requests.isEmpty else {
+            toastMessage = L("import.mac.sync_none")
+            return
+        }
+        isSyncing = true
+        message = nil
+        defer {
+            isSyncing = false
+            progressText = nil
+        }
+        do {
+            let requestedIDs = Set(requests.map(\.videoId))
+            var status = try await session.requestDownloads(requests)
+            var ready = Set(status.filter { $0.state == "ready" && requestedIDs.contains($0.videoId) }.map(\.videoId))
+            var failed = Set(status.filter { $0.state == "failed" && requestedIDs.contains($0.videoId) }.map(\.videoId))
+            var pending = requestedIDs.subtracting(ready).subtracting(failed)
+            while !pending.isEmpty {
+                if Task.isCancelled { return }
+                progressText = Lf(
+                    "import.mac.sync_progress",
+                    Int64(ready.count),
+                    Int64(requests.count)
+                )
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { return }
+                status = try await session.downloadStatuses()
+                ready = Set(status.filter { $0.state == "ready" && requestedIDs.contains($0.videoId) }.map(\.videoId))
+                failed = Set(status.filter { $0.state == "failed" && requestedIDs.contains($0.videoId) }.map(\.videoId))
+                pending = Set(status.filter { $0.state == "queued" && requestedIDs.contains($0.videoId) }.map(\.videoId))
+            }
+            var listed = try await session.tracks()
+            var records = listed.filter { ready.contains($0.videoId) }
+            if records.count < ready.count {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                listed = try await session.tracks()
+                records = listed.filter { ready.contains($0.videoId) }
+            }
+            if records.isEmpty {
+                message = failed.isEmpty ? L("import.mac.sync_none") : Lf("import.mac.sync_failed", Int64(failed.count))
+                return
+            }
+            tracks = listed
+            selected = Set(records.map(\.videoId))
+            dropSongsAlreadyOnPhone()
+            await importSelected()
+            if failed.count > 0 {
+                message = Lf("import.mac.sync_failed", Int64(failed.count))
+            }
         } catch is CancellationError {
             return
         } catch MacCacheTransferError.unauthorized {
@@ -1193,12 +1523,8 @@ struct MacCacheReceiveSheet: View {
         guard let session, let store else { return }
         let chosen = tracks.filter { selected.contains($0.videoId) }
         guard !chosen.isEmpty else { return }
-        let pending = chosen.filter { track in
-            store.importedTrack(remoteURI: "mac-cache:\(track.videoId)") == nil
-        }
-        let already = chosen.filter { track in
-            store.importedTrack(remoteURI: "mac-cache:\(track.videoId)") != nil
-        }
+        let pending = chosen.filter { !phoneAlreadyKeeps($0.videoId) }
+        let already = chosen.filter { phoneAlreadyKeeps($0.videoId) }
         if !already.isEmpty {
             await repairExistingCovers(already, session: session, store: store)
         }
@@ -1272,22 +1598,49 @@ struct MacCacheReceiveSheet: View {
             message = Lf("import.wifi.failed_count", failed)
         }
         onImported()
-        refreshImportedMarks()
+        dropSongsAlreadyOnPhone()
         if importedCount > 0 {
             importSummaryCount = importedCount
             showImportSummary = true
         }
     }
 
-    /// Songs already stored on this phone, matched by the Mac cache URI.
-    private func refreshImportedMarks() {
-        guard let store else {
-            importedIDs = []
-            return
+    /// Hides songs this phone already imported, or can already play from a local file.
+    private func phoneAlreadyKeeps(_ videoId: String) -> Bool {
+        guard let store, !videoId.isEmpty else { return false }
+        if let track = store.track(id: videoId) {
+            if track.isImportedLocally || LocalTrackID.isLocal(videoId) { return true }
+            if LocalMediaStore.shared.audioURL(
+                trackId: videoId,
+                relativePath: track.localRelativePath
+            ) != nil {
+                return true
+            }
+        } else if LocalTrackID.isLocal(videoId),
+                  LocalMediaStore.shared.audioURL(trackId: videoId, relativePath: nil) != nil {
+            return true
         }
-        importedIDs = Set(tracks.compactMap { track in
-            store.importedTrack(remoteURI: "mac-cache:\(track.videoId)") == nil ? nil : track.videoId
-        })
+        return store.importedTrack(remoteURI: "mac-cache:\(videoId)") != nil
+    }
+
+    private func showMacOffer(_ listed: [MacCacheTrackRecord], selectingNew: Bool) {
+        let previous = Set(tracks.map(\.videoId))
+        let visible = listed.filter { !phoneAlreadyKeeps($0.videoId) }
+        let ids = Set(visible.map(\.videoId))
+        if selectingNew {
+            let added = ids.subtracting(previous)
+            selected = selected.intersection(ids).union(added)
+        } else {
+            selected = ids
+        }
+        tracks = visible
+    }
+
+    private func dropSongsAlreadyOnPhone() {
+        let visible = tracks.filter { !phoneAlreadyKeeps($0.videoId) }
+        selected = selected.intersection(Set(visible.map(\.videoId)))
+        tracks = visible
+        phoneSelected = Set(phoneSelected.filter { !phoneAlreadyKeeps($0) })
     }
 
     /// Fills a cover for a song that is already on the phone but never received artwork.

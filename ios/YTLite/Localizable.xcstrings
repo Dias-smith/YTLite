@@ -12309,6 +12309,136 @@
         }
       }
     },
+    "import.mac.sync_count" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "%lld أغنية" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld songs" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "%lld canciones" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "%lld titres" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "%lld गाने" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "%lld músicas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 首" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 首" } }
+      }
+    },
+    "import.mac.sync_failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تعذر تنزيل %lld" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%lld songs could not be downloaded" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No se pudieron descargar %lld canciones" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "%lld titres n'ont pas pu être téléchargés" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "%lld गाने डाउनलोड नहीं हो सके" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "%lld músicas não puderam ser baixadas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 首未能下载" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "%lld 首未能下載" } }
+      }
+    },
+    "import.mac.all_tracks" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "كل الأغاني" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "All Tracks" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Todas las canciones" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Tous les titres" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सभी गाने" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Todas as músicas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部歌曲" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "全部歌曲" } }
+      }
+    },
+    "import.mac.sync_action" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مزامنة" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sync" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Synchroniser" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सिंक करें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "同步" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "同步" } }
+      }
+    },
+    "import.mac.sync_library" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مزامنة من هذا الآيفون" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sync from this iPhone" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar desde este iPhone" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Synchroniser depuis cet iPhone" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "इस iPhone से सिंक करें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar deste iPhone" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "同步本机歌曲" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "同步本機歌曲" } }
+      }
+    },
+    "import.mac.sync_none" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "لا توجد أغانٍ للمزامنة، أو اكتملت مزامنة كل الأغاني" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No songs to sync, or every song is already synced" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No hay canciones para sincronizar, o todas ya están sincronizadas" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Aucun titre à synchroniser, ou tous les titres sont déjà synchronisés" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "सिंक करने के लिए कोई गाना नहीं, या सभी गाने सिंक हो चुके हैं" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Nenhuma música para sincronizar, ou todas já foram sincronizadas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有可以同步的歌曲或所有歌曲都已经完成同步" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "沒有可以同步的歌曲或所有歌曲都已經完成同步" } }
+      }
+    },
+    "import.mac.sync_pick" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "اختر قائمة أو أغانٍ" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Choose a playlist or songs" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Elige una lista o canciones" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Choisir une playlist ou des titres" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "प्लेलिस्ट या गाने चुनें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Escolha uma playlist ou músicas" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择歌单或歌曲" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "選擇歌單或歌曲" } }
+      }
+    },
+    "import.mac.sync_playlist" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مزامنة القائمة" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sync playlist" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar lista" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Synchroniser la playlist" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "प्लेलिस्ट सिंक करें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar playlist" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "同步这个歌单" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "同步這個歌單" } }
+      }
+    },
+    "import.mac.sync_progress" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "يقوم Mac بالتنزيل %lld / %lld" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Mac is downloading %lld of %lld" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "El Mac está descargando %lld de %lld" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Le Mac télécharge %lld sur %lld" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "Mac %lld / %lld डाउनलोड कर रहा है" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "O Mac está baixando %lld de %lld" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Mac 正在下载 %lld / %lld" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "Mac 正在下載 %lld / %lld" } }
+      }
+    },
+    "import.mac.sync_selected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "مزامنة المحدد" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Sync selected" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar selección" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Synchroniser la sélection" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "चयन सिंक करें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Sincronizar seleção" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "同步所选" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "同步所選" } }
+      }
+    },
     "import.mac.scan" : {
       "extractionState" : "manual",
       "localizations" : {

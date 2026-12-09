@@ -525,6 +525,27 @@ private struct MacCacheTrackListBody: Codable {
     let tracks: [MacCacheTrackRecord]
 }
 
+struct MacCacheDownloadRequest: Codable, Equatable, Sendable {
+    let videoId: String
+    let title: String
+    let artist: String
+    let durationSeconds: Int
+    let thumbnailURL: String?
+}
+
+struct MacCacheDownloadStatus: Codable, Equatable, Sendable {
+    let videoId: String
+    let state: String
+}
+
+private struct MacCacheDownloadRequestBody: Codable {
+    let tracks: [MacCacheDownloadRequest]
+}
+
+private struct MacCacheDownloadStatusBody: Codable {
+    let items: [MacCacheDownloadStatus]
+}
+
 private struct MacCachePairRequest: Codable {
     let code: String
 }
@@ -864,6 +885,8 @@ final class MacCacheTransferServer: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var servedCount = 0
     @Published private(set) var connectedCount = 0
+    /// Library used when the phone asks this Mac to download a catalog song.
+    weak var downloadLibraryStore: LibraryStore?
 
     private var listener: NWListener?
     /// Bumped on every start and stop so a cancelled listener cannot publish a stale error.
@@ -874,6 +897,8 @@ final class MacCacheTransferServer: ObservableObject {
     private var tracks: [MacCacheTrackRecord] = []
     private var audioFiles: [String: URL] = [:]
     private var coverFiles: [String: URL] = [:]
+    private var downloadRequests: [String: MacCacheDownloadRequest] = [:]
+    private var downloadStates: [String: String] = [:]
     /// Host → last time that iPhone checked in. Each transfer is its own short connection, so presence is a heartbeat.
     private var connectedHosts: [String: Date] = [:]
     /// Hosts with a file send still in progress stay counted even if a heartbeat is late.
@@ -898,7 +923,7 @@ final class MacCacheTransferServer: ObservableObject {
         self.tracks = tracks
         audioFiles = audio
         coverFiles = covers
-        pairingCode = String(format: "%06d", Int.random(in: 0...999_999))
+        pairingCode = Self.freshPairingCode(avoiding: "")
         token = UUID().uuidString
         servedCount = 0
         lastError = nil
@@ -908,6 +933,11 @@ final class MacCacheTransferServer: ObservableObject {
         connectedHosts = [:]
         transferHosts = [:]
         connectedCount = 0
+        downloadRequests = [:]
+        downloadStates = [:]
+        MacSongCacheDownloads.onSettled = { [weak self] videoId, saved in
+            self?.noteDownloadSettled(videoId: videoId, saved: saved)
+        }
         // cancel() frees the port asynchronously. Binding again in the same turn raises EADDRINUSE.
         let delay: UInt64 = retiring == nil ? 0 : 250_000_000
         Task { @MainActor in
@@ -987,6 +1017,88 @@ final class MacCacheTransferServer: ObservableObject {
         return text.contains("address already in use") || text.contains("错误 48") || text.contains("error 48")
     }
 
+    /// Phone sent catalog songs. Already stored files are offered immediately; the rest are downloaded.
+    func enqueueDownloads(_ requests: [MacCacheDownloadRequest]) async -> [MacCacheDownloadStatus] {
+        var items: [MacCacheDownloadStatus] = []
+        var toStart: [MacCacheDownloadRequest] = []
+        var seen = Set<String>()
+        for request in requests {
+            let videoId = request.videoId
+            guard seen.insert(videoId).inserted,
+                  MacCacheHTTP.isSafeTrackID(videoId),
+                  !LocalTrackID.isLocal(videoId)
+            else { continue }
+            downloadRequests[videoId] = request
+            let alreadyOffered = audioFiles[videoId] != nil
+            let stored = await PlaybackMediaStore.shared.localFileURL(videoId: videoId) != nil
+            if alreadyOffered || stored {
+                await attachCachedFile(videoId: videoId)
+                downloadStates[videoId] = "ready"
+                items.append(MacCacheDownloadStatus(videoId: videoId, state: "ready"))
+            } else if downloadStates[videoId] == "queued" {
+                items.append(MacCacheDownloadStatus(videoId: videoId, state: "queued"))
+            } else {
+                downloadStates[videoId] = "queued"
+                toStart.append(request)
+                items.append(MacCacheDownloadStatus(videoId: videoId, state: "queued"))
+            }
+        }
+        let store = downloadLibraryStore
+        for request in toStart {
+            MacSongCacheDownloads.start(
+                videoId: request.videoId,
+                thumbnailURL: request.thumbnailURL.flatMap(URL.init(string:)),
+                libraryStore: store
+            )
+        }
+        return items
+    }
+
+    func noteDownloadSettled(videoId: String, saved: Bool) {
+        guard downloadRequests[videoId] != nil || downloadStates[videoId] != nil else { return }
+        if saved {
+            Task { await self.attachCachedFile(videoId: videoId) }
+        } else if audioFiles[videoId] == nil {
+            downloadStates[videoId] = "failed"
+        }
+    }
+
+    private func statusItems() -> [MacCacheDownloadStatus] {
+        downloadStates.keys.sorted().map { videoId in
+            let state = audioFiles[videoId] != nil ? "ready" : (downloadStates[videoId] ?? "queued")
+            return MacCacheDownloadStatus(videoId: videoId, state: state)
+        }
+    }
+
+    private func attachCachedFile(videoId: String) async {
+        guard let file = await PlaybackMediaStore.shared.localFileURL(videoId: videoId) else { return }
+        let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        guard size > 0 else { return }
+        let request = downloadRequests[videoId]
+        let ext = file.pathExtension.isEmpty ? "m4a" : file.pathExtension.lowercased()
+        let cover = PlaybackCachedCover.fileURL(videoId: videoId)
+        let hasCover = FileManager.default.fileExists(atPath: cover.path)
+        let record = MacCacheTrackRecord(
+            videoId: videoId,
+            title: request?.title.isEmpty == false ? request!.title : videoId,
+            artist: request?.artist ?? "",
+            durationSeconds: request?.durationSeconds ?? 0,
+            byteCount: size,
+            fileExtension: ext,
+            hasCover: hasCover
+        )
+        if let index = tracks.firstIndex(where: { $0.videoId == videoId }) {
+            tracks[index] = record
+        } else {
+            tracks.append(record)
+        }
+        audioFiles[videoId] = file
+        if hasCover {
+            coverFiles[videoId] = cover
+        }
+        downloadStates[videoId] = "ready"
+    }
+
     /// Updates the songs a paired phone can list and download. Does not rebind the port or change the pairing code.
     func replaceOffer(tracks: [MacCacheTrackRecord], audio: [String: URL], covers: [String: URL]) {
         self.tracks = tracks
@@ -996,6 +1108,9 @@ final class MacCacheTransferServer: ObservableObject {
 
     func stop() {
         startGeneration += 1
+        MacSongCacheDownloads.onSettled = nil
+        downloadRequests = [:]
+        downloadStates = [:]
         presenceTimer?.invalidate()
         presenceTimer = nil
         publisher?.stop()
@@ -1013,6 +1128,21 @@ final class MacCacheTransferServer: ObservableObject {
         tracks = []
         audioFiles = [:]
         coverFiles = [:]
+    }
+
+    /// Replaces the code shown for a new pairing. Phones that already hold a token stay connected.
+    func refreshPairingCode() {
+        guard !token.isEmpty else { return }
+        pairingCode = Self.freshPairingCode(avoiding: pairingCode)
+    }
+
+    private static func freshPairingCode(avoiding current: String) -> String {
+        for _ in 0..<8 {
+            let next = String(format: "%06d", Int.random(in: 0...999_999))
+            if next != current { return next }
+        }
+        let bumped = ((Int(current) ?? 0) + 1) % 1_000_000
+        return String(format: "%06d", bumped)
     }
 
     private func publishBonjour() {
@@ -1090,6 +1220,21 @@ final class MacCacheTransferServer: ObservableObject {
         noteConnected(connection)
         if request.method == "POST", parts == ["v1", "ping"] {
             Self.respond(connection, status: 200, body: Data("{}".utf8))
+            return
+        }
+        if request.method == "POST", parts == ["v1", "downloads"] {
+            let decoded = try? JSONDecoder().decode(MacCacheDownloadRequestBody.self, from: request.body)
+            let requested = decoded?.tracks ?? []
+            Task { @MainActor in
+                let items = await self.enqueueDownloads(requested)
+                let body = (try? JSONEncoder().encode(MacCacheDownloadStatusBody(items: items))) ?? Data("{}".utf8)
+                Self.respond(connection, status: 200, type: "application/json", body: body)
+            }
+            return
+        }
+        if request.method == "GET", parts == ["v1", "downloads"] {
+            let body = (try? JSONEncoder().encode(MacCacheDownloadStatusBody(items: statusItems()))) ?? Data("{}".utf8)
+            Self.respond(connection, status: 200, type: "application/json", body: body)
             return
         }
         if request.method == "GET", parts == ["v1", "tracks"],
@@ -1425,6 +1570,29 @@ struct MacCacheTransferSession {
             throw status == 401 ? MacCacheTransferError.unauthorized : MacCacheTransferError.failed
         }
         return decoded.tracks
+    }
+
+    func requestDownloads(_ tracks: [MacCacheDownloadRequest]) async throws -> [MacCacheDownloadStatus] {
+        let body = try JSONEncoder().encode(MacCacheDownloadRequestBody(tracks: tracks))
+        let request = MacCacheHTTP.requestData(method: "POST", path: "/v1/downloads", token: token, body: body)
+        return try await downloadStatus(request)
+    }
+
+    func downloadStatuses() async throws -> [MacCacheDownloadStatus] {
+        let request = MacCacheHTTP.requestData(method: "GET", path: "/v1/downloads", token: token, body: nil)
+        return try await downloadStatus(request)
+    }
+
+    private func downloadStatus(_ request: Data) async throws -> [MacCacheDownloadStatus] {
+        let (status, data) = try await MacCacheHTTP.exchange(
+            endpoint: endpoint,
+            requestData: request,
+            fileDestination: nil
+        )
+        guard status == 200, let decoded = try? JSONDecoder().decode(MacCacheDownloadStatusBody.self, from: data) else {
+            throw status == 401 ? MacCacheTransferError.unauthorized : MacCacheTransferError.failed
+        }
+        return decoded.items
     }
 
     /// Keeps the Mac's connected-device count while this sheet is open.
