@@ -1033,8 +1033,11 @@ final class PlaybackController: ObservableObject {
                     videoId: expectedVideoId,
                     "isLive=\(item.isLive) allowPrepare=\(canConsumePrepare)"
                 )
-                // Imported music plays the local file. Do not resolve a stream.
-                if LocalTrackID.isLocal(expectedVideoId) || catalogTrack?.isImportedLocally == true {
+                // Imported music, and a Mac transfer of this same song, play the local file.
+                let playsImportedCatalog = LocalTrackID.isLocal(expectedVideoId)
+                    || catalogTrack?.isImportedLocally == true
+                let transferredURL = playsImportedCatalog ? nil : macCachePlaybackURL(videoId: expectedVideoId)
+                if playsImportedCatalog || transferredURL != nil {
                     guard generation == resolveGeneration,
                           !Task.isCancelled,
                           isCurrentResolveTarget(expectedVideoId)
@@ -1044,11 +1047,13 @@ final class PlaybackController: ObservableObject {
                     }
                     PlaybackPreparer.shared.invalidate(videoId: expectedVideoId)
                     NextTrackPrimer.shared.invalidate(videoId: expectedVideoId)
-                    let relative = catalogTrack?.localRelativePath
-                    guard let importURL = LocalMediaStore.shared.audioURL(
-                        trackId: expectedVideoId,
-                        relativePath: relative
-                    ) else {
+                    let importURL = playsImportedCatalog
+                        ? LocalMediaStore.shared.audioURL(
+                            trackId: expectedVideoId,
+                            relativePath: catalogTrack?.localRelativePath
+                        )
+                        : transferredURL
+                    guard let importURL else {
                         lastError = L("import.error.missing_file")
                         isBuffering = false
                         PlayProbe.log("play.fail", videoId: expectedVideoId, "import missing file")
@@ -1060,7 +1065,8 @@ final class PlaybackController: ObservableObject {
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = true
                     #endif
-                    PlayProbe.log("play.import", videoId: expectedVideoId, importURL.lastPathComponent)
+                    let importSource = playsImportedCatalog ? "import" : "mac-cache"
+                    PlayProbe.log("play.import", videoId: expectedVideoId, "\(importSource) \(importURL.lastPathComponent)")
                     let seekTo = pendingSeekSeconds
                     pendingSeekSeconds = 0
                     play(url: importURL, seekTo: seekTo > 1 ? seekTo : nil)
@@ -1075,7 +1081,7 @@ final class PlaybackController: ObservableObject {
                     }
                     refreshFavoriteState()
                     persistSession(immediate: true)
-                    PlayProbe.log("play.ok", videoId: expectedVideoId, "source=import")
+                    PlayProbe.log("play.ok", videoId: expectedVideoId, "source=\(importSource)")
                     return
                 }
                 #if targetEnvironment(macCatalyst)
@@ -2035,7 +2041,19 @@ final class PlaybackController: ObservableObject {
     /// Local files and tracks brought in from another source. Playback must not resolve them.
     private func isImportedLocalTrack(_ videoId: String) -> Bool {
         if LocalTrackID.isLocal(videoId) { return true }
-        return libraryStore?.track(id: videoId)?.isImportedLocally == true
+        if libraryStore?.track(id: videoId)?.isImportedLocally == true { return true }
+        return macCachePlaybackURL(videoId: videoId) != nil
+    }
+
+    /// File received from Mac for this catalog song. The playlist row keeps its original id.
+    private func macCachePlaybackURL(videoId: String) -> URL? {
+        guard !videoId.isEmpty, !LocalTrackID.isLocal(videoId),
+              let transferred = libraryStore?.importedTrack(remoteURI: "mac-cache:\(videoId)")
+        else { return nil }
+        return LocalMediaStore.shared.audioURL(
+            trackId: transferred.trackId,
+            relativePath: transferred.localRelativePath
+        )
     }
 
     /// Prepare next VOD resolve, then prime its AVPlayerItem when ready.
