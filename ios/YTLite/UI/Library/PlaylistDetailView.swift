@@ -33,6 +33,10 @@ struct PlaylistDetailView: View {
     @State private var showBatchPlaylistPicker = false
     @State private var showRemoveConfirm = false
     @State private var showDeleteConfirm = false
+    /// How far the song list has moved up. Drives the header from the hero into one row.
+    @State private var scrollOffset: CGFloat = 0
+    @State private var headerRestMinY: CGFloat?
+    @State private var scrollBridge = PlaylistDetailScrollBridge()
 
     init(playlist: LibraryPlaylist, onChange: @escaping () -> Void) {
         self.playlist = playlist
@@ -41,7 +45,8 @@ struct PlaylistDetailView: View {
     }
 
     private var canEdit: Bool { cachedSystemType == nil }
-    private var canReorder: Bool { sort == .manual }
+    /// Two or more songs can be dragged. Selection mode keeps the checkmarks in place of the handle.
+    private var canReorder: Bool { !isSelectionMode && cachedTracks.count > 1 }
 
     private var isThisPlaylistActive: Bool {
         playback.sourcePlaylistId == cachedPlaylistId && !playback.queue.isEmpty
@@ -50,21 +55,103 @@ struct PlaylistDetailView: View {
     private var showPause: Bool { isThisPlaylistActive && playback.isPlaying }
 
     var body: some View {
+        GeometryReader { geo in
+            let expanded = expandedHeaderHeight(width: geo.size.width)
+            let compact = PlaylistCollapsingHeader.compactHeight
+            let distance = max(1, expanded - compact)
+            let scrolled = min(max(0, scrollOffset), distance)
+            let progress = scrolled / distance
+            let visible = expanded - scrolled
+            ZStack(alignment: .top) {
+                trackList(spacerHeight: expanded)
+                PlaylistCollapsingHeader(
+                    progress: progress,
+                    coverURLs: coverURLs,
+                    systemType: cachedSystemType,
+                    title: displayTitle,
+                    stats: statsText,
+                    canEdit: canEdit,
+                    showPause: showPause,
+                    playDisabled: cachedTracks.isEmpty && !isThisPlaylistActive,
+                    onCover: { showPhotoPicker = true },
+                    onRename: presentRename,
+                    onPlay: playOrToggle,
+                    onMore: presentPlaylistMore
+                )
+                .frame(width: geo.size.width, height: expanded, alignment: .top)
+                .frame(height: visible, alignment: .top)
+                .clipped()
+                .background(YTLiteColor.background.allowsHitTesting(false))
+                sortRow
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(YTLiteColor.background)
+                    .offset(y: visible)
+            }
+            .coordinateSpace(name: "playlistDetail")
+        }
+        .background(YTLiteColor.background)
+        .animation(nil, value: scrollOffset)
+        .onPreferenceChange(PlaylistHeaderOffsetKey.self) { minY in
+            if headerRestMinY == nil || minY > (headerRestMinY ?? minY) {
+                headerRestMinY = minY
+            }
+            let next = max(0, (headerRestMinY ?? minY) - minY)
+            guard abs(next - scrollOffset) > 0.5 else { return }
+            scrollOffset = next
+        }
+    }
+
+    private func expandedHeaderHeight(width: CGFloat) -> CGFloat {
+        let cover = min(220, max(0, width - 32))
+        // Top pad, cover, gaps, one title line, stats, button-row inset, play button, bottom pad.
+        return 8 + cover + 12 + 28 + 12 + 16 + 12 + 8 + 72 + 8
+    }
+
+    private func trackList(spacerHeight: CGFloat) -> some View {
         List {
             Section {
-                header
+                Color.clear
+                    .frame(height: spacerHeight)
+                    .overlay {
+                        GeometryReader { proxy in
+                            let cover = min(220, max(0, proxy.size.width - YTLiteLayout.screenPadding * 2))
+                            Color.clear
+                                .frame(width: cover, height: cover)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    guard canEdit else { return }
+                                    showPhotoPicker = true
+                                }
+                                .position(x: proxy.size.width / 2, y: 8 + cover / 2)
+                                .allowsHitTesting(canEdit)
+                        }
+                    }
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: PlaylistHeaderOffsetKey.self,
+                                value: proxy.frame(in: .named("playlistDetail")).minY
+                            )
+                        }
+                    )
+                    .accessibilityHidden(true)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(YTLiteColor.background)
                     .listRowSeparator(.hidden)
 
                 sortRow
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     .listRowBackground(YTLiteColor.background)
                     .listRowSeparator(.hidden)
             }
 
-            Section {
-                if cachedTracks.isEmpty {
+            if cachedTracks.isEmpty {
+                Section {
                     Text(L("library.empty_playlist"))
                         .font(YTLiteType.body)
                         .foregroundStyle(YTLiteColor.onSurfaceVariant)
@@ -72,9 +159,11 @@ struct PlaylistDetailView: View {
                         .padding(.vertical, 32)
                         .listRowBackground(YTLiteColor.background)
                         .listRowSeparator(.hidden)
-                } else {
+                }
+            } else {
+                Section {
                     // `tracksVersion` + row Equatable keep List cells stable across playback publishes.
-                    ForEach(Array(cachedTracks.enumerated()), id: \.element.trackId) { index, row in
+                    ForEach(cachedTracks) { row in
                         PlaylistDetailTrackRow(
                             row: row,
                             isSelectionMode: isSelectionMode,
@@ -82,7 +171,7 @@ struct PlaylistDetailView: View {
                             onPlay: {
                                 if isSelectionMode {
                                     toggleSelection(row.trackId)
-                                } else {
+                                } else if let index = cachedTracks.firstIndex(where: { $0.trackId == row.trackId }) {
                                     play(at: index)
                                 }
                             },
@@ -100,13 +189,20 @@ struct PlaylistDetailView: View {
                         .listRowBackground(YTLiteColor.background)
                         .id("\(tracksVersion)-\(row.trackId)")
                     }
-                    .onMove(perform: canReorder && !isSelectionMode ? moveTracks : nil)
+                    .onMove(perform: canReorder ? moveTracks : nil)
                 }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .listSectionSpacing(0)
         .background(YTLiteColor.background)
+        .background(
+            PlaylistDetailScrollOffsetReader(bridge: scrollBridge) { offset in
+                guard abs(offset - scrollOffset) > 0.5 else { return }
+                scrollOffset = offset
+            }
+        )
         .ytLiteMiniPlayerScrollInset()
         .environment(\.editMode, .constant(canReorder && !isSelectionMode && !cachedTracks.isEmpty ? .active : .inactive))
         .navigationBarTitleDisplayMode(.inline)
@@ -148,6 +244,14 @@ struct PlaylistDetailView: View {
                 displayName: playlistDisplayName,
                 onSelect: { target in
                     addSelected(to: target)
+                    showBatchPlaylistPicker = false
+                },
+                onPlayNext: {
+                    playSelectedNext()
+                    showBatchPlaylistPicker = false
+                },
+                onAddToQueue: {
+                    addSelectedToQueue()
                     showBatchPlaylistPicker = false
                 }
             )
@@ -216,74 +320,6 @@ struct PlaylistDetailView: View {
             photoItem = nil
             Task { await applyPhotoCover(item) }
         }
-    }
-
-    private var header: some View {
-        VStack(spacing: 12) {
-            ZStack(alignment: .bottomTrailing) {
-                PlaylistDetailCoverArt(
-                    coverURLs: coverURLs,
-                    systemType: cachedSystemType
-                )
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: 220)
-
-                if canEdit {
-                    Image(systemName: "camera.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(YTLiteColor.onSurface)
-                        .frame(width: 32, height: 32)
-                        .background(YTLiteColor.surfaceElevated.opacity(0.92), in: Circle())
-                        .padding(10)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard canEdit else { return }
-                showPhotoPicker = true
-            }
-            .accessibilityAddTraits(canEdit ? .isButton : [])
-            .accessibilityLabel(canEdit ? "Change cover" : "Playlist cover")
-
-            Text(displayTitle)
-                .font(.title2.bold())
-                .foregroundStyle(YTLiteColor.onSurface)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-
-            Text(statsText)
-                .font(YTLiteType.meta)
-                .foregroundStyle(YTLiteColor.onSurfaceVariant)
-
-            HStack(spacing: 28) {
-                if canEdit {
-                    circleIconButton(systemName: "pencil") {
-                        presentRename()
-                    }
-                } else {
-                    Color.clear.frame(width: 48, height: 48)
-                }
-
-                Button(action: playOrToggle) {
-                    Image(systemName: showPause ? "pause.fill" : "play.fill")
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(YTLiteColor.onAccent)
-                        .frame(width: 72, height: 72)
-                        .background(YTLiteColor.accent, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(cachedTracks.isEmpty && !isThisPlaylistActive)
-
-                circleIconButton(systemName: "ellipsis") {
-                    presentPlaylistMore()
-                }
-            }
-            .padding(.top, 8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, YTLiteLayout.screenPadding)
-        .padding(.vertical, 8)
     }
 
     private var sortRow: some View {
@@ -410,6 +446,22 @@ struct PlaylistDetailView: View {
     }
     #endif
 
+    private func playSelectedNext() {
+        let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
+        guard !items.isEmpty else { return }
+        playback.insertNext(items)
+        trackActions.showToast(L("toast.playing_next"))
+        exitSelectionMode()
+    }
+
+    private func addSelectedToQueue() {
+        let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
+        guard !items.isEmpty else { return }
+        playback.appendToQueue(items)
+        trackActions.showToast(L("toast.added_to_queue"))
+        exitSelectionMode()
+    }
+
     private func addSelected(to playlist: LibraryPlaylist) {
         guard let store else { return }
         let chosen = cachedTracks.filter { selectedIds.contains($0.trackId) }
@@ -442,17 +494,6 @@ struct PlaylistDetailView: View {
         trackActions.notifyListsChanged()
         onChange()
         exitSelectionMode()
-    }
-
-    private func circleIconButton(systemName: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(YTLiteColor.onSurface)
-                .frame(width: 48, height: 48)
-                .background(YTLiteColor.surfaceVariant, in: Circle())
-        }
-        .buttonStyle(.plain)
     }
 
     private var displayTitle: String {
@@ -559,12 +600,15 @@ struct PlaylistDetailView: View {
         var ids = cachedTracks.map(\.trackId)
         ids.move(fromOffsets: source, toOffset: destination)
         orderedTrackIds = ids
+        // A drag is an explicit order, so later sorts don't put the songs back.
+        if sort != .manual {
+            sort = .manual
+            sort.persist(for: playlist.playlistId)
+        }
         let live = store?.playlist(id: playlist.playlistId) ?? playlist
         store?.reorderPlaylistTracks(live, orderedTrackIds: ids)
-        // Local reorder without a full store round-trip.
         let byId = Dictionary(uniqueKeysWithValues: cachedTracks.map { ($0.trackId, $0) })
         cachedTracks = ids.compactMap { byId[$0] }
-        tracksVersion &+= 1
         onChange()
     }
 
@@ -829,6 +873,261 @@ private struct PlaylistDetailCoverArt: View {
         RemoteImage(url: url)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+    }
+}
+
+// MARK: - Collapsing header
+
+/// Pinned hero that shrinks from the cover stack into a single row as the list scrolls.
+private struct PlaylistCollapsingHeader: View {
+    static let compactHeight: CGFloat = 64
+
+    let progress: CGFloat
+    let coverURLs: [URL]
+    let systemType: String?
+    let title: String
+    let stats: String
+    let canEdit: Bool
+    let showPause: Bool
+    let playDisabled: Bool
+    let onCover: () -> Void
+    let onRename: () -> Void
+    let onPlay: () -> Void
+    let onMore: () -> Void
+
+    var body: some View {
+        let p = min(1, max(0, progress))
+        GeometryReader { geo in
+            let coverSide = min(220, max(0, geo.size.width - YTLiteLayout.screenPadding * 2))
+            ZStack(alignment: .top) {
+                expandedHero(coverSide: coverSide)
+                    .opacity(Double(max(0, 1 - p / 0.55)))
+                    .allowsHitTesting(p < 0.45)
+                compactHero
+                    .opacity(Double(max(0, (p - 0.2) / 0.8)))
+                    .allowsHitTesting(p >= 0.45)
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
+    }
+
+    /// Full hero. Cover stays square.
+    private func expandedHero(coverSide: CGFloat) -> some View {
+        VStack(spacing: 12) {
+            squareCover(side: coverSide, showsCamera: true)
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(YTLiteColor.onSurface)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+            Text(stats)
+                .font(YTLiteType.meta)
+                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                .lineLimit(1)
+            HStack(spacing: 28) {
+                if canEdit {
+                    roundButton(systemName: "pencil", side: 48, icon: 18, action: onRename)
+                } else {
+                    Color.clear.frame(width: 48, height: 48)
+                }
+                playButton(side: 72, icon: 28)
+                roundButton(systemName: "ellipsis", side: 48, icon: 18, action: onMore)
+            }
+            .padding(.top, 8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.vertical, 8)
+    }
+
+    /// One row under the navigation bar. Cover stays a square beside the title.
+    private var compactHero: some View {
+        HStack(spacing: 10) {
+            squareCover(side: 44, showsCamera: false)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(YTLiteColor.onSurface)
+                    .lineLimit(1)
+                Text(stats)
+                    .font(YTLiteType.meta)
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                if canEdit {
+                    roundButton(systemName: "pencil", side: 32, icon: 15, action: onRename)
+                }
+                playButton(side: 36, icon: 16)
+                roundButton(systemName: "ellipsis", side: 32, icon: 15, action: onMore)
+            }
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .frame(height: Self.compactHeight)
+    }
+
+    private func squareCover(side: CGFloat, showsCamera: Bool) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            PlaylistDetailCoverArt(coverURLs: coverURLs, systemType: systemType)
+                .aspectRatio(1, contentMode: .fill)
+                .frame(width: side, height: side)
+                .clipped()
+            if showsCamera && canEdit {
+                Image(systemName: "camera.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(YTLiteColor.onSurface)
+                    .frame(width: 32, height: 32)
+                    .background(YTLiteColor.surfaceElevated.opacity(0.92), in: Circle())
+                    .padding(8)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard canEdit else { return }
+            onCover()
+        }
+        .accessibilityAddTraits(canEdit ? .isButton : [])
+        .accessibilityLabel(canEdit ? "Change cover" : "Playlist cover")
+    }
+
+    private func playButton(side: CGFloat, icon: CGFloat) -> some View {
+        Button(action: onPlay) {
+            Image(systemName: showPause ? "pause.fill" : "play.fill")
+                .font(.system(size: icon, weight: .semibold))
+                .foregroundStyle(YTLiteColor.onAccent)
+                .frame(width: side, height: side)
+                .background(YTLiteColor.accent, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(playDisabled)
+    }
+
+    private func roundButton(
+        systemName: String,
+        side: CGFloat,
+        icon: CGFloat,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: icon, weight: .medium))
+                .foregroundStyle(YTLiteColor.onSurface)
+                .frame(width: side, height: side)
+                .background(YTLiteColor.surfaceVariant, in: Circle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct PlaylistHeaderOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+/// Remembers where the playlist list rests so the header collapse starts at zero.
+private final class PlaylistDetailScrollBridge {
+    private var restOffset: CGFloat?
+
+    func displayedOffset(of scrollView: UIScrollView) -> CGFloat {
+        let raw = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        if restOffset == nil {
+            restOffset = raw
+        }
+        return max(0, raw - (restOffset ?? 0))
+    }
+}
+
+/// Reads the playlist list's content offset. Lives on the list, not inside a recycled row.
+private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
+    let bridge: PlaylistDetailScrollBridge
+    var onChange: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onChange = onChange
+        context.coordinator.bridge = bridge
+        context.coordinator.attach(from: uiView)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(bridge: bridge, onChange: onChange)
+    }
+
+    final class Coordinator: NSObject {
+        var bridge: PlaylistDetailScrollBridge
+        var onChange: (CGFloat) -> Void
+        private weak var observed: UIScrollView?
+        private var token: NSKeyValueObservation?
+
+        init(bridge: PlaylistDetailScrollBridge, onChange: @escaping (CGFloat) -> Void) {
+            self.bridge = bridge
+            self.onChange = onChange
+        }
+
+        func attach(from view: UIView) {
+            guard observed == nil else { return }
+            DispatchQueue.main.async { [weak self, weak view] in
+                self?.attachLater(from: view, attemptsLeft: 8)
+            }
+        }
+
+        private func attachLater(from view: UIView?, attemptsLeft: Int) {
+            guard observed == nil, let view else { return }
+            if let scroll = Self.findCollectionView(from: view) {
+                observed = scroll
+                token = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+                    guard let self else { return }
+                    let y = self.bridge.displayedOffset(of: scroll)
+                    if Thread.isMainThread {
+                        self.onChange(y)
+                    } else {
+                        DispatchQueue.main.async { self.onChange(y) }
+                    }
+                }
+                onChange(bridge.displayedOffset(of: scroll))
+                return
+            }
+            guard attemptsLeft > 0 else { return }
+            DispatchQueue.main.async { [weak self, weak view] in
+                self?.attachLater(from: view, attemptsLeft: attemptsLeft - 1)
+            }
+        }
+
+        private static func findCollectionView(from view: UIView) -> UIScrollView? {
+            var node: UIView? = view
+            var hops = 0
+            while let current = node, hops < 10 {
+                if let found = collectionView(in: current) {
+                    return found
+                }
+                node = current.superview
+                hops += 1
+            }
+            return nil
+        }
+
+        private static func collectionView(in view: UIView) -> UIScrollView? {
+            if let collection = view as? UICollectionView {
+                return collection
+            }
+            for subview in view.subviews {
+                if let found = collectionView(in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
     }
 }
 

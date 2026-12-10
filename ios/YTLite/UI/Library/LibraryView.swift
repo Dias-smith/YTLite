@@ -442,6 +442,14 @@ struct LibraryView: View {
                     onSelect: { playlist in
                         addSelectedSongs(to: playlist)
                         showBatchPlaylistPicker = false
+                    },
+                    onPlayNext: {
+                        playSelectedSongsNext()
+                        showBatchPlaylistPicker = false
+                    },
+                    onAddToQueue: {
+                        addSelectedSongsToQueue()
+                        showBatchPlaylistPicker = false
                     }
                 )
                 .presentationDetents([.medium, .large])
@@ -1322,6 +1330,22 @@ struct LibraryView: View {
         reload()
     }
 
+    private func playSelectedSongsNext() {
+        let items = songs.filter { selectedIds.contains($0.videoId) }
+        guard !items.isEmpty else { return }
+        playback.insertNext(items)
+        trackActions.showToast(L("toast.playing_next"))
+        exitSelectionMode()
+    }
+
+    private func addSelectedSongsToQueue() {
+        let items = songs.filter { selectedIds.contains($0.videoId) }
+        guard !items.isEmpty else { return }
+        playback.appendToQueue(items)
+        trackActions.showToast(L("toast.added_to_queue"))
+        exitSelectionMode()
+    }
+
     private func enterReorderMode() {
         exitSelectionMode()
         viewMode = .list
@@ -1538,8 +1562,27 @@ struct LibraryPlaylistPickSheet: View {
     let title: String
     var displayName: (LibraryPlaylist) -> String
     var onSelect: (LibraryPlaylist) -> Void
+    var onPlayNext: (() -> Void)? = nil
+    var onAddToQueue: (() -> Void)? = nil
+
+    @Environment(\.libraryStore) private var store
+    @State private var showCreate = false
+    @State private var newName = ""
 
     var body: some View {
+        Group {
+            if showCreate {
+                createPlaylistContent
+            } else {
+                pickerContent
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(YTLiteColor.surfaceElevated.ignoresSafeArea())
+        .interactiveDismissDisabled(showCreate)
+    }
+
+    private var pickerContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             YTLiteSheetGrabHandle()
             YTLiteSheetTitle(title: title)
@@ -1547,6 +1590,27 @@ struct LibraryPlaylistPickSheet: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    YTLiteSheetActionRow(
+                        systemImage: "plus",
+                        title: L("library.new_playlist")
+                    ) {
+                        newName = ""
+                        showCreate = true
+                    }
+                    if let onPlayNext {
+                        YTLiteSheetActionRow(
+                            systemImage: "text.insert",
+                            title: L("action.play_next"),
+                            action: onPlayNext
+                        )
+                    }
+                    if let onAddToQueue {
+                        YTLiteSheetActionRow(
+                            systemImage: "text.append",
+                            title: L("action.add_to_queue"),
+                            action: onAddToQueue
+                        )
+                    }
                     ForEach(playlists, id: \.playlistId) { playlist in
                         YTLiteSheetActionRow(
                             systemImage: playlistRowIcon(for: playlist),
@@ -1559,8 +1623,44 @@ struct LibraryPlaylistPickSheet: View {
                 .padding(.bottom, 28)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(YTLiteColor.surfaceElevated.ignoresSafeArea())
+    }
+
+    /// Inline form. A nested sheet plus the keyboard dismisses this picker on device.
+    private var createPlaylistContent: some View {
+        VStack(spacing: 0) {
+            YTLiteSheetGrabHandle()
+            YTLiteSheetTitle(title: L("library.new_playlist"))
+
+            Text(L("common.name"))
+                .font(YTLiteType.meta)
+                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, YTLiteLayout.screenPadding)
+                .padding(.bottom, 6)
+
+            YTLiteSheetField(placeholder: L("common.name"), text: $newName)
+
+            Spacer(minLength: 20)
+
+            VStack(spacing: 10) {
+                YTLiteSheetPrimaryButton(
+                    title: L("common.create"),
+                    enabled: !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ) {
+                    let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty, let store else { return }
+                    let playlist = store.createPlaylist(name: name)
+                    newName = ""
+                    showCreate = false
+                    onSelect(playlist)
+                }
+                YTLiteSheetSecondaryButton(title: L("common.cancel")) {
+                    newName = ""
+                    showCreate = false
+                }
+            }
+            .padding(.bottom, 28)
+        }
     }
 
     private func playlistRowIcon(for playlist: LibraryPlaylist) -> String {
@@ -2295,6 +2395,14 @@ struct HistoryDetailView: View {
                 onSelect: { playlist in
                     addSelectedToPlaylist(playlist)
                     showBatchPlaylistPicker = false
+                },
+                onPlayNext: {
+                    playSelectedNext()
+                    showBatchPlaylistPicker = false
+                },
+                onAddToQueue: {
+                    addSelectedToQueue()
+                    showBatchPlaylistPicker = false
                 }
             )
             .presentationDetents([.medium, .large])
@@ -2469,6 +2577,22 @@ struct HistoryDetailView: View {
         exitSelectionMode()
         onChange()
         trackActions.notifyListsChanged()
+    }
+
+    private func playSelectedNext() {
+        let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
+        guard !items.isEmpty else { return }
+        playback.insertNext(items)
+        trackActions.showToast(L("toast.playing_next"))
+        exitSelectionMode()
+    }
+
+    private func addSelectedToQueue() {
+        let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
+        guard !items.isEmpty else { return }
+        playback.appendToQueue(items)
+        trackActions.showToast(L("toast.added_to_queue"))
+        exitSelectionMode()
     }
 
     private func removeFromHistory(_ ids: [String]) {

@@ -733,6 +733,43 @@ final class PlaybackController: ObservableObject {
         persistSession(immediate: true)
     }
 
+    /// Insert a block immediately after the current track, keeping the given order.
+    func insertNext(_ items: [VideoItem]) {
+        guard !items.isEmpty else { return }
+        if queue.isEmpty {
+            play(items: items, startAt: 0)
+            return
+        }
+        guard queue.indices.contains(queueIndex) else { return }
+        let currentId = queue[queueIndex].videoId
+        var seen: Set<String> = [currentId]
+        var block: [VideoItem] = []
+        block.reserveCapacity(items.count)
+        for item in items where seen.insert(item.videoId).inserted {
+            block.append(item)
+        }
+        guard !block.isEmpty else { return }
+        let blockIds = Set(block.map(\.videoId))
+        var removedBefore = 0
+        var next: [VideoItem] = []
+        next.reserveCapacity(queue.count + block.count)
+        for (index, item) in queue.enumerated() {
+            if index != queueIndex, blockIds.contains(item.videoId) {
+                if index < queueIndex { removedBefore += 1 }
+                continue
+            }
+            next.append(item)
+        }
+        let newIndex = queueIndex - removedBefore
+        let insertAt = min(newIndex + 1, next.count)
+        next.insert(contentsOf: block, at: insertAt)
+        queueIndex = newIndex
+        queue = next
+        syncOriginalOrderInsert(block, at: insertAt)
+        persistSession(immediate: true)
+        refreshRemoteCommandEnabled()
+    }
+
     /// Append to the end of the play queue (Android "Add to queue").
     func appendToQueue(_ item: VideoItem) {
         appendToQueue([item])
@@ -850,14 +887,18 @@ final class PlaybackController: ObservableObject {
     }
 
     private func syncOriginalOrderInsert(_ item: VideoItem, near insertAt: Int) {
+        syncOriginalOrderInsert([item], at: insertAt)
+    }
+
+    private func syncOriginalOrderInsert(_ items: [VideoItem], at insertAt: Int) {
+        guard !items.isEmpty else { return }
         guard var order = originalOrder else {
             if !shuffleEnabled { originalOrder = queue }
             return
         }
-        if let existing = order.firstIndex(where: { $0.videoId == item.videoId }) {
-            order.remove(at: existing)
-        }
-        order.insert(item, at: min(insertAt, order.count))
+        let ids = Set(items.map(\.videoId))
+        order.removeAll { ids.contains($0.videoId) }
+        order.insert(contentsOf: items, at: min(insertAt, order.count))
         originalOrder = order
     }
 

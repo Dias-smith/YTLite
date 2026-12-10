@@ -140,6 +140,14 @@ struct ImportedTracksListView: View {
                 onSelect: { playlist in
                     addSelectedToPlaylist(playlist)
                     showBatchPlaylistPicker = false
+                },
+                onPlayNext: {
+                    playSelectedNext()
+                    showBatchPlaylistPicker = false
+                },
+                onAddToQueue: {
+                    addSelectedToQueue()
+                    showBatchPlaylistPicker = false
                 }
             )
             .presentationDetents([.medium, .large])
@@ -433,6 +441,22 @@ struct ImportedTracksListView: View {
         case SystemPlaylistType.watchLater: return L("library.watch_later")
         default: return playlist.name
         }
+    }
+
+    private func playSelectedNext() {
+        let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
+        guard !items.isEmpty else { return }
+        playback.insertNext(items)
+        trackActions.showToast(L("toast.playing_next"))
+        exitSelectionMode()
+    }
+
+    private func addSelectedToQueue() {
+        let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
+        guard !items.isEmpty else { return }
+        playback.appendToQueue(items)
+        trackActions.showToast(L("toast.added_to_queue"))
+        exitSelectionMode()
     }
 
     private func addSelectedToPlaylist(_ playlist: LibraryPlaylist) {
