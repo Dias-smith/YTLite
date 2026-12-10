@@ -63,7 +63,7 @@ struct PlaylistDetailView: View {
             let progress = scrolled / distance
             let visible = expanded - scrolled
             ZStack(alignment: .top) {
-                trackList(spacerHeight: expanded)
+                trackList(spacerHeight: expanded, collapseDistance: distance)
                 PlaylistCollapsingHeader(
                     progress: progress,
                     coverURLs: coverURLs,
@@ -109,7 +109,7 @@ struct PlaylistDetailView: View {
         return 8 + cover + 12 + 28 + 12 + 16 + 12 + 8 + 72 + 8
     }
 
-    private func trackList(spacerHeight: CGFloat) -> some View {
+    private func trackList(spacerHeight: CGFloat, collapseDistance: CGFloat) -> some View {
         List {
             Section {
                 Color.clear
@@ -198,7 +198,7 @@ struct PlaylistDetailView: View {
         .listSectionSpacing(0)
         .background(YTLiteColor.background)
         .background(
-            PlaylistDetailScrollOffsetReader(bridge: scrollBridge) { offset in
+            PlaylistDetailScrollOffsetReader(bridge: scrollBridge, collapseDistance: collapseDistance) { offset in
                 guard abs(offset - scrollOffset) > 0.5 else { return }
                 scrollOffset = offset
             }
@@ -450,7 +450,7 @@ struct PlaylistDetailView: View {
         let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
         guard !items.isEmpty else { return }
         playback.insertNext(items)
-        trackActions.showToast(L("toast.playing_next"))
+        trackActions.showToastAfterSheet(L("toast.playing_next"))
         exitSelectionMode()
     }
 
@@ -458,7 +458,7 @@ struct PlaylistDetailView: View {
         let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
         guard !items.isEmpty else { return }
         playback.appendToQueue(items)
-        trackActions.showToast(L("toast.added_to_queue"))
+        trackActions.showToastAfterSheet(L("toast.added_to_queue"))
         exitSelectionMode()
     }
 
@@ -469,7 +469,7 @@ struct PlaylistDetailView: View {
             store.add(item: row.item, to: playlist, persist: false)
         }
         store.save()
-        trackActions.showToast(Lf("toast.saved_to", playlistDisplayName(playlist)))
+        trackActions.showToastAfterSheet(Lf("toast.saved_to", playlistDisplayName(playlist)))
         trackActions.notifyListsChanged()
         exitSelectionMode()
     }
@@ -1031,20 +1031,36 @@ private struct PlaylistHeaderOffsetKey: PreferenceKey {
 
 /// Remembers where the playlist list rests so the header collapse starts at zero.
 private final class PlaylistDetailScrollBridge {
+    /// Distance from the full hero to the one-row header. Updated with the list width.
+    var collapseDistance: CGFloat = 0
+    /// +1 while the list is moving up (collapsing), −1 while it is moving down.
+    private(set) var lastDirection: CGFloat = 0
     private var restOffset: CGFloat?
+    private var lastRaw: CGFloat?
 
     func displayedOffset(of scrollView: UIScrollView) -> CGFloat {
         let raw = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         if restOffset == nil {
             restOffset = raw
         }
+        if let lastRaw, abs(raw - lastRaw) > 0.5 {
+            lastDirection = raw > lastRaw ? 1 : -1
+        }
+        lastRaw = raw
         return max(0, raw - (restOffset ?? 0))
+    }
+
+    func contentOffsetY(forDisplayed displayed: CGFloat, scrollView: UIScrollView) -> CGFloat {
+        let raw = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        let current = max(0, raw - (restOffset ?? raw))
+        return scrollView.contentOffset.y + (displayed - current)
     }
 }
 
 /// Reads the playlist list's content offset. Lives on the list, not inside a recycled row.
 private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
     let bridge: PlaylistDetailScrollBridge
+    var collapseDistance: CGFloat
     var onChange: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> UIView {
@@ -1057,6 +1073,7 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.onChange = onChange
         context.coordinator.bridge = bridge
+        bridge.collapseDistance = collapseDistance
         context.coordinator.attach(from: uiView)
     }
 
@@ -1069,10 +1086,26 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
         var onChange: (CGFloat) -> Void
         private weak var observed: UIScrollView?
         private var token: NSKeyValueObservation?
+        private var fingerDown = false
+        private var gestureID = 0
+        /// Captured when the finger lifts. +1 collapses, −1 expands.
+        private var releaseCollapsing = true
+        private var applyingSnap = false
+        private var displayLink: CADisplayLink?
+        private var snapStartY: CGFloat = 0
+        private var snapTargetY: CGFloat = 0
+        private var snapStartTime: CFTimeInterval = 0
+        private var snapDuration: CFTimeInterval = 0.32
+        private var settleWork: DispatchWorkItem?
 
         init(bridge: PlaylistDetailScrollBridge, onChange: @escaping (CGFloat) -> Void) {
             self.bridge = bridge
             self.onChange = onChange
+        }
+
+        deinit {
+            displayLink?.invalidate()
+            settleWork?.cancel()
         }
 
         func attach(from view: UIView) {
@@ -1089,12 +1122,17 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
                 token = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
                     guard let self else { return }
                     let y = self.bridge.displayedOffset(of: scroll)
-                    if Thread.isMainThread {
+                    let deliver = {
                         self.onChange(y)
+                        self.noteSettled(scroll, displayed: y)
+                    }
+                    if Thread.isMainThread {
+                        deliver()
                     } else {
-                        DispatchQueue.main.async { self.onChange(y) }
+                        DispatchQueue.main.async(execute: deliver)
                     }
                 }
+                scroll.panGestureRecognizer.addTarget(self, action: #selector(handlePan(_:)))
                 onChange(bridge.displayedOffset(of: scroll))
                 return
             }
@@ -1102,6 +1140,100 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
             DispatchQueue.main.async { [weak self, weak view] in
                 self?.attachLater(from: view, attemptsLeft: attemptsLeft - 1)
             }
+        }
+
+        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let scroll = pan.view as? UIScrollView else { return }
+            switch pan.state {
+            case .began, .changed:
+                fingerDown = true
+                gestureID += pan.state == .began ? 1 : 0
+                stopSnap()
+            case .ended, .cancelled, .failed:
+                fingerDown = false
+                let velocity = -pan.velocity(in: scroll).y
+                if velocity > 40 {
+                    releaseCollapsing = true
+                } else if velocity < -40 {
+                    releaseCollapsing = false
+                } else {
+                    releaseCollapsing = bridge.lastDirection >= 0
+                }
+                let generation = gestureID
+                DispatchQueue.main.async { [weak self, weak scroll] in
+                    guard let self, let scroll, !self.fingerDown, self.gestureID == generation else { return }
+                    self.snapToEnd(scroll)
+                }
+            default:
+                break
+            }
+        }
+
+        /// If the list coasts to a stop between the two header forms, finish the snap.
+        private func noteSettled(_ scroll: UIScrollView, displayed: CGFloat) {
+            settleWork?.cancel()
+            guard !fingerDown, !applyingSnap else { return }
+            let distance = bridge.collapseDistance
+            guard distance > 1, displayed > 6, displayed < distance - 6 else { return }
+            let work = DispatchWorkItem { [weak self, weak scroll] in
+                guard let self, let scroll, !self.fingerDown, !self.applyingSnap else { return }
+                self.snapToEnd(scroll)
+            }
+            settleWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        }
+
+        /// Finger is up and the hero is between its two forms. Finish the collapse or the expand.
+        private func snapToEnd(_ scroll: UIScrollView) {
+            guard !applyingSnap else { return }
+            let distance = bridge.collapseDistance
+            guard distance > 1 else { return }
+            let displayed = bridge.displayedOffset(of: scroll)
+            guard displayed > 6, displayed < distance - 6 else { return }
+
+            let targetDisplayed: CGFloat = releaseCollapsing ? distance : 0
+            var targetY = bridge.contentOffsetY(forDisplayed: targetDisplayed, scrollView: scroll)
+            let minY = -scroll.adjustedContentInset.top
+            let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+            targetY = min(max(targetY, minY), maxY)
+            guard abs(targetY - scroll.contentOffset.y) > 1 else { return }
+
+            let pan = scroll.panGestureRecognizer
+            pan.isEnabled = false
+            pan.isEnabled = true
+            scroll.setContentOffset(scroll.contentOffset, animated: false)
+
+            applyingSnap = true
+            snapStartY = scroll.contentOffset.y
+            snapTargetY = targetY
+            snapStartTime = CACurrentMediaTime()
+            let remaining = abs(targetY - snapStartY)
+            snapDuration = min(0.38, max(0.22, remaining / 900))
+            displayLink?.invalidate()
+            let link = CADisplayLink(target: self, selector: #selector(stepSnap))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        @objc private func stepSnap() {
+            guard let scroll = observed, !fingerDown else {
+                stopSnap()
+                return
+            }
+            let t = min(1, (CACurrentMediaTime() - snapStartTime) / snapDuration)
+            let eased = 1 - pow(1 - t, 3)
+            let y = snapStartY + (snapTargetY - snapStartY) * eased
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
+            if t >= 1 {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: snapTargetY), animated: false)
+                stopSnap()
+            }
+        }
+
+        private func stopSnap() {
+            applyingSnap = false
+            displayLink?.invalidate()
+            displayLink = nil
         }
 
         private static func findCollectionView(from view: UIView) -> UIScrollView? {

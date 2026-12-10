@@ -937,26 +937,32 @@ final class LibraryStore {
     /// - Parameters:
     ///   - persist: when false, skips save/onMutate (used by bulk sync pull).
     ///   - markDirty: when false, keeps playlist sync flags (remote pull).
+    @discardableResult
     func add(
         item: VideoItem,
         to playlist: LibraryPlaylist,
         persist: Bool = true,
         markDirty: Bool = true
-    ) {
-        if let live = track(id: item.videoId),
-           playlist.entries.contains(where: { $0.track?.persistentModelID == live.persistentModelID }) {
-            return
+    ) -> Bool {
+        let target = self.playlist(id: playlist.playlistId) ?? playlist
+        let live = liveTracksByIdentifier()
+        let alreadySaved = target.entries.contains { entry in
+            storedTrack(for: entry, live: live)?.trackId == item.videoId
         }
+        if alreadySaved { return false }
         let track = upsertTrack(from: item)
+        if target.entries.contains(where: { storedTrack(for: $0, live: live)?.trackId == track.trackId }) {
+            return false
+        }
         let entry = LibraryPlaylistEntry(
-            position: playlist.entries.count,
+            position: target.entries.count,
             track: track,
             isSynced: !markDirty
         )
-        playlist.entries.append(entry)
+        target.entries.append(entry)
         if markDirty {
-            playlist.updatedAt = .now
-            playlist.isSynced = false
+            target.updatedAt = .now
+            target.isSynced = false
         }
         if persist {
             save()
@@ -964,6 +970,7 @@ final class LibraryStore {
                 AppAnalytics.libraryAdd(action: "save")
             }
         }
+        return true
     }
 
     func recordPlayback(_ item: NowPlayingItem, durationSeconds: Int = 0, progressMs: Int64 = 0) {

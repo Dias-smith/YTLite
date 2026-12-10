@@ -102,6 +102,18 @@ final class TrackActionPresenter: ObservableObject {
         }
     }
 
+    /// The batch playlist sheet covers the root toast until it finishes dismissing.
+    func showToastAfterSheet(_ message: String) {
+        dismissThenToastTask?.cancel()
+        toastTask?.cancel()
+        toastMessage = nil
+        dismissThenToastTask = Task {
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            guard !Task.isCancelled else { return }
+            showToast(message)
+        }
+    }
+
     func showToast(_ message: String) {
         toastTask?.cancel()
         toastMessage = message

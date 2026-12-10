@@ -1328,13 +1328,14 @@ struct LibraryView: View {
         }
         exitSelectionMode()
         reload()
+        trackActions.showToastAfterSheet(Lf("toast.saved_to", displayName(for: playlist)))
     }
 
     private func playSelectedSongsNext() {
         let items = songs.filter { selectedIds.contains($0.videoId) }
         guard !items.isEmpty else { return }
         playback.insertNext(items)
-        trackActions.showToast(L("toast.playing_next"))
+        trackActions.showToastAfterSheet(L("toast.playing_next"))
         exitSelectionMode()
     }
 
@@ -1342,7 +1343,7 @@ struct LibraryView: View {
         let items = songs.filter { selectedIds.contains($0.videoId) }
         guard !items.isEmpty else { return }
         playback.appendToQueue(items)
-        trackActions.showToast(L("toast.added_to_queue"))
+        trackActions.showToastAfterSheet(L("toast.added_to_queue"))
         exitSelectionMode()
     }
 
@@ -2577,13 +2578,14 @@ struct HistoryDetailView: View {
         exitSelectionMode()
         onChange()
         trackActions.notifyListsChanged()
+        trackActions.showToastAfterSheet(Lf("toast.saved_to", historyPlaylistDisplayName(playlist)))
     }
 
     private func playSelectedNext() {
         let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
         guard !items.isEmpty else { return }
         playback.insertNext(items)
-        trackActions.showToast(L("toast.playing_next"))
+        trackActions.showToastAfterSheet(L("toast.playing_next"))
         exitSelectionMode()
     }
 
@@ -2591,7 +2593,7 @@ struct HistoryDetailView: View {
         let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
         guard !items.isEmpty else { return }
         playback.appendToQueue(items)
-        trackActions.showToast(L("toast.added_to_queue"))
+        trackActions.showToastAfterSheet(L("toast.added_to_queue"))
         exitSelectionMode()
     }
 
