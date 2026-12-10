@@ -121,6 +121,9 @@ struct YTLiteApp: App {
                         AppAnalytics.appBackground()
                         playback.flushSession()
                         playback.prepareForBackgroundPlayback()
+                        #if !targetEnvironment(macCatalyst)
+                        MacCacheLinkCenter.shared.disconnectForBackground()
+                        #endif
                     } else if phase == .inactive {
                         playback.flushSession()
                         playback.publishNowPlaying()

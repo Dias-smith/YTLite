@@ -1359,6 +1359,7 @@ struct MacCacheReceiveSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.selectAppTab) private var selectAppTab
     @EnvironmentObject private var appModel: AppModel
+    @ObservedObject private var link = MacCacheLinkCenter.shared
     @StateObject private var browser = MacCacheTransferBrowser()
     @State private var selectedDeviceID: String?
     @State private var address = Self.storedAddress()
@@ -1375,23 +1376,45 @@ struct MacCacheReceiveSheet: View {
     @State private var progressText: String?
     @StateObject private var transfer = MacCacheImportProgress()
     @State private var importTask: Task<Void, Never>?
-    @State private var presenceTask: Task<Void, Never>?
     @State private var showScanner = false
+    @State private var showDisconnectConfirm = false
     @State private var isSyncing = false
     @State private var receiveMode: MacReceiveMode = .importMac
     /// `nil` is every syncable song on this iPhone. A playlist id limits the list to that playlist.
     /// `historySourceID` is the History chip, which is not a playlist.
     @State private var phoneSourceID: String?
     @State private var phoneSelected: Set<String> = []
+    /// Measured height of the pairing form, so the transfer animation fills the space under it.
+    @State private var pairingFormHeight: CGFloat = 0
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack {
+                    if session != nil {
+                        Button {
+                            focusedField = nil
+                            leavePage()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                                .frame(width: 28, height: 28)
+                                .background(YTLiteColor.surfaceVariant, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy || isSyncing)
+                        .opacity((isBusy || isSyncing) ? 0.4 : 1)
+                        .accessibilityLabel(L("import.nav.back"))
+                    }
                     Spacer(minLength: 0)
                     Button {
                         focusedField = nil
-                        close()
+                        if session != nil {
+                            showDisconnectConfirm = true
+                        } else {
+                            leavePage()
+                        }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 13, weight: .bold))
@@ -1400,12 +1423,12 @@ struct MacCacheReceiveSheet: View {
                             .background(YTLiteColor.surfaceVariant, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(isBusy)
-                    .opacity(isBusy ? 0.4 : 1)
+                    .disabled(isBusy || isSyncing)
+                    .opacity((isBusy || isSyncing) ? 0.4 : 1)
                     .accessibilityLabel(L("common.close"))
                 }
                 .padding(.top, 12)
-                .padding(.trailing, YTLiteLayout.screenPadding)
+                .padding(.horizontal, YTLiteLayout.screenPadding)
                 if session != nil {
                     connectedModeHeader
                 }
@@ -1415,12 +1438,12 @@ struct MacCacheReceiveSheet: View {
                             .padding(.horizontal, YTLiteLayout.screenPadding)
                             .padding(.top, 8)
                             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+                    } else if session == nil {
+                        pairingBody(height: proxy.size.height)
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 16) {
-                                if session == nil {
-                                    browseBody
-                                } else if receiveMode == .importMac {
+                                if receiveMode == .importMac {
                                     trackBody
                                 } else {
                                     phoneTrackBody
@@ -1525,14 +1548,38 @@ struct MacCacheReceiveSheet: View {
                 Button(L("common.close"), role: .cancel) {}
             }
             .navigationBarHidden(true)
-            .interactiveDismissDisabled(isBusy)
-            .onAppear { browser.start() }
+            .interactiveDismissDisabled(isBusy || isSyncing)
+            .alert(L("import.mac.disconnect_title"), isPresented: $showDisconnectConfirm) {
+                Button(L("import.mac.disconnect_action"), role: .destructive) {
+                    disconnectAndLeave()
+                }
+                Button(L("common.cancel"), role: .cancel) {}
+            } message: {
+                Text(L("import.mac.disconnect_message"))
+            }
+            .onAppear { restoreLinkIfNeeded() }
             .onChange(of: address) { _, value in
                 Self.storeAddress(value)
             }
+            .onChange(of: link.isConnected) { _, connected in
+                guard !connected else { return }
+                session = nil
+                tracks = []
+                selected = []
+                phoneSelected = []
+                if link.showsTransferPage {
+                    browser.start()
+                }
+            }
+            .onChange(of: isBusy) { _, _ in
+                link.transferActive = isBusy || isSyncing
+            }
+            .onChange(of: isSyncing) { _, _ in
+                link.transferActive = isBusy || isSyncing
+            }
             .onDisappear {
                 importTask?.cancel()
-                stopPresence(notify: true)
+                link.transferActive = false
                 browser.stop()
             }
             .sheet(isPresented: $showScanner) {
@@ -1564,11 +1611,53 @@ struct MacCacheReceiveSheet: View {
         }
     }
 
+    /// Pairing form stays at the top. The transfer animation fills the open band above Scan.
+    @ViewBuilder
+    private func pairingBody(height: CGFloat) -> some View {
+        let leftover = height - pairingFormHeight
+        let showAnimation = focusedField == nil && pairingFormHeight > 1 && leftover >= 128
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    browseBody
+                    if let message {
+                        Text(message)
+                            .font(YTLiteType.meta)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, YTLiteLayout.screenPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: MacPairingFormHeightKey.self,
+                            value: geo.size.height.rounded()
+                        )
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .refreshable { await refreshCurrent() }
+            .onPreferenceChange(MacPairingFormHeightKey.self) { pairingFormHeight = $0 }
+            if showAnimation {
+                MacReceiveTransferAnimation()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: leftover)
+                    .padding(.horizontal, YTLiteLayout.screenPadding)
+                    .padding(.bottom, 4)
+            }
+        }
+    }
+
     private var browseBody: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L("import.source.mac_receive.hint"))
-                .font(YTLiteType.body)
-                .foregroundStyle(YTLiteColor.onSurfaceVariant)
+            Text(L("import.mac.receive_title"))
+                .font(YTLiteType.pageTitle)
+                .foregroundStyle(YTLiteColor.onSurface)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Text(L("import.mac.nearby"))
                     .font(YTLiteType.sectionTitle)
@@ -1727,6 +1816,7 @@ struct MacCacheReceiveSheet: View {
             }
         }
         .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.top, 16)
         .padding(.bottom, 4)
     }
 
@@ -2064,7 +2154,7 @@ struct MacCacheReceiveSheet: View {
         } catch is CancellationError {
             return
         } catch MacCacheTransferError.unauthorized {
-            message = L("import.mac.pair_failed")
+            noteLinkRejected()
         } catch {
             message = error.localizedDescription
         }
@@ -2082,14 +2172,17 @@ struct MacCacheReceiveSheet: View {
             )
             let listed = try await paired.tracks()
             session = paired
+            link.adopt(paired)
             showMacOffer(listed, selectingNew: false)
             browser.stop()
-            startPresence(paired)
+            MacCacheProbe.log("pair", "tracks=\(listed.count)")
         } catch is CancellationError {
             return
         } catch MacCacheTransferError.unauthorized {
+            MacCacheProbe.log("pair-fail", "unauthorized")
             message = L("import.mac.pair_failed")
         } catch {
+            MacCacheProbe.log("pair-fail", error.localizedDescription)
             message = L("import.mac.same_wifi")
         }
     }
@@ -2118,6 +2211,7 @@ struct MacCacheReceiveSheet: View {
         }
         isSyncing = true
         message = nil
+        MacCacheProbe.log("sync-start", "count=\(requests.count)")
         defer {
             isSyncing = false
             progressText = nil
@@ -2138,6 +2232,10 @@ struct MacCacheReceiveSheet: View {
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 if Task.isCancelled { return }
                 status = try await session.downloadStatuses()
+                MacCacheProbe.log(
+                    "sync-wait",
+                    "ready=\(status.filter { $0.state == "ready" && requestedIDs.contains($0.videoId) }.count) pending=\(status.filter { $0.state == "queued" && requestedIDs.contains($0.videoId) }.count) failed=\(status.filter { $0.state == "failed" && requestedIDs.contains($0.videoId) }.count) total=\(requests.count)"
+                )
                 ready = Set(status.filter { $0.state == "ready" && requestedIDs.contains($0.videoId) }.map(\.videoId))
                 failed = Set(status.filter { $0.state == "failed" && requestedIDs.contains($0.videoId) }.map(\.videoId))
                 pending = Set(status.filter { $0.state == "queued" && requestedIDs.contains($0.videoId) }.map(\.videoId))
@@ -2150,6 +2248,7 @@ struct MacCacheReceiveSheet: View {
                 records = listed.filter { ready.contains($0.videoId) }
             }
             if records.isEmpty {
+                MacCacheProbe.log("sync-empty", "failed=\(failed.count)")
                 message = failed.isEmpty ? L("import.mac.sync_none") : Lf("import.mac.sync_failed", Int64(failed.count))
                 return
             }
@@ -2163,8 +2262,10 @@ struct MacCacheReceiveSheet: View {
         } catch is CancellationError {
             return
         } catch MacCacheTransferError.unauthorized {
-            message = L("import.mac.pair_failed")
+            MacCacheProbe.log("sync-fail", "unauthorized")
+            noteLinkRejected()
         } catch {
+            MacCacheProbe.log("sync-fail", error.localizedDescription)
             message = L("import.mac.same_wifi")
         }
     }
@@ -2184,6 +2285,7 @@ struct MacCacheReceiveSheet: View {
         }
         isBusy = true
         message = nil
+        MacCacheProbe.log("import-start", "count=\(pending.count) already=\(already.count)")
         defer { isBusy = false }
         var done = 0
         var failed = 0
@@ -2237,10 +2339,12 @@ struct MacCacheReceiveSheet: View {
                     try? FileManager.default.removeItem(at: audioURL)
                     break
                 }
+                MacCacheProbe.log("import-fail", "id=\(track.videoId) \(error.localizedDescription)")
                 failed += 1
                 try? FileManager.default.removeItem(at: audioURL)
             }
         }
+        MacCacheProbe.log("import-done", "imported=\(importedCount) failed=\(failed) cancelled=\(Task.isCancelled ? 1 : 0)")
         progressText = nil
         transfer.begin(title: "")
         if Task.isCancelled { return }
@@ -2339,32 +2443,37 @@ struct MacCacheReceiveSheet: View {
     private func openOfflinePlaylist() {
         appModel.pendingOfflinePlaylist = true
         selectAppTab?(.library)
-        close()
+        leavePage()
     }
 
-    private func close() {
+    /// Leaves the page. A paired Mac stays linked until the app backgrounds or the user disconnects.
+    private func leavePage() {
         importTask?.cancel()
-        stopPresence(notify: true)
+        link.transferActive = false
         browser.stop()
         dismiss()
     }
 
-    /// While the receive sheet stays open, tell the Mac this phone is still here.
-    private func startPresence(_ session: MacCacheTransferSession) {
-        presenceTask?.cancel()
-        presenceTask = Task {
-            while !Task.isCancelled {
-                await session.ping()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
+    private func disconnectAndLeave() {
+        link.disconnect()
+        leavePage()
     }
 
-    private func stopPresence(notify: Bool) {
-        presenceTask?.cancel()
-        presenceTask = nil
-        guard notify, let session else { return }
-        Task { await session.leave() }
+    private func restoreLinkIfNeeded() {
+        guard session == nil, let linked = link.session else {
+            browser.start()
+            return
+        }
+        session = linked
+        browser.stop()
+        importTask?.cancel()
+        importTask = Task { await loadOffer(linked) }
+    }
+
+    private func noteLinkRejected() {
+        MacCacheProbe.log("link", "rejected")
+        message = L("import.mac.pair_failed")
+        link.disconnect()
     }
 
     private func openScanner() async {
@@ -2373,6 +2482,232 @@ struct MacCacheReceiveSheet: View {
             showScanner = true
         } else {
             message = L("import.mac.camera_denied")
+        }
+    }
+}
+
+/// Compact progress card for one song imported from a paired Mac.
+struct MacSingleImportWindow: View {
+    @ObservedObject private var board = MacSingleImportBoard.shared
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.45)
+                .ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(L(board.importFinished ? "import.mac.import_done" : "import.mac.importing_title"))
+                        .font(YTLiteType.sectionTitle)
+                        .foregroundStyle(YTLiteColor.onSurface)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        board.dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                            .frame(width: 28, height: 28)
+                            .background(YTLiteColor.surfaceVariant, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("common.close"))
+                }
+                HStack(spacing: 10) {
+                    progressBar
+                    Text("\(board.percent)%")
+                        .font(YTLiteType.meta)
+                        .monospacedDigit()
+                        .foregroundStyle(YTLiteColor.onSurface)
+                        .frame(minWidth: 36, alignment: .trailing)
+                }
+                if board.failed {
+                    Text(L("import.mac.import_failed"))
+                        .font(YTLiteType.meta)
+                        .foregroundStyle(YTLiteColor.danger)
+                }
+                if board.showsPauseResume {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button {
+                            board.primaryAction()
+                        } label: {
+                            Text(L(board.importPaused ? "import.mac.resume_import" : "import.mac.pause_import"))
+                                .font(YTLiteType.labelEmphasized)
+                                .foregroundStyle(YTLiteColor.onAccent)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(YTLiteColor.accent, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 320)
+            .background(YTLiteColor.surfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 32)
+        }
+        .accessibilityAddTraits(.isModal)
+    }
+
+    /// Download fills the first half, import the second. It still reads as one bar.
+    private var progressBar: some View {
+        GeometryReader { geo in
+            let fraction = board.importFinished ? 1 : min(1, max(0, board.shownFraction))
+            ZStack(alignment: .leading) {
+                Capsule().fill(YTLiteColor.surfaceVariant)
+                Capsule()
+                    .fill(YTLiteColor.accent)
+                    .frame(width: geo.size.width * fraction)
+            }
+        }
+        .frame(height: 8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L(board.importFinished ? "import.mac.import_done" : "import.mac.importing_title"))
+        .accessibilityValue("\(board.percent)%")
+    }
+}
+
+private struct MacPairingFormHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Phone and Mac exchanging music in the empty band under the pairing form.
+private struct MacReceiveTransferAnimation: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                scene(time: 0, animated: false)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    scene(time: timeline.date.timeIntervalSinceReferenceDate, animated: true)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func scene(time: TimeInterval, animated: Bool) -> some View {
+        let toPhone = notePhases(time: time, duration: 2.4, animated: animated)
+        let toMac = notePhases(time: time + 1.2, duration: 2.4, animated: animated)
+        return HStack(alignment: .center, spacing: 10) {
+            deviceTile(systemName: "laptopcomputer", time: time, arrival: arrival(toMac), animated: animated)
+            lane(time: time, toPhone: toPhone, toMac: toMac, animated: animated)
+                .frame(maxWidth: .infinity)
+                .frame(height: 132)
+            deviceTile(systemName: "iphone", time: time, arrival: arrival(toPhone), animated: animated)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    }
+
+    private func deviceTile(systemName: String, time: TimeInterval, arrival: Double, animated: Bool) -> some View {
+        let pulse = animated ? (0.5 + 0.5 * sin(time * 1.7 + (systemName == "iphone" ? 1.4 : 0))) : 0
+        return ZStack {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(YTLiteColor.surfaceVariant)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(YTLiteColor.accent.opacity(0.22 + 0.78 * arrival), lineWidth: 1.5)
+            Image(systemName: systemName)
+                .font(.system(size: 32, weight: .semibold))
+                .foregroundStyle(YTLiteColor.accent)
+                .scaleEffect(1 + 0.07 * arrival)
+            VStack {
+                Spacer()
+                equalizer(time: time, count: 4, maxHeight: 12, opacity: 0.95, animated: animated)
+                    .padding(.bottom, 8)
+            }
+        }
+        .frame(width: 88, height: 88)
+        .scaleEffect(1 + 0.02 * pulse)
+    }
+
+    private func lane(time: TimeInterval, toPhone: [Double], toMac: [Double], animated: Bool) -> some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let midY = geo.size.height / 2
+            ZStack {
+                Capsule()
+                    .fill(YTLiteColor.accent.opacity(0.16))
+                    .frame(width: width, height: 2)
+                    .position(x: width / 2, y: midY)
+                equalizer(time: time, count: 9, maxHeight: 36, opacity: 0.35, animated: animated)
+                    .position(x: width / 2, y: midY)
+                ForEach(Array(toPhone.enumerated()), id: \.offset) { index, phase in
+                    flyingNote(
+                        phase: phase,
+                        size: index == 1 ? 20 : 15,
+                        x: width * travel(phase),
+                        y: midY - 26 * sin(phase * .pi),
+                        pointingRight: true
+                    )
+                }
+                ForEach(Array(toMac.enumerated()), id: \.offset) { index, phase in
+                    flyingNote(
+                        phase: phase,
+                        size: index == 1 ? 18 : 14,
+                        x: width * travel(1 - phase),
+                        y: midY + 24 * sin(phase * .pi),
+                        pointingRight: false
+                    )
+                }
+            }
+        }
+    }
+
+    private func flyingNote(phase: Double, size: CGFloat, x: CGFloat, y: CGFloat, pointingRight: Bool) -> some View {
+        Image(systemName: "music.note")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(YTLiteColor.accent)
+            .opacity(noteOpacity(phase))
+            .scaleEffect(0.82 + 0.28 * sin(phase * .pi))
+            .rotationEffect(.degrees((pointingRight ? -10 : 10) + (pointingRight ? 16 : -16) * phase))
+            .position(x: x, y: y)
+    }
+
+    private func equalizer(time: TimeInterval, count: Int, maxHeight: CGFloat, opacity: Double, animated: Bool) -> some View {
+        HStack(alignment: .center, spacing: 4) {
+            ForEach(0..<count, id: \.self) { index in
+                let wave = animated
+                    ? abs(sin(time * 3.6 + Double(index) * 0.7))
+                    : 0.55
+                Capsule()
+                    .fill(YTLiteColor.accent.opacity(opacity))
+                    .frame(width: 3, height: max(6, maxHeight * (0.28 + 0.72 * wave)))
+            }
+        }
+    }
+
+    private func notePhases(time: TimeInterval, duration: Double, animated: Bool) -> [Double] {
+        if !animated { return [0.22, 0.52, 0.8] }
+        return (0..<3).map { slot in
+            let shifted = time + duration * Double(slot) / 3
+            return shifted.truncatingRemainder(dividingBy: duration) / duration
+        }
+    }
+
+    /// Keep notes off the device tiles; 0 and 1 sit on the lane edges.
+    private func travel(_ phase: Double) -> Double {
+        0.06 + 0.88 * phase
+    }
+
+    private func noteOpacity(_ phase: Double) -> Double {
+        min(1, min(phase, 1 - phase) / 0.16)
+    }
+
+    /// 0...1 while a note is disappearing into this device.
+    private func arrival(_ phases: [Double]) -> Double {
+        phases.reduce(0) { peak, phase in
+            let near = phase > 0.78 ? (phase - 0.78) / 0.22 : 0
+            return max(peak, near)
         }
     }
 }
@@ -2482,7 +2817,9 @@ final class MacCacheImportProgress: ObservableObject, @unchecked Sendable {
         latestReceived = 0
         latestTotal = 0
         lock.unlock()
-        MacCacheProbe.reset()
+        MacCacheProbe.reset("cb")
+        MacCacheProbe.reset("ui")
+        MacCacheProbe.reset("ui-flush")
         MacCacheProbe.log("ui-reset", "title=\(title)")
     }
 

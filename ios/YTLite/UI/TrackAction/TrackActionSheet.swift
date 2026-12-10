@@ -46,6 +46,14 @@ struct TrackActionSheet: View {
                         trackActions.openPlaylistPicker()
                     }
 
+                    #if !targetEnvironment(macCatalyst)
+                    if canImportFromMac {
+                        actionRow(systemImage: "arrow.down.circle", title: L("import.mac.menu")) {
+                            beginMacImport()
+                        }
+                    }
+                    #endif
+
                     actionRow(systemImage: "pencil", title: L("action.edit_info")) {
                         trackActions.openEditInfo()
                     }
@@ -227,6 +235,29 @@ struct TrackActionSheet: View {
         .padding(.vertical, 14)
         .contentShape(Rectangle())
     }
+
+    /// Catalog songs that are not already stored as a local audio file.
+    private var canImportFromMac: Bool {
+        guard let store else { return false }
+        let id = context.videoId
+        guard MacCacheHTTP.isSafeTrackID(id), !LocalTrackID.isLocal(id) else { return false }
+        return !store.hasLocalAudioFile(videoId: id)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    private func beginMacImport() {
+        let item = context.asVideoItem
+        let library = store
+        let connected = MacCacheLinkCenter.shared.isConnected
+        MacCacheProbe.log("menu", "id=\(item.videoId) connected=\(connected ? 1 : 0) title=\(item.title)")
+        dismiss()
+        if connected {
+            MacSingleImportBoard.shared.start(item: item, store: library)
+        } else {
+            MacCacheLinkCenter.shared.showsTransferPage = true
+        }
+    }
+    #endif
 
     private func refreshState() {
         isLiked = store?.isFavorite(videoId: context.videoId) ?? false

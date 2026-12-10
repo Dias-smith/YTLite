@@ -483,26 +483,10 @@ struct SongSubtitleLine: View {
             }
         }
         .task(id: "\(videoId)#\(appModel.libraryRevision)") {
-            let offline = Self.canPlayFromLocalFile(videoId: videoId, store: libraryStore)
+            let offline = libraryStore?.hasLocalAudioFile(videoId: videoId) ?? false
             guard !Task.isCancelled else { return }
             importedLocally = offline
         }
-    }
-
-    /// True only while a local file for this song is still on disk.
-    private static func canPlayFromLocalFile(videoId: String, store: LibraryStore?) -> Bool {
-        guard let store, !videoId.isEmpty else { return false }
-        if let track = store.track(id: videoId),
-           LocalMediaStore.shared.audioURL(trackId: videoId, relativePath: track.localRelativePath) != nil {
-            return true
-        }
-        guard !LocalTrackID.isLocal(videoId),
-              let transferred = store.importedTrack(remoteURI: "mac-cache:\(videoId)")
-        else { return false }
-        return LocalMediaStore.shared.audioURL(
-            trackId: transferred.trackId,
-            relativePath: transferred.localRelativePath
-        ) != nil
     }
 }
 

@@ -1638,6 +1638,17 @@ final class LibraryStore {
         ) != nil
     }
 
+    /// A real audio file is on this phone, either as this id or as a Mac-cache sidecar.
+    func hasLocalAudioFile(videoId: String) -> Bool {
+        let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return false }
+        if let track = track(id: id), hasLocalImportFile(track) { return true }
+        guard !LocalTrackID.isLocal(id),
+              let transferred = importedTrack(remoteURI: "mac-cache:\(id)")
+        else { return false }
+        return hasLocalImportFile(transferred)
+    }
+
     /// Playlists other than Offline that still contain this song.
     private func playlistMemberships(of trackId: String) -> [LibraryPlaylist] {
         guard track(id: trackId) != nil else { return [] }

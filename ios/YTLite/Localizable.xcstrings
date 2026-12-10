@@ -11355,6 +11355,165 @@
         }
       }
     },
+    "import.mac.disconnect_action" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "قطع الاتصال"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déconnecter"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिस्कनेक्ट करें"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "斷開"
+          }
+        }
+      }
+    },
+    "import.mac.disconnect_message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ستحتاج إلى الاقتران مرة أخرى قبل نقل الأغاني."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You will need to pair again before transferring songs."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tendrás que volver a emparejar para transferir canciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il faudra de nouveau associer l’appareil pour transférer des morceaux."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "गाने भेजने से पहले फिर से पेयर करना होगा।"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Será preciso parear de novo para transferir músicas."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开后需要重新配对才能传输歌曲。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "斷開後需要重新配對才能傳輸歌曲。"
+          }
+        }
+      }
+    },
+    "import.mac.disconnect_title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "هل تريد قطع الاتصال بـ Mac؟"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnect from Mac?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Desconectar del Mac?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déconnecter le Mac ?"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac से कनेक्शन तोड़ें?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar do Mac?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开与 Mac 的连接？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "斷開與 Mac 的連線？"
+          }
+        }
+      }
+    },
     "import.mac.download_bar" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11686,6 +11845,32 @@
         }
       }
     },
+    "import.mac.import_done" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "اكتمل الاستيراد" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Import complete" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Importación completa" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Importation terminée" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "आयात पूरा हुआ" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Importação concluída" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "导入完成" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "匯入完成" } }
+      }
+    },
+    "import.mac.import_failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "فشل الاستيراد" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Import failed" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Error al importar" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Échec de l’importation" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "आयात विफल" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Falha ao importar" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "导入失败" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "匯入失敗" } }
+      }
+    },
     "import.mac.import_songs" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11843,6 +12028,85 @@
             "value" : "查看"
           }
         }
+      }
+    },
+    "import.mac.importing_title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "جارٍ الاستيراد من Mac" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Importing from Mac" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Importando desde el Mac" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Importation depuis le Mac" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "Mac से आयात हो रहा है" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Importando do Mac" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在从 Mac 导入" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "正在從 Mac 匯入" } }
+      }
+    },
+    "import.mac.link_button" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "متصل بـ Mac"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected to Mac"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado al Mac"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecté au Mac"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac से जुड़ा है"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado ao Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已连接 Mac"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已連接 Mac"
+          }
+        }
+      }
+    },
+    "import.mac.menu" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "استيراد من Mac" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Import from Mac" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Importar desde el Mac" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Importer depuis le Mac" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "Mac से आयात करें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Importar do Mac" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "从 Mac 导入" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "從 Mac 匯入" } }
       }
     },
     "import.mac.nearby" : {
@@ -12322,6 +12586,72 @@
         }
       }
     },
+    "import.mac.receive_title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استيراد الأغاني من Mixtube Mac"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import songs from Mixtube Mac"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importar canciones de Mixtube Mac"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importer des morceaux depuis Mixtube Mac"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mixtube Mac से गाने आयात करें"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importar músicas do Mixtube Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 Mixtube Mac 导入歌曲"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "從 Mixtube Mac 匯入歌曲"
+          }
+        }
+      }
+    },
+    "import.mac.resume_import" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "استئناف" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Resume" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Reanudar" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Reprendre" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "फिर शुरू करें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Retomar" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "继续" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "繼續" } }
+      }
+    },
     "import.mac.same_wifi" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12739,6 +13069,19 @@
         "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Título Z–A" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "字母 Z–A" } },
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "字母 Z–A" } }
+      }
+    },
+    "import.mac.pause_import" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إيقاف مؤقت" } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Pause" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Pausar" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Pause" } },
+        "hi" : { "stringUnit" : { "state" : "translated", "value" : "रोकें" } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Pausar" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂停" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "暫停" } }
       }
     },
     "import.mac.port_in_use" : {

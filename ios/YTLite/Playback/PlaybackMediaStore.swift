@@ -158,8 +158,8 @@ private final class PlaybackFileDownloader: NSObject, URLSessionDownloadDelegate
             fraction = lastReported < 0 ? 0 : lastReported
         }
         let clamped = min(0.99, max(0, fraction))
-        let changed = abs(clamped - lastReported) >= 0.01
-        let due = now.timeIntervalSince(lastActivityReport) >= 1
+        let changed = abs(clamped - lastReported) >= 0.005
+        let due = now.timeIntervalSince(lastActivityReport) >= 0.2
         guard changed || due else { return }
         if changed { lastReported = clamped }
         lastActivityReport = now

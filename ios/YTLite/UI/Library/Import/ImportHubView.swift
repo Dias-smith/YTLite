@@ -122,7 +122,6 @@ struct ImportHubView: View {
 
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var playback: PlaybackController
-    @EnvironmentObject private var appModel: AppModel
     @Environment(\.libraryStore) private var store
 
     @State private var importedCount: Int = 0
@@ -135,9 +134,6 @@ struct ImportHubView: View {
     @State private var showWebDAV = false
     @State private var showGDrive = false
     @State private var showBaidu = false
-    #if !targetEnvironment(macCatalyst)
-    @State private var showMacReceive = false
-    #endif
     @State private var preferICloudPicker = false
     /// Photos/Files steal AVAudioSession; restore after dismiss/import if we were playing.
     @State private var resumePlaybackAfterPicker = false
@@ -249,15 +245,6 @@ struct ImportHubView: View {
                 trackActions.notifyListsChanged()
             }
         }
-        #if !targetEnvironment(macCatalyst)
-        .fullScreenCover(isPresented: $showMacReceive) {
-            MacCacheReceiveSheet {
-                reloadCount()
-                trackActions.notifyListsChanged()
-            }
-            .environmentObject(appModel)
-        }
-        #endif
     }
 
     // MARK: - Library-style chrome
@@ -392,7 +379,7 @@ struct ImportHubView: View {
             showBaidu = true
         #if !targetEnvironment(macCatalyst)
         case .macReceive:
-            showMacReceive = true
+            MacCacheLinkCenter.shared.showsTransferPage = true
         #endif
         }
     }

@@ -141,7 +141,7 @@ final class MacCachedMediaIndex: ObservableObject {
         guard !videoIds.contains(videoId) else { return }
         activityAt[videoId] = Date()
         let clamped = min(0.99, max(0, value))
-        if let current = fractions[videoId], abs(current - clamped) < 0.01 { return }
+        if let current = fractions[videoId], abs(current - clamped) < 0.005 { return }
         fractions[videoId] = clamped
     }
 

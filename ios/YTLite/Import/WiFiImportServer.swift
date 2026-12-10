@@ -536,6 +536,37 @@ struct MacCacheDownloadRequest: Codable, Equatable, Sendable {
 struct MacCacheDownloadStatus: Codable, Equatable, Sendable {
     let videoId: String
     let state: String
+    /// 0...1 while the Mac is saving the file. Omitted by older peers.
+    var fraction: Double? = nil
+    /// 0...1 of the file the Mac has already handed to the phone. Omitted until that send starts.
+    var sentFraction: Double? = nil
+
+    init(videoId: String, state: String, fraction: Double? = nil, sentFraction: Double? = nil) {
+        self.videoId = videoId
+        self.state = state
+        self.fraction = fraction
+        self.sentFraction = sentFraction
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case videoId, state, fraction, sentFraction
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        videoId = try container.decode(String.self, forKey: .videoId)
+        state = try container.decode(String.self, forKey: .state)
+        fraction = try container.decodeIfPresent(Double.self, forKey: .fraction)
+        sentFraction = try container.decodeIfPresent(Double.self, forKey: .sentFraction)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(videoId, forKey: .videoId)
+        try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(fraction, forKey: .fraction)
+        try container.encodeIfPresent(sentFraction, forKey: .sentFraction)
+    }
 }
 
 private struct MacCacheDownloadRequestBody: Codable {
@@ -557,12 +588,20 @@ private struct MacCachePairResponse: Codable {
 enum MacCacheProbe {
     static let tag = "YTLite.MacCache"
     private static let lock = NSLock()
-    private static var lastLoggedPercent = -1
+    /// Last printed percent for each stage, so one transfer does not silence another.
+    private static var lastLoggedPercent: [String: Int] = [:]
+    private static var lastLogAt: [String: TimeInterval] = [:]
 
-    static func reset() {
+    static func reset(_ stage: String? = nil) {
         #if DEBUG
         lock.lock()
-        lastLoggedPercent = -1
+        if let stage {
+            lastLoggedPercent.removeValue(forKey: stage)
+            lastLogAt.removeValue(forKey: stage)
+        } else {
+            lastLoggedPercent.removeAll()
+            lastLogAt.removeAll()
+        }
         lock.unlock()
         #endif
     }
@@ -574,16 +613,46 @@ enum MacCacheProbe {
         #endif
     }
 
+    /// Repeats a stage at most once per interval. Used for polls that would otherwise print every tick.
+    static func logThrottled(_ stage: String, _ detail: String = "", interval: TimeInterval = 2) {
+        #if DEBUG
+        let now = Date().timeIntervalSinceReferenceDate
+        lock.lock()
+        let previous = lastLogAt[stage] ?? -.infinity
+        let should = now - previous >= interval
+        if should { lastLogAt[stage] = now }
+        lock.unlock()
+        guard should else { return }
+        log(stage, detail)
+        #endif
+    }
+
     /// Logs the first sample, each +10%, and 100%. Avoids a line per socket chunk.
     static func logProgress(_ stage: String, received: Int64, total: Int64) {
         #if DEBUG
         let percent = total > 0 ? Int((Double(received) * 100 / Double(total)).rounded()) : -1
+        logPercent(stage, percent, step: 10, detail: "received=\(received) total=\(total) pct=\(percent)")
+        #endif
+    }
+
+    /// Logs the first sample, each +5%, and 100% of a 0...1 progress value.
+    static func logFraction(_ stage: String, _ fraction: Double, detail: String = "") {
+        #if DEBUG
+        let percent = Int((min(1, max(0, fraction)) * 100).rounded())
+        let extra = detail.isEmpty ? "" : " \(detail)"
+        logPercent(stage, percent, step: 5, detail: "pct=\(percent)\(extra)")
+        #endif
+    }
+
+    private static func logPercent(_ stage: String, _ percent: Int, step: Int, detail: String) {
+        #if DEBUG
         lock.lock()
-        let should = percent < 0 || lastLoggedPercent < 0 || percent >= 100 || percent >= lastLoggedPercent + 10
-        if should { lastLoggedPercent = percent }
+        let previous = lastLoggedPercent[stage] ?? -1
+        let should = percent < 0 || previous < 0 || percent >= 100 || percent >= previous + step
+        if should { lastLoggedPercent[stage] = percent }
         lock.unlock()
         guard should else { return }
-        log(stage, "received=\(received) total=\(total) pct=\(percent)")
+        log(stage, detail)
         #endif
     }
 }
@@ -777,6 +846,7 @@ enum MacCacheHTTP {
             file = try FileHandle(forWritingTo: fileDestination)
         }
         defer { try? file?.close() }
+        MacCacheProbe.reset("rx")
 
         while true {
             try Task.checkCancellation()
@@ -786,9 +856,10 @@ enum MacCacheHTTP {
                 let headerText = String(data: buffer.subdata(in: buffer.startIndex..<headerEnd.lowerBound), encoding: .utf8) ?? ""
                 status = statusCode(from: headerText)
                 contentLength = lengthValue(from: headerText)
+                let statusLine = headerText.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
                 MacCacheProbe.log(
                     "hdr",
-                    "status=\(status) contentLength=\(contentLength) prefix=\(prefixCount(buffer, headerEnd: headerEnd)) head=\(headerText.replacingOccurrences(of: "\r", with: "⏎"))"
+                    "status=\(status) contentLength=\(contentLength) prefix=\(prefixCount(buffer, headerEnd: headerEnd)) line=\(statusLine)"
                 )
                 guard contentLength <= 512 * 1024 * 1024 else { throw MacCacheTransferError.failed }
                 headerParsed = true
@@ -927,6 +998,7 @@ final class MacCacheTransferServer: ObservableObject {
         token = UUID().uuidString
         servedCount = 0
         lastError = nil
+        MacCacheProbe.reset()
         listenAddress = nil
         isRunning = false
         activeSends = []
@@ -1045,15 +1117,18 @@ final class MacCacheTransferServer: ObservableObject {
                 await attachCachedFile(videoId: videoId)
                 downloadStates[videoId] = "ready"
                 items.append(MacCacheDownloadStatus(videoId: videoId, state: "ready"))
+                MacCacheProbe.log("enqueue", "id=\(videoId) state=ready stored=\(stored ? 1 : 0) title=\(request.title)")
                 if !alreadyVisible.contains(videoId) {
                     MacPhoneSyncBoard.shared.noteDownloaded(videoId)
                 }
             } else if downloadStates[videoId] == "queued" {
                 items.append(MacCacheDownloadStatus(videoId: videoId, state: "queued"))
+                MacCacheProbe.log("enqueue", "id=\(videoId) state=already-queued title=\(request.title)")
             } else {
                 downloadStates[videoId] = "queued"
                 toStart.append(request)
                 items.append(MacCacheDownloadStatus(videoId: videoId, state: "queued"))
+                MacCacheProbe.log("enqueue", "id=\(videoId) state=queued title=\(request.title)")
             }
         }
         let store = downloadLibraryStore
@@ -1069,6 +1144,7 @@ final class MacCacheTransferServer: ObservableObject {
 
     func noteDownloadSettled(videoId: String, saved: Bool) {
         guard downloadRequests[videoId] != nil || downloadStates[videoId] != nil else { return }
+        MacCacheProbe.log("download-settled", "id=\(videoId) saved=\(saved ? 1 : 0)")
         if saved {
             MacPhoneSyncBoard.shared.noteDownloaded(videoId)
             Task { await self.attachCachedFile(videoId: videoId) }
@@ -1079,16 +1155,56 @@ final class MacCacheTransferServer: ObservableObject {
     }
 
     private func statusItems() -> [MacCacheDownloadStatus] {
-        downloadStates.keys.sorted().map { videoId in
-            let state = audioFiles[videoId] != nil ? "ready" : (downloadStates[videoId] ?? "queued")
-            return MacCacheDownloadStatus(videoId: videoId, state: state)
+        let index = MacCachedMediaIndex.shared
+        return downloadStates.keys.sorted().map { videoId in
+            let ready = audioFiles[videoId] != nil
+            let state = ready ? "ready" : (downloadStates[videoId] ?? "queued")
+            let fraction: Double?
+            if ready {
+                fraction = 1
+            } else if let live = index.fractions[videoId] {
+                fraction = live
+            } else if index.videoIds.contains(videoId) {
+                // The file is saved but not offered yet. Keep the last step instead of dropping to 0.
+                fraction = 0.99
+            } else {
+                fraction = nil
+            }
+            let sent = sendFraction(videoId)
+            if let fraction {
+                MacCacheProbe.logFraction("dl.\(videoId)", fraction, detail: "state=\(state)")
+            } else if !ready {
+                MacCacheProbe.logThrottled("dl.\(videoId)", "state=\(state) fraction=nil")
+            }
+            if let sent {
+                MacCacheProbe.logFraction("tx.\(videoId)", sent, detail: "state=\(state)")
+            }
+            return MacCacheDownloadStatus(
+                videoId: videoId,
+                state: state,
+                fraction: fraction,
+                sentFraction: sent
+            )
         }
     }
 
+    private func sendFraction(_ videoId: String) -> Double? {
+        guard let send = activeSends.first(where: { $0.videoId == videoId }), send.totalBytes > 0 else {
+            return nil
+        }
+        return min(1, Double(send.sentBytes) / Double(send.totalBytes))
+    }
+
     private func attachCachedFile(videoId: String) async {
-        guard let file = await PlaybackMediaStore.shared.localFileURL(videoId: videoId) else { return }
+        guard let file = await PlaybackMediaStore.shared.localFileURL(videoId: videoId) else {
+            MacCacheProbe.log("offer-miss", "id=\(videoId) reason=no-file")
+            return
+        }
         let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-        guard size > 0 else { return }
+        guard size > 0 else {
+            MacCacheProbe.log("offer-miss", "id=\(videoId) reason=empty")
+            return
+        }
         let request = downloadRequests[videoId]
         let ext = file.pathExtension.isEmpty ? "m4a" : file.pathExtension.lowercased()
         let cover = PlaybackCachedCover.fileURL(videoId: videoId)
@@ -1112,6 +1228,7 @@ final class MacCacheTransferServer: ObservableObject {
             coverFiles[videoId] = cover
         }
         downloadStates[videoId] = "ready"
+        MacCacheProbe.log("offer", "id=\(videoId) bytes=\(size) ext=\(ext) cover=\(hasCover ? 1 : 0)")
     }
 
     /// Updates the songs a paired phone can list and download. Does not rebind the port or change the pairing code.
@@ -1515,6 +1632,415 @@ private final class FileSender: @unchecked Sendable {
 #endif
 
 #if !targetEnvironment(macCatalyst)
+/// Phone-side Mac link. Survives leaving the transfer page and ends when the app backgrounds.
+@MainActor
+final class MacCacheLinkCenter: ObservableObject {
+    static let shared = MacCacheLinkCenter()
+
+    @Published private(set) var isConnected = false
+    @Published var showsTransferPage = false
+    /// Import or sync is running, so a missed heartbeat must not drop the link.
+    var transferActive = false
+    private(set) var session: MacCacheTransferSession?
+    private var presenceTask: Task<Void, Never>?
+    private var missedPings = 0
+
+    private init() {}
+
+    func adopt(_ session: MacCacheTransferSession) {
+        self.session = session
+        isConnected = true
+        missedPings = 0
+        MacCacheProbe.log("link", "adopt")
+        startPresence()
+    }
+
+    func disconnect() {
+        let current = session
+        presenceTask?.cancel()
+        presenceTask = nil
+        session = nil
+        isConnected = false
+        missedPings = 0
+        transferActive = false
+        guard let current else { return }
+        MacCacheProbe.log("link", "disconnect")
+        Task { await current.leave() }
+    }
+
+    /// Home or the app switcher. The link does not survive the background.
+    func disconnectForBackground() {
+        let connected = isConnected
+        let page = showsTransferPage
+        MacSingleImportBoard.shared.dismiss()
+        guard connected || page else { return }
+        MacCacheProbe.log("link", "background page=\(page ? 1 : 0)")
+        showsTransferPage = false
+        disconnect()
+    }
+
+    private func startPresence() {
+        presenceTask?.cancel()
+        presenceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, let session = self.session else { return }
+                let ok = await session.ping()
+                if Task.isCancelled { return }
+                if ok {
+                    self.missedPings = 0
+                } else {
+                    self.missedPings += 1
+                    if self.missedPings >= 3, !self.transferActive {
+                        MacCacheProbe.log("link", "drop misses=\(self.missedPings)")
+                        self.disconnect()
+                        return
+                    }
+                    if self.missedPings >= 3 {
+                        MacCacheProbe.logThrottled("link-miss", "transferActive=1 misses=\(self.missedPings)")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One song asked for from the rich menu. The Mac download keeps going if import is paused.
+@MainActor
+final class MacSingleImportBoard: ObservableObject {
+    static let shared = MacSingleImportBoard()
+
+    @Published private(set) var isPresented = false
+    @Published private(set) var downloadFraction: Double = 0
+    @Published private(set) var importFraction: Double = 0
+    /// Eased 0...1 drawn on the single bar. The first half is the Mac download, the second half is the send.
+    @Published private(set) var shownFraction: Double = 0
+    @Published private(set) var importPaused = false
+    @Published private(set) var importFinished = false
+    @Published private(set) var failed = false
+
+    private var task: Task<Void, Never>?
+    private var pullTask: Task<Void, Error>?
+    private var displayTask: Task<Void, Never>?
+    private var videoId = ""
+
+    /// Pause and resume stay on the card while the job is still open. Close lives in the corner.
+    var showsPauseResume: Bool { !importFinished && !failed }
+
+    /// 100 only after the song is saved on the phone. Earlier samples stay at 99.
+    var percent: Int {
+        if importFinished { return 100 }
+        return min(99, Int((shownFraction * 100).rounded()))
+    }
+
+    private init() {}
+
+    func start(item: VideoItem, store: LibraryStore?) {
+        task?.cancel()
+        pullTask?.cancel()
+        downloadFraction = 0
+        importFraction = 0
+        shownFraction = 0
+        importPaused = false
+        importFinished = false
+        failed = false
+        videoId = item.videoId
+        isPresented = true
+        MacCacheLinkCenter.shared.transferActive = true
+        MacCacheProbe.reset("download")
+        MacCacheProbe.reset("sent")
+        MacCacheProbe.reset("pull")
+        MacCacheProbe.reset("import")
+        MacCacheProbe.log("board-start", "id=\(item.videoId) title=\(item.title)")
+        startDisplay()
+        task = Task { [weak self] in
+            await self?.run(item: item, store: store)
+        }
+    }
+
+    func primaryAction() {
+        if importPaused {
+            MacCacheProbe.log("board-resume", "id=\(videoId)")
+            MacCacheProbe.reset("pull")
+            MacCacheProbe.reset("sent")
+            importPaused = false
+            return
+        }
+        guard showsPauseResume else { return }
+        MacCacheProbe.log(
+            "board-pause",
+            "id=\(videoId) download=\(Self.percentText(downloadFraction)) import=\(Self.percentText(importFraction))"
+        )
+        importPaused = true
+        pullTask?.cancel()
+    }
+
+    func dismiss() {
+        let wasPresented = isPresented
+        if wasPresented {
+            MacCacheProbe.log(
+                "board-dismiss",
+                "id=\(videoId) finished=\(importFinished ? 1 : 0) paused=\(importPaused ? 1 : 0) failed=\(failed ? 1 : 0) pct=\(percent)"
+            )
+        }
+        task?.cancel()
+        pullTask?.cancel()
+        displayTask?.cancel()
+        task = nil
+        pullTask = nil
+        displayTask = nil
+        isPresented = false
+        MacCacheLinkCenter.shared.transferActive = false
+    }
+
+    func noteImportProgress(_ fraction: Double) {
+        guard !importPaused, !importFinished else { return }
+        let next = min(0.99, max(0, fraction))
+        guard next > importFraction else { return }
+        importFraction = next
+        MacCacheProbe.logFraction("import", importFraction, detail: "id=\(videoId)")
+    }
+
+    private static func percentText(_ fraction: Double) -> String {
+        "\(Int((min(1, max(0, fraction)) * 100).rounded()))"
+    }
+
+    /// Glides the bar toward the latest Mac sample so a polled value does not pop.
+    private func startDisplay() {
+        displayTask?.cancel()
+        displayTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 33_000_000)
+                guard let self, self.isPresented else { return }
+                if self.importFinished {
+                    if self.shownFraction != 1 { self.shownFraction = 1 }
+                    continue
+                }
+                let target = min(
+                    0.99,
+                    max(0, self.downloadFraction) * 0.5 + max(0, self.importFraction) * 0.5
+                )
+                let gap = target - self.shownFraction
+                if gap <= 0.001 { continue }
+                self.shownFraction = self.shownFraction + gap * 0.35
+            }
+        }
+    }
+
+    private func run(item: VideoItem, store: LibraryStore?) async {
+        guard let session = MacCacheLinkCenter.shared.session else {
+            MacCacheProbe.log("board-fail", "id=\(item.videoId) reason=no-link")
+            failed = true
+            return
+        }
+        guard let store else {
+            MacCacheProbe.log("board-fail", "id=\(item.videoId) reason=no-store")
+            failed = true
+            return
+        }
+        let request = MacCacheDownloadRequest(
+            videoId: item.videoId,
+            title: item.title,
+            artist: item.channelName,
+            durationSeconds: DurationFormat.seconds(from: item.durationText),
+            thumbnailURL: item.thumbnailURL?.absoluteString
+        )
+        do {
+            _ = try await session.requestDownloads([request])
+            MacCacheProbe.log("board-requested", "id=\(item.videoId)")
+        } catch {
+            if Task.isCancelled { return }
+            MacCacheProbe.log("board-request-fail", "id=\(item.videoId) \(error.localizedDescription)")
+            failed = true
+            return
+        }
+        while !Task.isCancelled {
+            let started = Date()
+            let snapshot = await downloadSnapshot(session, videoId: item.videoId)
+            if snapshot.failed {
+                MacCacheProbe.log("download-failed", "id=\(item.videoId)")
+                failed = true
+                return
+            }
+            if snapshot.ready {
+                if downloadFraction < 1 {
+                    MacCacheProbe.log("download-ready", "id=\(item.videoId)")
+                }
+                downloadFraction = 1
+            } else if snapshot.fraction > downloadFraction {
+                downloadFraction = snapshot.fraction
+            }
+            MacCacheProbe.logFraction("download", snapshot.fraction, detail: "id=\(item.videoId) ready=\(snapshot.ready ? 1 : 0)")
+            if snapshot.ready, !importPaused {
+                let paused = await pullAndIngest(item: item, session: session, store: store)
+                if !paused { return }
+            }
+            let remain = 0.25 - Date().timeIntervalSince(started)
+            if remain > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(remain * 1_000_000_000))
+            }
+        }
+    }
+
+    private func downloadSnapshot(
+        _ session: MacCacheTransferSession,
+        videoId: String
+    ) async -> (ready: Bool, failed: Bool, fraction: Double) {
+        guard let items = try? await session.downloadStatuses() else {
+            MacCacheProbe.logThrottled("download-poll", "id=\(videoId) status=unreachable")
+            return (false, false, downloadFraction)
+        }
+        guard let item = items.first(where: { $0.videoId == videoId }) else {
+            MacCacheProbe.logThrottled("download-poll", "id=\(videoId) status=missing items=\(items.count)")
+            return (false, false, downloadFraction)
+        }
+        if item.state == "failed" { return (false, true, downloadFraction) }
+        if item.state == "ready" { return (true, false, 1) }
+        guard let fraction = item.fraction else { return (false, false, downloadFraction) }
+        return (false, false, min(0.99, max(0, fraction)))
+    }
+
+    private func sentFraction(
+        _ session: MacCacheTransferSession,
+        videoId: String
+    ) async -> Double? {
+        guard let items = try? await session.downloadStatuses(),
+              let item = items.first(where: { $0.videoId == videoId }),
+              let sent = item.sentFraction
+        else { return nil }
+        return min(1, max(0, sent))
+    }
+
+    /// `true` when the phone import was paused and the caller should try again after resume.
+    private func pullAndIngest(
+        item: VideoItem,
+        session: MacCacheTransferSession,
+        store: LibraryStore
+    ) async -> Bool {
+        let listed = (try? await session.tracks()) ?? []
+        let record = listed.first { $0.videoId == item.videoId }
+        let rawExt = record?.fileExtension.filter { $0.isLetter || $0.isNumber } ?? "m4a"
+        let ext = rawExt.isEmpty ? "m4a" : rawExt.lowercased()
+        let audioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(ext)
+        MacCacheProbe.log("pull-start", "id=\(item.videoId) ext=\(ext)")
+        let watch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                if let sent = await self?.sentFraction(session, videoId: item.videoId) {
+                    MacCacheProbe.logFraction("sent", sent, detail: "id=\(item.videoId)")
+                    self?.noteImportProgress(sent)
+                } else {
+                    MacCacheProbe.logThrottled("sent-miss", "id=\(item.videoId)")
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        let pull = Task { @MainActor in
+            try await session.download(videoId: item.videoId, kind: "audio", to: audioURL) { received, total in
+                if total > 0 {
+                    let fraction = Double(received) / Double(total)
+                    MacCacheProbe.logFraction("pull", fraction, detail: "id=\(item.videoId) received=\(received) total=\(total)")
+                    Task { @MainActor in
+                        MacSingleImportBoard.shared.noteImportProgress(fraction)
+                    }
+                } else {
+                    MacCacheProbe.logThrottled("pull", "id=\(item.videoId) total=0 received=\(received)")
+                }
+            }
+        }
+        pullTask = pull
+        do {
+            try await pull.value
+            watch.cancel()
+        } catch {
+            watch.cancel()
+            try? FileManager.default.removeItem(at: audioURL)
+            if Task.isCancelled {
+                return false
+            }
+            if importPaused {
+                MacCacheProbe.log("pull-stop", "id=\(item.videoId) paused=1")
+                return true
+            }
+            MacCacheProbe.log("pull-fail", "id=\(item.videoId) \(error.localizedDescription)")
+            failed = true
+            return false
+        }
+        if Task.isCancelled {
+            try? FileManager.default.removeItem(at: audioURL)
+            return false
+        }
+        if importPaused {
+            MacCacheProbe.log("pull-stop", "id=\(item.videoId) paused=1")
+            try? FileManager.default.removeItem(at: audioURL)
+            return true
+        }
+        MacCacheProbe.log("ingest-start", "id=\(item.videoId) title=\(item.title)")
+        do {
+            let uri = "mac-cache:\(item.videoId)"
+            let result = try await ImportIngestService.shared.ingestFileURL(
+                audioURL,
+                sourceKind: .mac,
+                store: store,
+                titleHint: item.title,
+                artistHint: item.channelName,
+                remoteURI: uri,
+                cacheEligible: false
+            )
+            if let row = store.track(id: result.trackId),
+               row.remoteURI == nil || row.remoteURI?.isEmpty == true {
+                row.remoteURI = uri
+                store.saveLocalOnly()
+            }
+            await attachCover(videoId: item.videoId, trackId: result.trackId, session: session, store: store)
+            importFraction = 1
+            importFinished = true
+            shownFraction = 1
+            MacCacheProbe.log("board-done", "id=\(item.videoId) track=\(result.trackId)")
+        } catch {
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: audioURL)
+                return false
+            }
+            MacCacheProbe.log("ingest-fail", "id=\(item.videoId) \(error.localizedDescription)")
+            failed = true
+        }
+        try? FileManager.default.removeItem(at: audioURL)
+        return false
+    }
+
+    private func attachCover(
+        videoId: String,
+        trackId: String,
+        session: MacCacheTransferSession,
+        store: LibraryStore
+    ) async {
+        guard ImportIngestService.shared.coverNeedsReplacement(trackId: trackId) else {
+            MacCacheProbe.log("cover", "id=\(videoId) skip=present")
+            return
+        }
+        let coverURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("jpg")
+        defer { try? FileManager.default.removeItem(at: coverURL) }
+        let downloaded = (try? await session.download(videoId: videoId, kind: "cover", to: coverURL)) != nil
+        let data = downloaded ? (try? Data(contentsOf: coverURL)) : nil
+        if let data, !data.isEmpty, !ImportIngestService.jpegDataIsNearlyBlank(data) {
+            try? ImportIngestService.shared.attachCover(
+                trackId: trackId,
+                jpeg: data,
+                store: store,
+                overwrite: true
+            )
+            MacCacheProbe.log("cover", "id=\(videoId) attached=1 bytes=\(data.count)")
+        } else {
+            MacCacheProbe.log("cover", "id=\(videoId) attached=0 downloaded=\(downloaded ? 1 : 0)")
+        }
+        await ImportIngestService.shared.fillCoverIfBlank(trackId: trackId, store: store)
+    }
+}
+
 @MainActor
 final class MacCacheTransferBrowser: ObservableObject {
     struct Device: Identifiable {
@@ -1613,10 +2139,15 @@ struct MacCacheTransferSession {
         return decoded.items
     }
 
-    /// Keeps the Mac's connected-device count while this sheet is open.
-    func ping() async {
+    /// Keeps the Mac's connected-device count. `false` means the Mac did not answer.
+    func ping() async -> Bool {
         let request = MacCacheHTTP.requestData(method: "POST", path: "/v1/ping", token: token, body: Data())
-        _ = try? await MacCacheHTTP.exchange(endpoint: endpoint, requestData: request, fileDestination: nil)
+        guard let (status, _) = try? await MacCacheHTTP.exchange(
+            endpoint: endpoint,
+            requestData: request,
+            fileDestination: nil
+        ) else { return false }
+        return status == 200
     }
 
     /// Tells the Mac this phone has left so the count drops immediately.

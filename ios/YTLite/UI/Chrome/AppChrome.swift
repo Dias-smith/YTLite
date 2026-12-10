@@ -13,7 +13,21 @@ struct AppChrome<Content: View>: View {
     @EnvironmentObject private var playback: PlaybackController
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @EnvironmentObject private var review: ReviewPromptCoordinator
+    #if !targetEnvironment(macCatalyst)
+    @ObservedObject private var macLink = MacCacheLinkCenter.shared
+    @ObservedObject private var macImport = MacSingleImportBoard.shared
+    @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var trackActions: TrackActionPresenter
+    @Environment(\.libraryStore) private var libraryStore
+    @Environment(\.selectAppTab) private var selectAppTab
+    #endif
     @ObservedObject private var librarySavePrompt = LibrarySavePromptStore.shared
+    /// Content area the Mac link button can move inside.
+    @State private var linkPadSize: CGSize = .zero
+    /// Top-left of the button after the last drag. Nil keeps the default bottom-left spot.
+    @State private var linkOrigin: CGPoint?
+    /// Finger delta during the current drag. Applied with no animation so the button stays under the finger.
+    @State private var linkDrag: CGSize = .zero
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.displayScale) private var displayScale
 
@@ -39,13 +53,38 @@ struct AppChrome<Content: View>: View {
             }
         }
         .ytLiteToast(playback.playbackNotice, bottomPadding: 120)
+        #if !targetEnvironment(macCatalyst)
+        .overlay {
+            if macImport.isPresented {
+                MacSingleImportWindow()
+            }
+        }
+        .onChange(of: macImport.importFinished) { _, finished in
+            if finished {
+                trackActions.notifyListsChanged()
+            }
+        }
+        #endif
+        #if !targetEnvironment(macCatalyst)
+        .fullScreenCover(isPresented: $macLink.showsTransferPage) {
+            MacCacheReceiveSheet {
+                trackActions.notifyListsChanged()
+            }
+            .environmentObject(appModel)
+            .environmentObject(trackActions)
+            .environment(\.libraryStore, libraryStore)
+            .environment(\.selectAppTab, selectAppTab)
+        }
+        #endif
     }
 
     private var compactChrome: some View {
         VStack(spacing: 0) {
-            content()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(YTLiteColor.background)
+            macLinkHost(
+                content()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(YTLiteColor.background)
+            )
                 .environment(\.miniPlayerBottomInset, miniPlayerBottomInset)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     miniPlayerSlot(docked: false)
@@ -71,9 +110,11 @@ struct AppChrome<Content: View>: View {
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 300)
         } detail: {
-            content()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(YTLiteColor.background)
+            macLinkHost(
+                content()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(YTLiteColor.background)
+            )
                 .environment(\.miniPlayerBottomInset, miniPlayerBottomInset)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     #if targetEnvironment(macCatalyst)
@@ -99,6 +140,87 @@ struct AppChrome<Content: View>: View {
                 .playerDetailPresentation(isPresented: $playerPresentation.isPresented)
         }
         .navigationSplitViewStyle(.balanced)
+    }
+
+    private func macLinkHost<V: View>(_ view: V) -> some View {
+        view
+            .background {
+                GeometryReader { geo in
+                    Color.clear.preference(key: MacLinkPadSizeKey.self, value: geo.size)
+                }
+            }
+            .onPreferenceChange(MacLinkPadSizeKey.self) { size in
+                guard size.width > 1, size.height > 1 else { return }
+                linkPadSize = size
+                if let origin = linkOrigin {
+                    linkOrigin = Self.linkButtonPoint(in: size, origin: origin, translation: .zero)
+                }
+            }
+            .overlay(alignment: .topLeading) { macLinkButton }
+    }
+
+    @ViewBuilder
+    private var macLinkButton: some View {
+        #if targetEnvironment(macCatalyst)
+        EmptyView()
+        #else
+        if !macLink.showsTransferPage, !isKeyboardVisible, !playerPresentation.isPresented, linkPadSize.width > 1 {
+            let point = Self.linkButtonPoint(in: linkPadSize, origin: linkOrigin, translation: linkDrag)
+            let connected = macLink.isConnected
+            Image(systemName: "laptopcomputer")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(connected ? YTLiteColor.onAccent : YTLiteColor.onSurface)
+                .frame(width: MacLinkButton.side, height: MacLinkButton.side)
+                .background(
+                    (connected ? YTLiteColor.accent : YTLiteColor.onSurfaceVariant).opacity(0.82),
+                    in: Circle()
+                )
+                .shadow(color: Color.black.opacity(0.38), radius: 10, x: 0, y: 4)
+                .contentShape(Circle())
+                .offset(x: point.x, y: point.y)
+                .highPriorityGesture(linkDragGesture)
+                .accessibilityLabel(L(connected ? "import.mac.link_button" : "import.mac.menu"))
+                .accessibilityAddTraits(.isButton)
+        }
+        #endif
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    private var linkDragGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { value in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    linkDrag = value.translation
+                }
+            }
+            .onEnded { value in
+                let distance = hypot(value.translation.width, value.translation.height)
+                let dropped = Self.linkButtonPoint(in: linkPadSize, origin: linkOrigin, translation: value.translation)
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    linkDrag = .zero
+                    if distance < 8 {
+                        macLink.showsTransferPage = true
+                    } else {
+                        linkOrigin = dropped
+                    }
+                }
+            }
+    }
+    #endif
+
+    /// Top-left of the 56pt button, kept inside the content pad.
+    private static func linkButtonPoint(in size: CGSize, origin: CGPoint?, translation: CGSize) -> CGPoint {
+        let maxX = max(MacLinkButton.margin, size.width - MacLinkButton.side - MacLinkButton.margin)
+        let maxY = max(MacLinkButton.margin, size.height - MacLinkButton.side - MacLinkButton.margin)
+        let base = origin ?? CGPoint(x: MacLinkButton.margin, y: maxY)
+        return CGPoint(
+            x: min(max(MacLinkButton.margin, base.x + translation.width), maxX),
+            y: min(max(MacLinkButton.margin, base.y + translation.height), maxY)
+        )
     }
 
     @ViewBuilder
@@ -201,6 +323,19 @@ final class BubbleGuideStore: ObservableObject {
 }
 
 // MARK: Frame reporting (CGRect in BubbleGuide coordinate space)
+
+private enum MacLinkButton {
+    static let side: CGFloat = 56
+    static let margin: CGFloat = 16
+}
+
+private struct MacLinkPadSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
 
 private struct BubbleGuideFrameKey: PreferenceKey {
     static var defaultValue: [BubbleGuideStore.ID: CGRect] = [:]
