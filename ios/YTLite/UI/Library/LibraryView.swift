@@ -715,6 +715,18 @@ struct LibraryView: View {
                 .font(YTLiteType.body)
                 .foregroundStyle(YTLiteColor.onSurfaceVariant)
             Spacer()
+            if filter == .playlists, displayedPlaylists.count > 1 {
+                Button {
+                    enterReorderMode()
+                } label: {
+                    Image(systemName: "line.3.horizontal")
+                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("library.reorder"))
+            }
             Button {
                 showSortMenu = true
             } label: {
