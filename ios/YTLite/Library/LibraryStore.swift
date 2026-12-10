@@ -398,7 +398,10 @@ final class LibraryStore {
     /// A downloaded cover file stays. A later remote poster must not replace it.
     private func shouldReplaceThumbnail(_ existing: String?, with incoming: String) -> Bool {
         guard let existing, existing.hasPrefix("file:") else { return true }
-        return incoming.hasPrefix("file:")
+        if incoming.hasPrefix("file:") { return true }
+        // A purged cache path must not keep blocking the remote poster.
+        guard let url = URL(string: existing) else { return true }
+        return !FileManager.default.fileExists(atPath: url.path)
     }
 
     @discardableResult

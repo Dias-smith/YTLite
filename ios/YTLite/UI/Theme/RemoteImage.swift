@@ -111,7 +111,9 @@ final class ImageStore: @unchecked Sendable {
                 "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                 forHTTPHeaderField: "User-Agent"
             )
-            if let host = url.host, host.contains("ggpht.com") || host.contains("googleusercontent.com") {
+            if let host = url.host,
+               host.contains("ggpht.com") || host.contains("googleusercontent.com") || host.contains("ytimg.com")
+            {
                 request.setValue(SaltedLiteral.refererSlash, forHTTPHeaderField: "Referer")
             }
             let (data, response) = try await session.data(for: request)

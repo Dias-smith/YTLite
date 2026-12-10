@@ -61,22 +61,61 @@ enum PlaybackCachedCover {
     #endif
 
     static func fileURL(videoId: String) -> URL {
-        rootDirectory
+        #if targetEnvironment(macCatalyst)
+        // Mac covers stay beside the downloaded media, which already lives in Application Support.
+        return rootDirectory
             .appendingPathComponent(videoId, isDirectory: true)
             .appendingPathComponent(fileName)
+        #else
+        // iPhone must not keep the only copy of a playlist cover in Caches.
+        // The system can delete that folder, and the library row then points at nothing.
+        return persistentCoverRoot
+            .appendingPathComponent(videoId, isDirectory: true)
+            .appendingPathComponent(fileName)
+        #endif
     }
 
     /// File URL when a cached cover exists (cache-busted for `RemoteImage`).
     static func resolveURL(videoId: String) -> URL? {
         guard !videoId.isEmpty else { return nil }
-        let url = fileURL(videoId: videoId)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return cacheBustedFileURL(url)
+        let candidates = [fileURL(videoId: videoId), legacyCachesFileURL(videoId: videoId)]
+        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            return cacheBustedFileURL(url)
+        }
+        return nil
     }
 
-    /// Prefer on-disk cover for media-cached tracks; otherwise keep the remote URL.
+    /// On-disk cover when the file is still there. A missing `file://` row falls back to the remote poster.
     static func resolvedThumbnail(videoId: String, remote: URL?) -> URL? {
-        resolveURL(videoId: videoId) ?? remote
+        if let local = resolveURL(videoId: videoId) { return local }
+        if let remote, !isMissingLocalFile(remote) { return remote }
+        return youtubePosterURL(videoId: videoId)
+    }
+
+    /// Covers saved before this build lived under Caches and may already have been purged.
+    private static func legacyCachesFileURL(videoId: String) -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base
+            .appendingPathComponent(SaltedLiteral.playbackMediaFolder, isDirectory: true)
+            .appendingPathComponent(videoId, isDirectory: true)
+            .appendingPathComponent(fileName)
+    }
+
+    private static var persistentCoverRoot: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("PlaybackCovers", isDirectory: true)
+    }
+
+    private static func isMissingLocalFile(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        return !FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private static func youtubePosterURL(videoId: String) -> URL? {
+        guard !videoId.isEmpty, !LocalTrackID.isLocal(videoId) else { return nil }
+        return URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg")
     }
 
     private static func cacheBustedFileURL(_ url: URL) -> URL {

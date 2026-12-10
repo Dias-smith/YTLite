@@ -569,6 +569,7 @@ struct PlaylistDetailView: View {
         if displayed.map(\.trackId) != cachedTracks.map(\.trackId)
             || displayed.map(\.item.title) != cachedTracks.map(\.item.title)
             || displayed.map(\.item.channelName) != cachedTracks.map(\.item.channelName)
+            || displayed.map(\.item.thumbnailURL) != cachedTracks.map(\.item.thumbnailURL)
         {
             tracksVersion &+= 1
         }
@@ -698,7 +699,10 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             Button(action: onPlay) {
                 HStack(spacing: 12) {
                     VideoThumbnail(
-                        url: row.item.thumbnailURL,
+                        url: PlaybackCachedCover.resolvedThumbnail(
+                            videoId: row.trackId,
+                            remote: row.item.thumbnailURL
+                        ),
                         durationText: nil,
                         width: 48,
                         height: 48,

@@ -2053,7 +2053,10 @@ private struct PlayerQueueRowView: View, Equatable {
             Button(action: onSelect) {
                 HStack(spacing: YTLiteLayout.stackLoose) {
                     VideoThumbnail(
-                        url: item.thumbnailURL,
+                        url: PlaybackCachedCover.resolvedThumbnail(
+                            videoId: item.videoId,
+                            remote: item.thumbnailURL
+                        ),
                         durationText: item.durationText,
                         width: 56,
                         height: 56,
@@ -2543,12 +2546,43 @@ struct AddToPlaylistSheet: View {
 
     private func save(to playlist: LibraryPlaylist) {
         guard let store else { return }
-        for item in items {
+        let saving = items
+        for item in saving {
             store.add(item: item, to: playlist)
         }
         trackActions.notifyListsChanged()
         let name = displayName(playlist)
         trackActions.completePlaylistSave(toast: Lf("toast.saved_to", name))
+        let coverJobs = saving.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL) }
+        Task {
+            await PlaybackMediaStore.shared.allowCovers(videoIds: coverJobs.map(\.videoId))
+            var index = 0
+            while index < coverJobs.count {
+                let end = min(index + 3, coverJobs.count)
+                let slice = Array(coverJobs[index..<end])
+                index = end
+                var savedIds: [String] = []
+                await withTaskGroup(of: String?.self) { group in
+                    for job in slice {
+                        group.addTask {
+                            let file = await PlaybackMediaStore.shared.ensureCover(
+                                videoId: job.videoId,
+                                thumbnailURL: job.thumbnailURL
+                            )
+                            return file == nil ? nil : job.videoId
+                        }
+                    }
+                    for await id in group {
+                        if let id { savedIds.append(id) }
+                    }
+                }
+                guard !savedIds.isEmpty else { continue }
+                await MainActor.run {
+                    store.applyCachedCovers(videoIds: savedIds)
+                    trackActions.notifyListsChanged()
+                }
+            }
+        }
         onDone?()
         dismiss()
     }
