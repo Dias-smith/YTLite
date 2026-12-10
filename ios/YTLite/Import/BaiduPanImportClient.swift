@@ -55,22 +55,25 @@ final class BaiduPanImportClient: NSObject, ObservableObject {
         guard let authURL = comps.url else { return }
         do {
             let callback = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
+                let gate = OneShotContinuation(cont)
                 let session = ASWebAuthenticationSession(
                     url: authURL,
                     callbackURLScheme: "ytlite"
                 ) { url, error in
                     if let error {
-                        cont.resume(throwing: error)
+                        gate.resume(throwing: error)
                     } else if let url {
-                        cont.resume(returning: url)
+                        gate.resume(returning: url)
                     } else {
-                        cont.resume(throwing: URLError(.badServerResponse))
+                        gate.resume(throwing: URLError(.badServerResponse))
                     }
                 }
                 session.presentationContextProvider = self
                 session.prefersEphemeralWebBrowserSession = true
                 self.session = session
-                session.start()
+                if !session.start() {
+                    gate.resume(throwing: URLError(.unknown))
+                }
             }
             let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "code" })?.value

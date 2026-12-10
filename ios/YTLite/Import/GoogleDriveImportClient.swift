@@ -106,22 +106,27 @@ final class GoogleDriveImportClient: NSObject, ObservableObject {
 
         do {
             let callback = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
+                // The system can deliver this callback twice (cancel, then the redirect).
+                // Resuming a checked continuation twice traps on the main thread.
+                let gate = OneShotContinuation(cont)
                 let session = ASWebAuthenticationSession(
                     url: authURL,
                     callbackURLScheme: callbackScheme
                 ) { url, error in
                     if let error {
-                        cont.resume(throwing: error)
+                        gate.resume(throwing: error)
                     } else if let url {
-                        cont.resume(returning: url)
+                        gate.resume(returning: url)
                     } else {
-                        cont.resume(throwing: URLError(.badServerResponse))
+                        gate.resume(throwing: URLError(.badServerResponse))
                     }
                 }
                 session.presentationContextProvider = self
                 session.prefersEphemeralWebBrowserSession = false
                 self.session = session
-                session.start()
+                if !session.start() {
+                    gate.resume(throwing: URLError(.unknown))
+                }
             }
 
             let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -404,6 +409,32 @@ private final class OAuthHTTP: NSObject, URLSessionTaskDelegate, @unchecked Send
         } else {
             completionHandler(.rejectProtectionSpace, nil)
         }
+    }
+}
+
+/// `ASWebAuthenticationSession` may invoke its callback more than once.
+final class OneShotContinuation<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: T) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
+    }
+
+    func resume(throwing error: Error) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(throwing: error)
     }
 }
 
