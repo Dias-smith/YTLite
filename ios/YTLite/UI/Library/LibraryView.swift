@@ -89,7 +89,6 @@ struct LibraryView: View {
 
     @State private var sortMode: LibrarySortMode = .restored
     @State private var viewMode: LibraryViewMode = .list
-    @State private var showSortMenu = false
 
     @State private var isSelectionMode = false
     @State private var selectedIds: Set<String> = []
@@ -333,27 +332,6 @@ struct LibraryView: View {
                         channelPendingUnsubscribe?.title ?? L("common.channel_lowercase")
                     )
                 )
-            }
-            .sheet(isPresented: $showSortMenu) {
-                LibrarySortSheet(
-                    options: sortOptions(for: filter),
-                    current: activeSort,
-                    showsReorderPlaylists: filter == .playlists,
-                    onSelect: { selected in
-                        sortMode = selected
-                        selected.persist()
-                        exitReorderMode(save: false)
-                        showSortMenu = false
-                        reload()
-                    },
-                    onReorderPlaylists: {
-                        showSortMenu = false
-                        enterReorderMode()
-                    }
-                )
-                .presentationDetents([.height(filter == .songs ? 380 : 340)])
-                .presentationDragIndicator(.hidden)
-                .presentationBackground(YTLiteColor.surfaceElevated)
             }
             .sheet(isPresented: $showNewPlaylist) {
                 VStack(spacing: 0) {
@@ -727,15 +705,6 @@ struct LibraryView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("library.reorder"))
             }
-            Button {
-                showSortMenu = true
-            } label: {
-                Image(systemName: "arrow.up.arrow.down")
-                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
             if showsMultiSelectControl {
                 Button {
@@ -1682,46 +1651,6 @@ struct LibraryPlaylistPickSheet: View {
         case SystemPlaylistType.watchLater: return "clock"
         default: return "music.note.list"
         }
-    }
-}
-
-// MARK: - Sort sheet
-
-private struct LibrarySortSheet: View {
-    let options: [LibrarySortMode]
-    let current: LibrarySortMode
-    var showsReorderPlaylists: Bool = false
-    var onSelect: (LibrarySortMode) -> Void
-    var onReorderPlaylists: () -> Void = {}
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            YTLiteSheetGrabHandle()
-            YTLiteSheetTitle(title: L("library.sort_by"))
-            Divider().overlay(YTLiteColor.surfaceVariant)
-
-            ForEach(options) { option in
-                YTLiteSheetActionRow(
-                    systemImage: "arrow.up.arrow.down",
-                    title: option.title,
-                    isSelected: option == current
-                ) {
-                    onSelect(option)
-                }
-            }
-
-            if showsReorderPlaylists {
-                YTLiteSheetActionRow(
-                    systemImage: "line.3.horizontal",
-                    title: L("library.reorder"),
-                    action: onReorderPlaylists
-                )
-            }
-
-            Spacer(minLength: 12)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(YTLiteColor.surfaceElevated)
     }
 }
 
