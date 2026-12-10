@@ -74,6 +74,16 @@ private enum ImportHubSource: Identifiable {
         }
     }
 
+    /// Hot mark on the Mac receive row only.
+    var showsHotMark: Bool {
+        switch self {
+        #if !targetEnvironment(macCatalyst)
+        case .macReceive: return true
+        #endif
+        default: return false
+        }
+    }
+
     /// Product mark shown in original colors. `nil` uses `systemImage`.
     var brandAsset: String? {
         switch self {
@@ -334,10 +344,17 @@ struct ImportHubView: View {
                 .clipShape(RoundedRectangle(cornerRadius: YTLiteLayout.thumbRadius))
 
                 VStack(alignment: .leading, spacing: YTLiteLayout.stackTight) {
-                    Text(source.title)
-                        .font(YTLiteType.rowTitle)
-                        .foregroundStyle(YTLiteColor.onSurface)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(source.title)
+                            .font(YTLiteType.rowTitle)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                            .lineLimit(1)
+                        if source.showsHotMark {
+                            Text("🔥")
+                                .font(YTLiteType.rowTitle)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     Text(source.subtitle)
                         .font(YTLiteType.meta)
                         .foregroundStyle(YTLiteColor.onSurfaceVariant)
