@@ -78,6 +78,9 @@ final class LibraryStore {
 
     /// Rows created before ownerKey existed (or wiped empty) inherit the boot owner.
     private func migrateUnscopedRowsIfNeeded(to key: String) {
+        // A store opened without this entity throws NSException, which `try?` cannot catch.
+        let entityNames = Set(modelContext.container.schema.entities.map(\.name))
+        guard entityNames.contains("LibraryPlaylist") else { return }
         let empty = ""
         var changed = false
 

@@ -163,12 +163,11 @@ struct YTLiteApp: App {
             ?? URL.applicationSupportDirectory
         let directory = support.appendingPathComponent("MixtubeLibrary", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let configuration = ModelConfiguration(
-            schema: schema,
-            url: directory.appendingPathComponent("library.store")
-        )
+        // Do not also pass `schema` here. On iOS 17 that builds a store whose model
+        // has no LibraryPlaylist entity, and the first fetch raises NSException.
+        let configuration = ModelConfiguration(url: directory.appendingPathComponent("library.store"))
         #else
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: false)
         #endif
         do {
             return try ModelContainer(for: schema, configurations: [configuration])
