@@ -197,24 +197,38 @@ final class LibraryStore {
         let userRows = (try? modelContext.fetch(
             FetchDescriptor<UserTrackLastPlayed>(predicate: #Predicate { $0.ownerKey == userKey })
         )) ?? []
-        let userById = Dictionary(uniqueKeysWithValues: userRows.map { ($0.trackId, $0) })
+        // The same track can already exist more than once. uniqueKeysWithValues traps on that.
+        var userById: [String: UserTrackLastPlayed] = [:]
+        for row in userRows {
+            if let kept = userById[row.trackId] {
+                absorbLastPlayed(row, into: kept)
+                modelContext.delete(row)
+            } else {
+                userById[row.trackId] = row
+            }
+        }
         for guest in guestRows {
             if let user = userById[guest.trackId] {
-                if guest.lastPlayedAt > user.lastPlayedAt {
-                    user.lastPlayedAt = guest.lastPlayedAt
-                    user.progressMs = guest.progressMs
-                    user.isSynced = false
-                }
-                if let guestFirst = guest.firstSuccessfulPlayAt {
-                    if user.firstSuccessfulPlayAt == nil || user.firstSuccessfulPlayAt! > guestFirst {
-                        user.firstSuccessfulPlayAt = guestFirst
-                        user.isSynced = false
-                    }
-                }
+                absorbLastPlayed(guest, into: user)
                 modelContext.delete(guest)
             } else {
                 guest.ownerKey = userKey
                 guest.isSynced = false
+                userById[guest.trackId] = guest
+            }
+        }
+    }
+
+    private func absorbLastPlayed(_ incoming: UserTrackLastPlayed, into kept: UserTrackLastPlayed) {
+        if incoming.lastPlayedAt > kept.lastPlayedAt {
+            kept.lastPlayedAt = incoming.lastPlayedAt
+            kept.progressMs = incoming.progressMs
+            kept.isSynced = false
+        }
+        if let incomingFirst = incoming.firstSuccessfulPlayAt {
+            if kept.firstSuccessfulPlayAt == nil || kept.firstSuccessfulPlayAt! > incomingFirst {
+                kept.firstSuccessfulPlayAt = incomingFirst
+                kept.isSynced = false
             }
         }
     }
@@ -236,13 +250,21 @@ final class LibraryStore {
         let userRows = (try? modelContext.fetch(
             FetchDescriptor<UserTrackMetadata>(predicate: #Predicate { $0.ownerKey == userKey })
         )) ?? []
-        let userById = Dictionary(uniqueKeysWithValues: userRows.map { ($0.trackId, $0) })
+        var userById: [String: UserTrackMetadata] = [:]
+        for row in userRows {
+            if userById[row.trackId] != nil {
+                modelContext.delete(row)
+            } else {
+                userById[row.trackId] = row
+            }
+        }
         for guest in guestRows {
             if userById[guest.trackId] != nil {
                 modelContext.delete(guest)
             } else {
                 guest.ownerKey = userKey
                 guest.isSynced = false
+                userById[guest.trackId] = guest
             }
         }
     }
@@ -254,13 +276,21 @@ final class LibraryStore {
         let userRows = (try? modelContext.fetch(
             FetchDescriptor<UserSubscribedChannel>(predicate: #Predicate { $0.ownerKey == userKey })
         )) ?? []
-        let userById = Dictionary(uniqueKeysWithValues: userRows.map { ($0.channelId, $0) })
+        var userById: [String: UserSubscribedChannel] = [:]
+        for row in userRows {
+            if userById[row.channelId] != nil {
+                modelContext.delete(row)
+            } else {
+                userById[row.channelId] = row
+            }
+        }
         for guest in guestRows {
             if userById[guest.channelId] != nil {
                 modelContext.delete(guest)
             } else {
                 guest.ownerKey = userKey
                 guest.isSynced = false
+                userById[guest.channelId] = guest
             }
         }
     }
@@ -272,12 +302,20 @@ final class LibraryStore {
         let userRows = (try? modelContext.fetch(
             FetchDescriptor<NotInterestedItem>(predicate: #Predicate { $0.ownerKey == userKey })
         )) ?? []
-        let userById = Dictionary(uniqueKeysWithValues: userRows.map { ($0.videoId, $0) })
+        var userById: [String: NotInterestedItem] = [:]
+        for row in userRows {
+            if userById[row.videoId] != nil {
+                modelContext.delete(row)
+            } else {
+                userById[row.videoId] = row
+            }
+        }
         for guest in guestRows {
             if userById[guest.videoId] != nil {
                 modelContext.delete(guest)
             } else {
                 guest.ownerKey = userKey
+                userById[guest.videoId] = guest
             }
         }
     }
