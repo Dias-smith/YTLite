@@ -323,7 +323,7 @@ enum SearchPhase: Equatable {
 struct SearchView: View {
     @StateObject private var viewModel = SearchViewModel()
     @StateObject private var memory = SearchMemoryStore()
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var appModel: AppModel
     @Environment(\.libraryStore) private var libraryStore
@@ -381,7 +381,7 @@ struct SearchView: View {
             .debugAction("search.play_first") {
                 let videos = viewModel.filteredHits.compactMap(\.asVideoItem)
                 guard let first = videos.first else { return }
-                playback.play(items: videos, startAt: 0, analyticsSource: "search")
+                playbackCatalog.play(items: videos, startAt: 0, analyticsSource: "search")
                 playerPresentation.isPresented = true
             }
         }
@@ -525,7 +525,7 @@ struct SearchView: View {
                     let videos = displayHits.compactMap(\.asVideoItem)
                     let index = videos.firstIndex(where: { $0.videoId == item.videoId }) ?? 0
                     AppAnalytics.searchResultTap(type: "video")
-                    playback.play(
+                    playbackCatalog.play(
                         items: videos.isEmpty ? [item] : videos,
                         startAt: index,
                         analyticsSource: "search"
@@ -606,7 +606,7 @@ struct SearchView: View {
                                 ForEach(memory.recentVideos) { item in
                                     Button {
                                         AppAnalytics.searchResultTap(type: "video")
-                                        playback.play(items: [item], startAt: 0, analyticsSource: "search")
+                                        playbackCatalog.play(items: [item], startAt: 0, analyticsSource: "search")
                                         playerPresentation.present()
                                     } label: {
                                         VStack(alignment: .leading, spacing: YTLiteLayout.stackDefault) {
@@ -804,7 +804,7 @@ private struct SearchChannelResultRow: View {
 private struct SearchPlaylistResultRow: View {
     let playlist: PlaylistPreview
     @Environment(\.libraryStore) private var libraryStore
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @State private var isSaving = false
     @State private var didSave = false
@@ -926,7 +926,7 @@ private struct SearchPlaylistResultRow: View {
         trackActions.notifyListsChanged()
         didSave = true
         #if targetEnvironment(macCatalyst)
-        MacSongCacheDownloads.start(items: visible, libraryStore: libraryStore, playback: playback)
+        playbackCatalog.downloadToMac(items: visible, libraryStore: libraryStore)
         #endif
         let coverJobs = visible.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL) }
         await PlaybackMediaStore.shared.allowCovers(videoIds: coverJobs.map(\.videoId))

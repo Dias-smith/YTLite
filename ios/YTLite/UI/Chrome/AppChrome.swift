@@ -10,7 +10,6 @@ struct AppChrome<Content: View>: View {
     var isKeyboardVisible: Bool
     @ViewBuilder var content: () -> Content
 
-    @EnvironmentObject private var playback: PlaybackController
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @EnvironmentObject private var review: ReviewPromptCoordinator
     #if !targetEnvironment(macCatalyst)
@@ -21,7 +20,8 @@ struct AppChrome<Content: View>: View {
     @Environment(\.libraryStore) private var libraryStore
     @Environment(\.selectAppTab) private var selectAppTab
     #endif
-    @ObservedObject private var librarySavePrompt = LibrarySavePromptStore.shared
+    /// Height the mini player column reports. Tab content reads it without observing playback.
+    @State private var miniPlayerInset: CGFloat = 0
     /// Content area the Mac link button can move inside.
     @State private var linkPadSize: CGSize = .zero
     /// Top-left of the button after the last drag. Nil keeps the default bottom-left spot.
@@ -29,7 +29,6 @@ struct AppChrome<Content: View>: View {
     /// Finger delta during the current drag. Applied with no animation so the button stays under the finger.
     @State private var linkDrag: CGSize = .zero
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.displayScale) private var displayScale
 
     private var isRegular: Bool {
         // Size class only — iPhone Duo inner display is regular width (not `.pad`).
@@ -52,7 +51,11 @@ struct AppChrome<Content: View>: View {
                 AdSceneLifecycle.cancelPlayStartInterstitial()
             }
         }
-        .ytLiteToast(playback.playbackNotice, bottomPadding: 120)
+        .overlay { PlaybackNoticeHost() }
+        .onPreferenceChange(MiniPlayerInsetPreference.self) { value in
+            guard miniPlayerInset != value else { return }
+            miniPlayerInset = value
+        }
         #if !targetEnvironment(macCatalyst)
         .overlay {
             if macImport.isPresented {
@@ -85,9 +88,9 @@ struct AppChrome<Content: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(YTLiteColor.background)
             )
-                .environment(\.miniPlayerBottomInset, miniPlayerBottomInset)
+                .environment(\.miniPlayerBottomInset, miniPlayerInset)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    miniPlayerSlot(docked: false)
+                    AppMiniPlayerColumn(isKeyboardVisible: isKeyboardVisible, docked: false)
                 }
 
             if !isKeyboardVisible {
@@ -99,7 +102,7 @@ struct AppChrome<Content: View>: View {
             .miniPlayerSwipe,
             text: L("guide.mini_player_swipe"),
             placement: .above,
-            isActive: showsMiniPlayer && !playerPresentation.isPresented && !isKeyboardVisible
+            isActive: miniPlayerInset > 0 && !playerPresentation.isPresented && !isKeyboardVisible
         )
     }
 
@@ -115,19 +118,19 @@ struct AppChrome<Content: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(YTLiteColor.background)
             )
-                .environment(\.miniPlayerBottomInset, miniPlayerBottomInset)
+                .environment(\.miniPlayerBottomInset, miniPlayerInset)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     #if targetEnvironment(macCatalyst)
                     // Keep the bar's space in the column. The visible bar is overlaid
                     // below so a pushed page cannot cover it.
-                    Color.clear.frame(height: miniPlayerBottomInset)
+                    Color.clear.frame(height: miniPlayerInset)
                     #else
-                    miniPlayerSlot(docked: docksMiniPlayer)
+                    AppMiniPlayerColumn(isKeyboardVisible: isKeyboardVisible, docked: docksMiniPlayer)
                     #endif
                 }
                 .overlay(alignment: .bottom) {
                     #if targetEnvironment(macCatalyst)
-                    miniPlayerSlot(docked: false)
+                    AppMiniPlayerColumn(isKeyboardVisible: isKeyboardVisible, docked: false)
                     #endif
                 }
                 .coordinateSpace(name: BubbleGuideStore.coordinateSpaceName)
@@ -135,7 +138,7 @@ struct AppChrome<Content: View>: View {
                     .miniPlayerSwipe,
                     text: L("guide.mini_player_swipe"),
                     placement: .above,
-                    isActive: showsMiniPlayer && !playerPresentation.isPresented && !isKeyboardVisible
+                    isActive: miniPlayerInset > 0 && !playerPresentation.isPresented && !isKeyboardVisible
                 )
                 .playerDetailPresentation(isPresented: $playerPresentation.isPresented)
         }
@@ -223,8 +226,53 @@ struct AppChrome<Content: View>: View {
         )
     }
 
+    /// iPad floats a short dock. Mac uses a full-width bar so list rows do not show beside it.
+    private var docksMiniPlayer: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        isRegular
+        #endif
+    }
+}
+
+/// Toast and mini player. This is the view that observes playback, so buffering does not rebuild the tabs.
+private struct PlaybackNoticeHost: View {
+    @EnvironmentObject private var playback: PlaybackController
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .ytLiteToast(playback.playbackNotice, bottomPadding: 120)
+    }
+}
+
+private struct MiniPlayerInsetPreference: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct AppMiniPlayerColumn: View {
+    var isKeyboardVisible: Bool
+    var docked: Bool
+
+    @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var playerPresentation: PlayerPresentation
+    @ObservedObject private var librarySavePrompt = LibrarySavePromptStore.shared
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    var body: some View {
+        slot
+            .background {
+                Color.clear.preference(key: MiniPlayerInsetPreference.self, value: inset)
+            }
+    }
+
     @ViewBuilder
-    private func miniPlayerSlot(docked: Bool) -> some View {
+    private var slot: some View {
         if showsMiniPlayer {
             VStack(spacing: 0) {
                 if showsPlaybackLoginPrompt {
@@ -241,7 +289,6 @@ struct AppChrome<Content: View>: View {
             .opacity(isKeyboardVisible ? 0 : 1)
             .allowsHitTesting(!isKeyboardVisible)
             .accessibilityHidden(isKeyboardVisible)
-            // Reserve height while keyboard is up so the sheet host stays mounted.
             .frame(maxHeight: isKeyboardVisible ? 0 : nil)
             .clipped()
         }
@@ -262,23 +309,22 @@ struct AppChrome<Content: View>: View {
         return playback.needsLoginForPlayback && !playback.isPlaying && !playback.isBuffering
     }
 
-    private var miniPlayerBottomInset: CGFloat {
+    private var docksMiniPlayer: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        YTLiteAdaptive.isRegularWidth(horizontalSizeClass)
+        #endif
+    }
+
+    private var inset: CGFloat {
         guard showsMiniPlayer, !isKeyboardVisible else { return 0 }
         let saveBanner = showsLibrarySavePrompt ? LibrarySavePromptBanner.reservedHeight : 0
         let loginBanner = showsPlaybackLoginPrompt ? PlaybackLoginBanner.reservedHeight : 0
         return YTLiteLayout.miniPlayerChromeHeight(displayScale: displayScale)
             + saveBanner
             + loginBanner
-            + (docksMiniPlayer ? 8 : 0)
-    }
-
-    /// iPad floats a short dock. Mac uses a full-width bar so list rows do not show beside it.
-    private var docksMiniPlayer: Bool {
-        #if targetEnvironment(macCatalyst)
-        false
-        #else
-        isRegular
-        #endif
+            + (docked && docksMiniPlayer ? 8 : 0)
     }
 }
 

@@ -119,6 +119,8 @@ final class PlaybackController: ObservableObject {
     private var resolveTask: Task<Void, Never>?
     private var hlsVariantsTask: Task<Void, Never>?
     private var nextPrepareScheduleTask: Task<Void, Never>?
+    /// Next id already handed to the resolver. A later ready callback must not cancel that work.
+    private var scheduledNextPrepareVideoId: String?
     private var nearEndPrepareVerifiedVideoId: String?
     private var lastNearEndPrepareCheckAt: Date?
     private var currentHLSMasterURL: URL?
@@ -1771,6 +1773,10 @@ final class PlaybackController: ObservableObject {
             "spinner.playItem",
             "resume=\(resumePlaying) seekTo=\(seekTo ?? -1) loader=\(usesAudioLoader)"
         )
+        // Resolve already returned, so the web view is free. Start the next song now.
+        if let currentId = nowPlaying?.videoId {
+            scheduleNextTrackPrepare(afterCurrentVideoId: currentId)
+        }
     }
 
     private static func itemUsesAudioLoader(_ item: AVPlayerItem) -> Bool {
@@ -2107,23 +2113,29 @@ final class PlaybackController: ObservableObject {
     }
 
     /// Prepare next VOD resolve, then prime its AVPlayerItem when ready.
-    /// Call only after the current track reaches `stream.ready` so we do not contend
-    /// with the first googlevideo open.
+    /// The current URL is already in hand, so this may start before `readyToPlay`.
     private func scheduleNextTrackPrepare(afterCurrentVideoId currentId: String) {
-        cancelScheduledNextPrepare()
         // Live HLS current track: skip (bridge busy / next may also be live).
         if isPlayingHLS { return }
         guard let next = nextPrepareQueueItem(), !next.isLive else { return }
         guard !isImportedLocalTrack(next.videoId) else { return }
         let nextId = next.videoId
+        if scheduledNextPrepareVideoId == nextId, nextPrepareScheduleTask != nil {
+            return
+        }
+        cancelScheduledNextPrepare()
+        scheduledNextPrepareVideoId = nextId
         nextPrepareScheduleTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            guard self.nowPlaying?.videoId == currentId else { return }
-            guard !self.isPlayingHLS else { return }
-            guard let stillNext = self.nextPrepareQueueItem(),
+            guard self.nowPlaying?.videoId == currentId,
+                  !self.isPlayingHLS,
+                  let stillNext = self.nextPrepareQueueItem(),
                   stillNext.videoId == nextId,
                   !stillNext.isLive
-            else { return }
+            else {
+                self.releaseNextPrepareIfStill(nextId)
+                return
+            }
             PlayProbe.log(
                 "prepare.schedule",
                 videoId: nextId,
@@ -2182,6 +2194,7 @@ final class PlaybackController: ObservableObject {
         #endif
         cancelScheduledNextPrepare()
         let nextId = next.videoId
+        scheduledNextPrepareVideoId = nextId
         nextPrepareScheduleTask = Task { [weak self] in
             guard let self else { return }
             PlaybackPreparer.shared.prepare(videoId: nextId, preferLiveHLS: false)
@@ -2208,9 +2221,17 @@ final class PlaybackController: ObservableObject {
     }
     #endif
 
+    /// The early start bailed before resolve. A later ready callback may try the same next song.
+    private func releaseNextPrepareIfStill(_ nextId: String) {
+        guard scheduledNextPrepareVideoId == nextId else { return }
+        nextPrepareScheduleTask = nil
+        scheduledNextPrepareVideoId = nil
+    }
+
     private func cancelScheduledNextPrepare() {
         nextPrepareScheduleTask?.cancel()
         nextPrepareScheduleTask = nil
+        scheduledNextPrepareVideoId = nil
     }
 
     private func refreshNextPrepareIfNeeded() {

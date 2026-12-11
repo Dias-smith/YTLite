@@ -967,7 +967,7 @@ final class HomeViewModel: ObservableObject {
 struct HomeView: View {
     @StateObject private var viewModel = HomeViewModel()
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var libraryStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -1235,7 +1235,7 @@ struct HomeView: View {
                             onPlayTrack: { item in
                                 let queue = viewModel.playableVideos
                                 let playIndex = viewModel.playIndex(for: item)
-                                playback.play(
+                                playbackCatalog.play(
                                     items: queue.isEmpty ? [item] : queue,
                                     startAt: playIndex,
                                     analyticsSource: "home"
@@ -1930,7 +1930,7 @@ private enum AlbumSongCountCache {
 
 struct AlbumTracksView: View {
     let album: MusicAlbumRelease
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var libraryStore
     @State private var tracks: [VideoItem] = []
@@ -1999,7 +1999,7 @@ struct AlbumTracksView: View {
 
     private func play(at index: Int) {
         guard tracks.indices.contains(index) else { return }
-        playback.play(items: tracks, startAt: index, analyticsSource: "home")
+        playbackCatalog.play(items: tracks, startAt: index, analyticsSource: "home")
         playerPresentation.present()
     }
 
@@ -2176,7 +2176,7 @@ struct AlbumTracksView: View {
         }
         libraryStore.save()
         trackActions.notifyListsChanged()
-        MacSongCacheDownloads.start(items: tracks, libraryStore: libraryStore, playback: playback)
+        playbackCatalog.downloadToMac(items: tracks, libraryStore: libraryStore)
         let coverJobs = tracks.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL ?? album.thumbnailURL) }
         Task {
             await PlaybackMediaStore.shared.allowCovers(videoIds: coverJobs.map(\.videoId))

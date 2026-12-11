@@ -1722,6 +1722,7 @@ final class MacSingleImportBoard: ObservableObject {
     private var task: Task<Void, Never>?
     private var pullTask: Task<Void, Error>?
     private var displayTask: Task<Void, Never>?
+    private var displayGeneration = 0
     private var videoId = ""
 
     /// Pause and resume stay on the card while the job is still open. Close lives in the corner.
@@ -1799,6 +1800,7 @@ final class MacSingleImportBoard: ObservableObject {
         guard next > importFraction else { return }
         importFraction = next
         MacCacheProbe.logFraction("import", importFraction, detail: "id=\(videoId)")
+        kickDisplay()
     }
 
     private static func percentText(_ fraction: Double) -> String {
@@ -1806,24 +1808,34 @@ final class MacSingleImportBoard: ObservableObject {
     }
 
     /// Glides the bar toward the latest Mac sample so a polled value does not pop.
+    /// Stops once the bar has caught the sample, and starts again when a new sample arrives.
+    private func kickDisplay() {
+        guard displayTask == nil else { return }
+        startDisplay()
+    }
+
     private func startDisplay() {
         displayTask?.cancel()
+        displayGeneration += 1
+        let generation = displayGeneration
         displayTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 33_000_000)
                 guard let self, self.isPresented else { return }
                 if self.importFinished {
                     if self.shownFraction != 1 { self.shownFraction = 1 }
-                    continue
+                    break
                 }
                 let target = min(
                     0.99,
                     max(0, self.downloadFraction) * 0.5 + max(0, self.importFraction) * 0.5
                 )
                 let gap = target - self.shownFraction
-                if gap <= 0.001 { continue }
+                if gap <= 0.001 { break }
                 self.shownFraction = self.shownFraction + gap * 0.35
+                try? await Task.sleep(nanoseconds: 33_000_000)
             }
+            guard let self, self.displayGeneration == generation else { return }
+            self.displayTask = nil
         }
     }
 
@@ -1867,8 +1879,10 @@ final class MacSingleImportBoard: ObservableObject {
                     MacCacheProbe.log("download-ready", "id=\(item.videoId)")
                 }
                 downloadFraction = 1
+                kickDisplay()
             } else if snapshot.fraction > downloadFraction {
                 downloadFraction = snapshot.fraction
+                kickDisplay()
             }
             MacCacheProbe.logFraction("download", snapshot.fraction, detail: "id=\(item.videoId) ready=\(snapshot.ready ? 1 : 0)")
             if snapshot.ready, !importPaused {

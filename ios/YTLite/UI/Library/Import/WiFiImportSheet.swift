@@ -2587,9 +2587,7 @@ private struct MacReceiveTransferAnimation: View {
             if reduceMotion {
                 scene(time: 0, animated: false)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    scene(time: timeline.date.timeIntervalSinceReferenceDate, animated: true)
-                }
+                MacTransferLaneHost()
             }
         }
         .allowsHitTesting(false)
@@ -2709,6 +2707,148 @@ private struct MacReceiveTransferAnimation: View {
             let near = phase > 0.78 ? (phase - 0.78) / 0.22 : 0
             return max(peak, near)
         }
+    }
+}
+
+/// Layer animation for the pairing lane. Core Animation runs it only while the view is on screen.
+private struct MacTransferLaneHost: UIViewRepresentable {
+    func makeUIView(context: Context) -> MacTransferLaneView {
+        MacTransferLaneView()
+    }
+
+    func updateUIView(_ uiView: MacTransferLaneView, context: Context) {}
+}
+
+private final class MacTransferLaneView: UIView {
+    private let macTile = UIView()
+    private let phoneTile = UIView()
+    private let lane = UIView()
+    private var notes: [UIImageView] = []
+    private var bars: [UIView] = []
+    private var built = false
+    private var travelWidth: CGFloat = -1
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 40, bounds.height > 40 else { return }
+        if !built {
+            build()
+            built = true
+        }
+        place()
+    }
+
+    private func build() {
+        let accent = UIColor(YTLiteColor.accent)
+        let tileFill = UIColor(YTLiteColor.surfaceVariant)
+        for tile in [macTile, phoneTile] {
+            tile.backgroundColor = tileFill
+            tile.layer.cornerRadius = 18
+            tile.layer.borderWidth = 1.5
+            tile.layer.borderColor = accent.withAlphaComponent(0.35).cgColor
+            addSubview(tile)
+        }
+        addSymbol("laptopcomputer", to: macTile, tint: accent)
+        addSymbol("iphone", to: phoneTile, tint: accent)
+        lane.backgroundColor = .clear
+        addSubview(lane)
+        let rule = UIView()
+        rule.backgroundColor = accent.withAlphaComponent(0.16)
+        rule.tag = 1
+        lane.addSubview(rule)
+        for index in 0..<9 {
+            let bar = UIView()
+            bar.backgroundColor = accent.withAlphaComponent(0.35)
+            bar.layer.cornerRadius = 1.5
+            lane.addSubview(bar)
+            bars.append(bar)
+            pulse(bar.layer, duration: 0.7 + Double(index) * 0.08, delay: Double(index) * 0.05)
+        }
+        for _ in 0..<6 {
+            let note = UIImageView(image: UIImage(systemName: "music.note"))
+            note.tintColor = accent
+            note.contentMode = .scaleAspectFit
+            lane.addSubview(note)
+            notes.append(note)
+        }
+    }
+
+    private func addSymbol(_ name: String, to tile: UIView, tint: UIColor) {
+        let image = UIImageView(image: UIImage(systemName: name))
+        image.tintColor = tint
+        image.contentMode = .scaleAspectFit
+        image.tag = 2
+        tile.addSubview(image)
+    }
+
+    private func place() {
+        let tileSide: CGFloat = 88
+        let y = (bounds.height - tileSide) / 2
+        macTile.frame = CGRect(x: 0, y: y, width: tileSide, height: tileSide)
+        phoneTile.frame = CGRect(x: bounds.width - tileSide, y: y, width: tileSide, height: tileSide)
+        for tile in [macTile, phoneTile] {
+            tile.viewWithTag(2)?.frame = CGRect(x: 28, y: 22, width: 32, height: 32)
+        }
+        let laneX = tileSide + 10
+        lane.frame = CGRect(x: laneX, y: 0, width: max(0, bounds.width - laneX * 2), height: bounds.height)
+        lane.viewWithTag(1)?.frame = CGRect(x: 0, y: lane.bounds.midY - 1, width: lane.bounds.width, height: 2)
+        let barWidth: CGFloat = 3
+        let span = CGFloat(bars.count) * (barWidth + 4)
+        var barX = (lane.bounds.width - span) / 2
+        for bar in bars {
+            bar.bounds = CGRect(x: 0, y: 0, width: barWidth, height: 28)
+            bar.center = CGPoint(x: barX + barWidth / 2, y: lane.bounds.midY)
+            barX += barWidth + 4
+        }
+        let width = lane.bounds.width
+        for (index, note) in notes.enumerated() {
+            let size: CGFloat = index % 3 == 1 ? 20 : 15
+            note.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            let toPhone = index < 3
+            note.center = CGPoint(
+                x: width * 0.5,
+                y: lane.bounds.midY + (toPhone ? -22 : 22)
+            )
+            if abs(travelWidth - width) > 1 {
+                note.layer.removeAnimation(forKey: "travel")
+                travel(note.layer, width: width, toPhone: toPhone, slot: index % 3)
+            }
+        }
+        travelWidth = width
+    }
+
+    private func pulse(_ layer: CALayer, duration: CFTimeInterval, delay: CFTimeInterval) {
+        let animation = CABasicAnimation(keyPath: "transform.scale.y")
+        animation.fromValue = 0.35
+        animation.toValue = 1
+        animation.duration = duration
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        animation.beginTime = CACurrentMediaTime() + delay
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(animation, forKey: "pulse")
+    }
+
+    private func travel(_ layer: CALayer, width: CGFloat, toPhone: Bool, slot: Int) {
+        guard width > 1 else { return }
+        let animation = CABasicAnimation(keyPath: "position.x")
+        animation.fromValue = width * (toPhone ? 0.08 : 0.92)
+        animation.toValue = width * (toPhone ? 0.92 : 0.08)
+        animation.duration = 2.4
+        animation.timeOffset = 0.8 * Double(slot)
+        animation.repeatCount = .infinity
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(animation, forKey: "travel")
     }
 }
 

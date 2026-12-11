@@ -25,6 +25,7 @@ final class LibraryStore {
     private var cachedLiveTracks: [PersistentIdentifier: LibraryTrack]?
     private var cachedMetadata: [UserTrackMetadata]?
     private var cachedSavedSongCount: Int?
+    private var cachedSongsBySort: [LibrarySongSort: [VideoItem]] = [:]
     /// Video ids that have a local audio file, including Mac-cache sidecars keyed by the remote id.
     private var cachedLocalAudioIds: Set<String>?
     /// Bumps only when a local audio file is added or removed.
@@ -452,6 +453,7 @@ final class LibraryStore {
             primaryArtistName: item.channelName.nilIfEmpty
         )
         modelContext.insert(track)
+        noteTrackInserted(track)
         return track
     }
 
@@ -492,6 +494,7 @@ final class LibraryStore {
         }
         track.titleIsPlaceholder = TrackTitle.isPlaceholder(track.title, videoId: track.trackId)
         modelContext.insert(track)
+        noteTrackInserted(track)
         return track
     }
 
@@ -693,10 +696,13 @@ final class LibraryStore {
         return live[related.persistentModelID]
     }
 
-    /// Drop entries whose track row is already gone, without reading the dead row.
+    /// Drop this owner's entries whose track row is already gone, without reading the dead row.
     func discardEntriesPointingAtMissingTracks() {
         let live = liveTracksByIdentifier()
-        let playlists = (try? modelContext.fetch(FetchDescriptor<LibraryPlaylist>())) ?? []
+        let key = ownerKey
+        let playlists = (try? modelContext.fetch(
+            FetchDescriptor<LibraryPlaylist>(predicate: #Predicate { $0.ownerKey == key })
+        )) ?? []
         var changed = false
         for playlist in playlists {
             for entry in Array(playlist.entries) {
@@ -734,7 +740,7 @@ final class LibraryStore {
         )) ?? []
     }
 
-    enum LibrarySongSort {
+    enum LibrarySongSort: Hashable {
         case recentActivity
         case recentlySaved
         case title
@@ -742,6 +748,13 @@ final class LibraryStore {
     }
 
     func librarySongs(sort: LibrarySongSort = .recentlySaved) -> [VideoItem] {
+        if let cached = cachedSongsBySort[sort] { return cached }
+        let built = assembleLibrarySongs(sort: sort)
+        cachedSongsBySort[sort] = built
+        return built
+    }
+
+    private func assembleLibrarySongs(sort: LibrarySongSort) -> [VideoItem] {
         struct Acc {
             var item: VideoItem
             var activity: Date
@@ -753,12 +766,18 @@ final class LibraryStore {
             uniqueKeysWithValues: allMetadata().map { ($0.trackId, $0) }
         )
         var byId: [String: Acc] = [:]
+        let recentPlays = lastPlayed(limit: 500)
         let playedAtById = Dictionary(
-            lastPlayed(limit: 500).map { ($0.trackId, $0.lastPlayedAt) },
+            recentPlays.map { ($0.trackId, $0.lastPlayedAt) },
             uniquingKeysWith: { a, b in max(a, b) }
         )
 
         let live = liveTracksByIdentifier()
+        var liveByTrackId: [String: LibraryTrack] = [:]
+        liveByTrackId.reserveCapacity(live.count)
+        for track in live.values where liveByTrackId[track.trackId] == nil {
+            liveByTrackId[track.trackId] = track
+        }
         var songPlaylists = allPlaylists()
         if let watchLater = fetchPlaylist(systemType: SystemPlaylistType.watchLater) {
             songPlaylists.append(watchLater)
@@ -800,12 +819,12 @@ final class LibraryStore {
             }
         }
 
-        for video in historyVideos(limit: 200) {
-            let id = video.videoId
-            guard byId[id] == nil else { continue }
-            let at = playedAtById[id] ?? .distantPast
+        for row in recentPlays.prefix(200) {
+            let id = row.trackId
+            guard byId[id] == nil, let track = liveByTrackId[id] else { continue }
+            let at = playedAtById[id] ?? row.lastPlayedAt
             byId[id] = Acc(
-                item: displayItem(for: video, metaById: metaById),
+                item: displayItem(for: track.asVideoItem, metaById: metaById),
                 activity: at,
                 saved: at
             )
@@ -924,13 +943,15 @@ final class LibraryStore {
             if LocalTrackID.isLocal(id) || track(id: id)?.isImportedLocally == true {
                 LocalMediaStore.shared.remove(trackId: id)
                 if let row = track(id: id) {
+                    noteTrackDeleted(row)
                     modelContext.delete(row)
+                    localAudioChanged = true
                 }
-                localAudioChanged = true
             }
         }
         if localAudioChanged {
             noteLocalAudioChanged()
+            discardEntriesPointingAtMissingTracks()
         }
         save()
         for (playlistId, removedIds) in removedByPlaylist {
@@ -1564,9 +1585,29 @@ final class LibraryStore {
     }
 
     private func invalidateLibraryCaches() {
-        cachedLiveTracks = nil
+        pruneDeletedLiveTracks()
         cachedMetadata = nil
         cachedSavedSongCount = nil
+        cachedSongsBySort.removeAll()
+    }
+
+    private func noteTrackInserted(_ track: LibraryTrack) {
+        guard cachedLiveTracks != nil else { return }
+        cachedLiveTracks?[track.persistentModelID] = track
+    }
+
+    private func noteTrackDeleted(_ track: LibraryTrack) {
+        cachedLiveTracks?.removeValue(forKey: track.persistentModelID)
+    }
+
+    private func pruneDeletedLiveTracks() {
+        guard var live = cachedLiveTracks else { return }
+        let dead = live.keys.filter { live[$0]?.isDeleted == true }
+        guard !dead.isEmpty else { return }
+        for id in dead {
+            live.removeValue(forKey: id)
+        }
+        cachedLiveTracks = live
     }
 
     // MARK: - Imported / local-only music
@@ -1710,6 +1751,7 @@ final class LibraryStore {
         guard track.thumbnailHigh != stored else { return false }
         track.thumbnailHigh = stored
         track.updatedAt = .now
+        PlaybackCachedCover.invalidateCoverLookup(videoId: track.trackId)
         return true
     }
 
@@ -1734,6 +1776,7 @@ final class LibraryStore {
         guard high.contains("/\(trackId)/\(PlaybackCachedCover.fileName)") else { return }
         track.thumbnailHigh = nil
         track.updatedAt = .now
+        PlaybackCachedCover.invalidateCoverLookup(videoId: trackId)
     }
 
     #if targetEnvironment(macCatalyst)
@@ -1791,12 +1834,15 @@ final class LibraryStore {
                 }
                 row.updatedAt = .now
             } else {
+                noteTrackDeleted(row)
                 modelContext.delete(row)
                 deletedCatalogRow = true
             }
         }
         offlineCachedBytes.removeValue(forKey: id)
-        if !deletedCatalogRow {
+        if deletedCatalogRow {
+            discardEntriesPointingAtMissingTracks()
+        } else {
             clearCachedCoverReference(trackId: id)
         }
         saveLocalOnly()
@@ -1951,7 +1997,9 @@ final class LibraryStore {
             }
         }
         if let row = track(id: trackId) {
+            noteTrackDeleted(row)
             modelContext.delete(row)
+            discardEntriesPointingAtMissingTracks()
         }
         LocalMediaStore.shared.remove(trackId: trackId)
         saveLocalOnly()

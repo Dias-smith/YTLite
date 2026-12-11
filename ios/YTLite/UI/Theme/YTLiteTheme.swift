@@ -276,9 +276,74 @@ struct MacSongCacheButton: View {
     var iconPointSize: CGFloat = 16
     /// Action-bar layout: icon above a caption, same width as Like / Save.
     var labeled: Bool = false
+
+    var body: some View {
+        MacSongCacheButtonGate(
+            videoId: videoId,
+            thumbnailURL: thumbnailURL,
+            isLive: isLive,
+            side: side,
+            iconPointSize: iconPointSize,
+            labeled: labeled
+        )
+    }
+}
+
+private struct MacSongCacheButtonGate: View {
+    let videoId: String
+    var thumbnailURL: URL?
+    var isLive: Bool
+    var side: CGFloat
+    var iconPointSize: CGFloat
+    var labeled: Bool
     @ObservedObject private var cache = MacCachedMediaIndex.shared
     @Environment(\.libraryStore) private var libraryStore
-    @EnvironmentObject private var playback: PlaybackController
+
+    var body: some View {
+        EquatableView(content: MacSongCacheButtonFace(
+            videoId: videoId,
+            thumbnailURL: thumbnailURL,
+            isLive: isLive,
+            side: side,
+            iconPointSize: iconPointSize,
+            labeled: labeled,
+            fraction: cache.fractions[videoId],
+            savedInIndex: cache.videoIds.contains(videoId),
+            queued: cache.isQueued(videoId: videoId),
+            stalled: cache.stalledVideoIds.contains(videoId),
+            localAudioEpoch: libraryStore?.localAudioEpoch ?? 0
+        ))
+    }
+}
+
+private struct MacSongCacheButtonFace: View, Equatable {
+    let videoId: String
+    var thumbnailURL: URL?
+    var isLive: Bool
+    var side: CGFloat
+    var iconPointSize: CGFloat
+    var labeled: Bool
+    var fraction: Double?
+    var savedInIndex: Bool
+    var queued: Bool
+    var stalled: Bool
+    var localAudioEpoch: Int
+    @Environment(\.libraryStore) private var libraryStore
+    @Environment(\.playbackCatalog) private var playbackCatalog
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.videoId == rhs.videoId
+            && lhs.thumbnailURL == rhs.thumbnailURL
+            && lhs.isLive == rhs.isLive
+            && lhs.side == rhs.side
+            && lhs.iconPointSize == rhs.iconPointSize
+            && lhs.labeled == rhs.labeled
+            && lhs.fraction == rhs.fraction
+            && lhs.savedInIndex == rhs.savedInIndex
+            && lhs.queued == rhs.queued
+            && lhs.stalled == rhs.stalled
+            && lhs.localAudioEpoch == rhs.localAudioEpoch
+    }
 
     /// Files already on this Mac: local imports and tracks brought in from another source.
     private var isImported: Bool {
@@ -306,10 +371,10 @@ struct MacSongCacheButton: View {
                 .accessibilityHidden(true)
         } else if isLive {
             Color.clear.frame(width: side, height: side)
-        } else if let fraction = cache.fractions[videoId], !cache.isQueued(videoId: videoId) {
+        } else if let fraction, !queued {
             MacCacheProgressControl(
-                videoId: videoId,
                 fraction: fraction,
+                stalled: stalled,
                 diameter: side,
                 inset: max(0, (side - iconPointSize - 2) / 2),
                 onCancel: cancelDownload
@@ -337,11 +402,11 @@ struct MacSongCacheButton: View {
                     .font(.body.weight(.bold))
             }
             .accessibilityLabel(L("mac.cache.download"))
-        } else if let fraction = cache.fractions[videoId] {
+        } else if let fraction {
             labeledColumn(tint: YTLiteColor.onSurface) {
                 MacCacheProgressControl(
-                    videoId: videoId,
                     fraction: fraction,
+                    stalled: stalled,
                     diameter: 22,
                     inset: 1,
                     onCancel: cancelDownload
@@ -359,7 +424,7 @@ struct MacSongCacheButton: View {
     }
 
     private var isSaved: Bool {
-        isImported || cache.videoIds.contains(videoId)
+        isImported || savedInIndex
     }
 
     private func labeledColumn<Icon: View>(tint: Color, @ViewBuilder icon: () -> Icon) -> some View {
@@ -377,29 +442,25 @@ struct MacSongCacheButton: View {
     }
 
     private func startDownload() {
-        let isCurrent = playback.nowPlaying?.videoId == videoId
-        MacSongCacheDownloads.start(
+        playbackCatalog.downloadToMac(
             videoId: videoId,
             thumbnailURL: thumbnailURL,
-            libraryStore: libraryStore,
-            playingSource: isCurrent ? playback.macPlaybackStreamSource() : nil
+            libraryStore: libraryStore
         )
     }
 }
 
 /// Progress ring. A tap cancels only after byte progress has stopped.
 private struct MacCacheProgressControl: View {
-    let videoId: String
     let fraction: Double
+    let stalled: Bool
     var diameter: CGFloat
     var inset: CGFloat = 5
     let onCancel: () -> Void
-    @ObservedObject private var cache = MacCachedMediaIndex.shared
-    @State private var now = Date()
 
     var body: some View {
         Button {
-            if cache.isStalled(videoId: videoId, now: now) {
+            if stalled {
                 onCancel()
             }
         } label: {
@@ -409,12 +470,6 @@ private struct MacCacheProgressControl: View {
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(L("mac.cache.download"))
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                now = Date()
-            }
-        }
     }
 }
 

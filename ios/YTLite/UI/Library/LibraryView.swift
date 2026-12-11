@@ -63,7 +63,7 @@ private let playlistManualOrderKey = "ytlite.library.playlistManualOrder"
 struct LibraryView: View {
     @Environment(\.libraryStore) private var store
     @Environment(\.selectAppTab) private var selectAppTab
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var trackActions: TrackActionPresenter
@@ -158,7 +158,7 @@ struct LibraryView: View {
                             selectedIds: selectedIds,
                             usesUIKitList: true,
                             onPlay: { index in
-                                playback.play(items: songs, startAt: index, analyticsSource: "library")
+                                playbackCatalog.play(items: songs, startAt: index, analyticsSource: "library")
                                 playerPresentation.present()
                             },
                             onToggleSelection: { toggleSelection($0) },
@@ -278,7 +278,9 @@ struct LibraryView: View {
             .onChange(of: appModel.pendingOfflinePlaylist) { _, pending in
                 if pending { consumeOfflinePlaylistRequest() }
             }
-            .onChange(of: playback.isChannelSubscribed) { _, _ in reload() }
+            .background {
+                PlaybackSubscribeWatcher { reload() }
+            }
             .onChange(of: appModel.isLibrarySyncing) { _, syncing in
                 if syncing, appModel.librarySyncShowsModal {
                     preferCompactLibrarySync = false
@@ -317,7 +319,7 @@ struct LibraryView: View {
                             title: channel.title,
                             avatarUrl: channel.avatarUrl
                         )
-                        playback.refreshSubscribeState()
+                        playbackCatalog.refreshSubscribeState()
                         reload()
                     }
                     channelPendingUnsubscribe = nil
@@ -813,7 +815,7 @@ struct LibraryView: View {
                 selectedIds: selectedIds,
                 usesUIKitList: false,
                 onPlay: { index in
-                    playback.play(items: songs, startAt: index, analyticsSource: "library")
+                    playbackCatalog.play(items: songs, startAt: index, analyticsSource: "library")
                     playerPresentation.present()
                 },
                 onToggleSelection: { toggleSelection($0) },
@@ -1294,7 +1296,7 @@ struct LibraryView: View {
                     )
                 }
             }
-            playback.refreshSubscribeState()
+            playbackCatalog.refreshSubscribeState()
         }
         exitSelectionMode()
         reload()
@@ -1315,7 +1317,7 @@ struct LibraryView: View {
     private func playSelectedSongsNext() {
         let items = songs.filter { selectedIds.contains($0.videoId) }
         guard !items.isEmpty else { return }
-        playback.insertNext(items)
+        playbackCatalog.insertNext(items)
         trackActions.showToastAfterSheet(L("toast.playing_next"))
         exitSelectionMode()
     }
@@ -1323,7 +1325,7 @@ struct LibraryView: View {
     private func addSelectedSongsToQueue() {
         let items = songs.filter { selectedIds.contains($0.videoId) }
         guard !items.isEmpty else { return }
-        playback.appendToQueue(items)
+        playbackCatalog.appendToQueue(items)
         trackActions.showToastAfterSheet(L("toast.added_to_queue"))
         exitSelectionMode()
     }
@@ -2210,7 +2212,7 @@ private struct HistoryListFilterSheet: View {
 struct HistoryDetailView: View {
     var onChange: () -> Void
 
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @Environment(\.libraryStore) private var store
@@ -2264,7 +2266,7 @@ struct HistoryDetailView: View {
                     .padding(.bottom, YTLiteLayout.stackTight)
             }
 
-            HistoryTracksPane(
+            HistoryPlayingPane(
                 entries: filteredEntries,
                 entriesVersion: entriesVersion,
                 filterText: filterText,
@@ -2272,7 +2274,7 @@ struct HistoryDetailView: View {
                 selectedIds: selectedIds,
                 onPlay: { index in
                     let queue = filteredEntries.map(\.item)
-                    playback.play(items: queue, startAt: index, analyticsSource: "library")
+                    playbackCatalog.play(items: queue, startAt: index, analyticsSource: "library")
                     playerPresentation.present()
                 },
                 onToggleSelection: toggleSelection,
@@ -2282,7 +2284,6 @@ struct HistoryDetailView: View {
                     await refreshHistory()
                 }
             )
-            .equatable()
         }
         .ytLiteAppBackground()
         .ytLiteMiniPlayerScrollInset()
@@ -2534,7 +2535,7 @@ struct HistoryDetailView: View {
     private func playSelectedNext() {
         let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
         guard !items.isEmpty else { return }
-        playback.insertNext(items)
+        playbackCatalog.insertNext(items)
         trackActions.showToastAfterSheet(L("toast.playing_next"))
         exitSelectionMode()
     }
@@ -2542,7 +2543,7 @@ struct HistoryDetailView: View {
     private func addSelectedToQueue() {
         let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
         guard !items.isEmpty else { return }
-        playback.appendToQueue(items)
+        playbackCatalog.appendToQueue(items)
         trackActions.showToastAfterSheet(L("toast.added_to_queue"))
         exitSelectionMode()
     }
@@ -2614,12 +2615,44 @@ struct HistoryDetailView: View {
     }
 }
 
+private struct HistoryPlayingPane: View {
+    let entries: [HistoryDisplayItem]
+    let entriesVersion: Int
+    let filterText: String
+    let isSelectionMode: Bool
+    let selectedIds: Set<String>
+    let onPlay: (Int) -> Void
+    let onToggleSelection: (String) -> Void
+    let onMore: (VideoItem) -> Void
+    let onDelete: ([String]) -> Void
+    let onRefresh: () async -> Void
+    @EnvironmentObject private var playback: PlaybackController
+
+    var body: some View {
+        HistoryTracksPane(
+            entries: entries,
+            entriesVersion: entriesVersion,
+            filterText: filterText,
+            isSelectionMode: isSelectionMode,
+            selectedIds: selectedIds,
+            playingVideoId: playback.isPlaying ? playback.nowPlaying?.videoId : nil,
+            onPlay: onPlay,
+            onToggleSelection: onToggleSelection,
+            onMore: onMore,
+            onDelete: onDelete,
+            onRefresh: onRefresh
+        )
+        .equatable()
+    }
+}
+
 private struct HistoryTracksPane: View, Equatable {
     let entries: [HistoryDisplayItem]
     let entriesVersion: Int
     let filterText: String
     let isSelectionMode: Bool
     let selectedIds: Set<String>
+    let playingVideoId: String?
     let onPlay: (Int) -> Void
     let onToggleSelection: (String) -> Void
     let onMore: (VideoItem) -> Void
@@ -2631,6 +2664,7 @@ private struct HistoryTracksPane: View, Equatable {
             && lhs.filterText == rhs.filterText
             && lhs.isSelectionMode == rhs.isSelectionMode
             && lhs.selectedIds == rhs.selectedIds
+            && lhs.playingVideoId == rhs.playingVideoId
             && lhs.entries.map(\.id) == rhs.entries.map(\.id)
     }
 
@@ -2687,19 +2721,34 @@ private struct HistoryTracksPane: View, Equatable {
                     entry: entry,
                     compactLeading: isSelectionMode,
                     showsMore: !isSelectionMode,
+                    isCurrent: playingVideoId == entry.item.videoId,
                     onMore: { onMore(entry.item) }
                 )
+                .equatable()
             }
         }
         .buttonStyle(.plain)
     }
 }
 
-private struct HistorySongRow: View {
+private struct HistorySongRow: View, Equatable {
     let entry: HistoryDisplayItem
     var compactLeading: Bool = false
     var showsMore: Bool = true
+    var isCurrent: Bool = false
     var onMore: (() -> Void)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isCurrent == rhs.isCurrent
+            && lhs.compactLeading == rhs.compactLeading
+            && lhs.showsMore == rhs.showsMore
+            && lhs.entry.id == rhs.entry.id
+            && lhs.entry.progressMs == rhs.entry.progressMs
+            && lhs.entry.durationSeconds == rhs.entry.durationSeconds
+            && lhs.entry.item.title == rhs.entry.item.title
+            && lhs.entry.item.channelName == rhs.entry.item.channelName
+            && lhs.entry.item.thumbnailURL == rhs.entry.item.thumbnailURL
+    }
 
     var body: some View {
         HStack(spacing: YTLiteLayout.stackLoose) {
@@ -2722,7 +2771,7 @@ private struct HistorySongRow: View {
                     font: YTLiteType.meta,
                     color: YTLiteColor.onSurfaceVariant
                 )
-                HistoryListenProgress(entry: entry)
+                HistoryListenProgress(entry: entry, isCurrent: isCurrent)
             }
             Spacer(minLength: 0)
             if showsMore {
@@ -2754,10 +2803,10 @@ private struct HistorySongRow: View {
 /// Stored progress for every row. Only the song that is playing subscribes to the clock.
 private struct HistoryListenProgress: View {
     let entry: HistoryDisplayItem
-    @EnvironmentObject private var playback: PlaybackController
+    let isCurrent: Bool
 
     var body: some View {
-        if playback.nowPlaying?.videoId == entry.item.videoId, playback.isPlaying {
+        if isCurrent {
             HistoryLiveProgress(entry: entry)
         } else {
             HistoryProgressTrack(

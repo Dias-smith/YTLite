@@ -47,8 +47,6 @@ final class LibrarySyncService {
             store.persistAccountLibraryCache(userId: userId)
         }
 
-        store.discardEntriesPointingAtMissingTracks()
-
         SyncProbe.logTrace("bidirectional.end", "total_ms=\(SyncProbe.ms(since: t0))")
     }
 
@@ -170,12 +168,14 @@ final class LibrarySyncService {
         let dirtyChannels = store.unsyncedChannels()
 
         for item in dirtyHistory {
-            if let track = liveByTrackId[item.trackId], !track.isImportedLocally {
+            let track = liveByTrackId[item.trackId] ?? store.track(id: item.trackId)
+            if let track, !track.isImportedLocally {
                 tracksById[track.trackId] = track
             }
         }
         for row in dirtyLastPlayed {
-            if let track = liveByTrackId[row.trackId], !track.isImportedLocally {
+            let track = liveByTrackId[row.trackId] ?? store.track(id: row.trackId)
+            if let track, !track.isImportedLocally {
                 tracksById[track.trackId] = track
             }
         }

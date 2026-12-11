@@ -57,6 +57,9 @@ final class MacCachedMediaIndex: ObservableObject {
     @Published private(set) var videoIds: Set<String> = []
     /// 0...0.99 while a file is downloading. Removed when the file is saved or the download stops.
     @Published private(set) var fractions: [String: Double] = [:]
+    /// Songs whose byte progress has been still for `stallAfter`. Published only when the set changes.
+    @Published private(set) var stalledVideoIds: Set<String> = []
+    private var stallWatch: Task<Void, Never>?
     /// Bumped when a download starts or the user cancels, so a stale task cannot clear the next one.
     private var downloadGeneration: [String: UInt] = [:]
     private var activityAt: [String: Date] = [:]
@@ -73,6 +76,7 @@ final class MacCachedMediaIndex: ObservableObject {
         held.remove(videoId)
         guard !videoIds.contains(videoId) else { return next }
         fractions[videoId] = 0
+        ensureStallWatch()
         return next
     }
 
@@ -96,6 +100,7 @@ final class MacCachedMediaIndex: ObservableObject {
         activityAt.removeValue(forKey: videoId)
         held.remove(videoId)
         fractions.removeValue(forKey: videoId)
+        dropStalled(videoId)
     }
 
     func isStalled(videoId: String, now: Date = Date()) -> Bool {
@@ -140,9 +145,11 @@ final class MacCachedMediaIndex: ObservableObject {
         if let generation, downloadGeneration[videoId] != generation { return }
         guard !videoIds.contains(videoId) else { return }
         activityAt[videoId] = Date()
+        dropStalled(videoId)
         let clamped = min(0.99, max(0, value))
         if let current = fractions[videoId], abs(current - clamped) < 0.005 { return }
         fractions[videoId] = clamped
+        ensureStallWatch()
     }
 
     func clearFraction(videoId: String, generation: UInt? = nil) {
@@ -150,6 +157,41 @@ final class MacCachedMediaIndex: ObservableObject {
         activityAt.removeValue(forKey: videoId)
         guard fractions[videoId] != nil else { return }
         fractions.removeValue(forKey: videoId)
+        dropStalled(videoId)
+    }
+
+    private func dropStalled(_ videoId: String) {
+        guard stalledVideoIds.contains(videoId) else { return }
+        var next = stalledVideoIds
+        next.remove(videoId)
+        stalledVideoIds = next
+    }
+
+    private func ensureStallWatch() {
+        guard stallWatch == nil, !fractions.isEmpty else { return }
+        stallWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { return }
+                self.refreshStalledIds()
+                if self.fractions.isEmpty { break }
+            }
+            guard let self else { return }
+            self.stallWatch = nil
+            if !self.fractions.isEmpty {
+                self.ensureStallWatch()
+            }
+        }
+    }
+
+    private func refreshStalledIds() {
+        let now = Date()
+        var next = Set<String>()
+        for videoId in fractions.keys where isStalled(videoId: videoId, now: now) {
+            next.insert(videoId)
+        }
+        guard next != stalledVideoIds else { return }
+        stalledVideoIds = next
     }
 }
 

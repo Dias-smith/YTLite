@@ -3,7 +3,6 @@ import SwiftData
 import UIKit
 
 struct RootView: View {
-    @EnvironmentObject private var playback: PlaybackController
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var review: ReviewPromptCoordinator
@@ -14,6 +13,7 @@ struct RootView: View {
     @State private var libraryStore: LibraryStore?
     @State private var syncService: LibrarySyncService?
     @State private var isKeyboardVisible = false
+    @State private var playbackCatalog = PlaybackCatalog()
 
     var body: some View {
         #if targetEnvironment(macCatalyst)
@@ -78,122 +78,23 @@ struct RootView: View {
             .debugAction("tab.you") { selectedTab = .you }
             .debugAction("tab.library") { selectedTab = .library }
             .debugAction("tab.import") { selectedTab = .importMusic }
-            .debugAction("playback.toggle") { playback.togglePlayPause() }
-            .debugAction("playback.next") { playback.playNext() }
-            .debugAction("playback.previous") { playback.playPrevious() }
-            .debugAction("playback.cycle_repeat") { _ = playback.cycleRepeatMode() }
-            .debugAction("queue.play_next_index") {
-                let target = playback.queueIndex + 1
-                guard playback.queue.indices.contains(target) else { return }
-                playback.playQueueIndex(target)
-            }
             .debugAction("player.open") { playerPresentation.isPresented = true }
             .debugAction("player.close") { playerPresentation.isPresented = false }
-            .onAppear {
-                #if DEBUG
-                AppDebugSessionState.shared.setTab(
-                    Self.debugTabName(selectedTab),
-                    viewID: "tab.\(Self.debugTabName(selectedTab))"
+            .background {
+                RootPlaybackBridge(
+                    libraryStore: $libraryStore,
+                    syncService: $syncService,
+                    selectedTab: $selectedTab,
+                    catalog: playbackCatalog
                 )
-                AppDebugSessionState.shared.returnToRoot = {
-                    playerPresentation.isPresented = false
-                    selectedTab = .home
-                }
-                AppDebugSessionState.shared.extraSnapshot = {
-                    [
-                        "playback": playback.debugStateSnapshot(),
-                        "auth": [
-                            "isAuthenticated": auth.isAuthenticated,
-                        ] as [String: Any],
-                        "playerPresented": playerPresentation.isPresented,
-                    ]
-                }
-                #endif
             }
+            .environment(\.playbackCatalog, playbackCatalog)
             .ytLiteAppBackground()
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 isKeyboardVisible = true
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 isKeyboardVisible = false
-            }
-            .onAppear {
-                StreamResolver.shared.warm()
-                if libraryStore == nil {
-                    let ownerKey = OwnerKeyStore.current(auth: auth)
-                    let store = LibraryStore(modelContext: modelContext, ownerKey: ownerKey)
-                    libraryStore = store
-                    playback.libraryStore = store
-                    AdEligibility.bind(libraryStore: store)
-                    ColdStartVipOffer.shared.updateLibrary(
-                        count: store.savedLibrarySongCount(),
-                        sessionResolved: auth.hasResolvedSession,
-                        isAuthenticated: auth.isAuthenticated
-                    )
-                    // Notify Library / other tabs that waited on a nil store during first appear.
-                    appModel.bumpLibraryRevision()
-                    Task { await DailyListenNotificationScheduler.refresh(using: store) }
-                    playback.consumePendingDailyListenIfNeeded()
-                    let sync = LibrarySyncService(auth: auth)
-                    syncService = sync
-                    store.onOfflinePlaylistChanged = {
-                        appModel.bumpLibraryRevision()
-                    }
-                    store.onMutate = {
-                        Task {
-                            await sync.pushAll(store: store)
-                            AdEligibility.refreshInventoryIfEligible()
-                        }
-                    }
-                    store.onLastPlayedProgressSync = {
-                        Task { await sync.pushLastPlayedProgress(store: store) }
-                    }
-                    WatchLibraryHost.shared.start(store: store, playback: playback, auth: auth)
-                    store.onUnsubscribeChannel = { channelId in
-                        Task { await sync.deleteSubscribedChannel(channelId: channelId) }
-                    }
-                    // Restore catalogue titles after the first frame so launch does not scan the library.
-                    Task { @MainActor in
-                        await Task.yield()
-                        if store.repairPlaceholderTitlesLocally() > 0 {
-                            playback.reenrichTitlesFromLibrary()
-                            appModel.bumpLibraryRevision()
-                        }
-                        if await store.repairPlaceholderTitlesFromNetwork() > 0 {
-                            playback.reenrichTitlesFromLibrary()
-                            appModel.bumpLibraryRevision()
-                        }
-                    }
-                    if auth.isAuthenticated {
-                        Task {
-                            let t0 = SyncProbe.now()
-                            let trace = SyncProbe.newTraceId()
-                            SyncProbe.currentTrace = trace
-                            SyncProbe.logTrace("sync.start", "source=root_appear")
-                            AppAnalytics.librarySyncStart(source: "appear")
-                            appModel.beginLibrarySync()
-                            defer {
-                                let ms = SyncProbe.ms(since: t0)
-                                SyncProbe.logTrace("sync.end", "source=root_appear total_ms=\(ms)")
-                                AppAnalytics.librarySyncEnd(ok: true, ms: ms)
-                                appModel.endLibrarySync()
-                                ColdStartVipOffer.shared.noteInitialSyncFinished(
-                                    count: store.savedLibrarySongCount()
-                                )
-                            }
-                            await sync.syncBidirectional(store: store)
-                            // Cloud may still hold real titles for rows we couldn't fix locally.
-                            if store.repairPlaceholderTitlesLocally() > 0 {
-                                playback.reenrichTitlesFromLibrary()
-                            }
-                            if await store.repairPlaceholderTitlesFromNetwork() > 0 {
-                                playback.reenrichTitlesFromLibrary()
-                            }
-                            AdEligibility.refreshInventoryIfEligible()
-                            await DailyListenNotificationScheduler.refresh(using: store)
-                        }
-                    }
-                }
             }
             .onChange(of: auth.hasResolvedSession) { _, resolved in
                 guard resolved, let libraryStore else { return }
@@ -346,6 +247,227 @@ private struct LibraryStoreKey: EnvironmentKey {
 
 private struct SelectAppTabKey: EnvironmentKey {
     static let defaultValue: ((AppTab) -> Void)? = nil
+}
+
+/// Forwards play and queue commands without subscribing the caller to playback publishes.
+@MainActor
+final class PlaybackCatalog {
+    weak var controller: PlaybackController?
+
+    func bind(_ controller: PlaybackController) {
+        self.controller = controller
+    }
+
+    func play(
+        items: [VideoItem],
+        startAt index: Int = 0,
+        sourcePlaylistId: String? = nil,
+        analyticsSource: String = "unknown"
+    ) {
+        controller?.play(
+            items: items,
+            startAt: index,
+            sourcePlaylistId: sourcePlaylistId,
+            analyticsSource: analyticsSource
+        )
+    }
+
+    func insertNext(_ items: [VideoItem]) {
+        controller?.insertNext(items)
+    }
+
+    func appendToQueue(_ items: [VideoItem]) {
+        controller?.appendToQueue(items)
+    }
+
+    func refreshSubscribeState() {
+        controller?.refreshSubscribeState()
+    }
+
+    func refreshSubscribeStateIfPlaying(channelId: String) {
+        guard controller?.nowPlaying?.channelId == channelId else { return }
+        controller?.refreshSubscribeState()
+    }
+
+    func togglePlayPause() { controller?.togglePlayPause() }
+    func playNext() { controller?.playNext() }
+    func playPrevious() { controller?.playPrevious() }
+    func cycleRepeatMode() { _ = controller?.cycleRepeatMode() }
+    func playQueueIndex(_ index: Int) { controller?.playQueueIndex(index) }
+
+    #if targetEnvironment(macCatalyst)
+    func downloadToMac(items: [VideoItem], libraryStore: LibraryStore?) {
+        guard let controller else { return }
+        MacSongCacheDownloads.start(items: items, libraryStore: libraryStore, playback: controller)
+    }
+
+    func downloadToMac(videoId: String, thumbnailURL: URL?, libraryStore: LibraryStore?) {
+        guard let controller else { return }
+        let isCurrent = controller.nowPlaying?.videoId == videoId
+        MacSongCacheDownloads.start(
+            videoId: videoId,
+            thumbnailURL: thumbnailURL,
+            libraryStore: libraryStore,
+            playingSource: isCurrent ? controller.macPlaybackStreamSource() : nil
+        )
+    }
+    #endif
+}
+
+private enum PlaybackCatalogFallback {
+    static let value: PlaybackCatalog = MainActor.assumeIsolated { PlaybackCatalog() }
+}
+
+private struct PlaybackCatalogKey: EnvironmentKey {
+    static var defaultValue: PlaybackCatalog { PlaybackCatalogFallback.value }
+}
+
+extension EnvironmentValues {
+    var playbackCatalog: PlaybackCatalog {
+        get { self[PlaybackCatalogKey.self] }
+        set { self[PlaybackCatalogKey.self] = newValue }
+    }
+}
+
+/// Holds the playback subscription that used to sit on the tab root.
+private struct RootPlaybackBridge: View {
+    @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var auth: AuthService
+    @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var playerPresentation: PlayerPresentation
+    @Environment(\.modelContext) private var modelContext
+    @Binding var libraryStore: LibraryStore?
+    @Binding var syncService: LibrarySyncService?
+    @Binding var selectedTab: AppTab
+    let catalog: PlaybackCatalog
+
+    var body: some View {
+        let _ = catalog.bind(playback)
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .debugAction("playback.toggle") { catalog.togglePlayPause() }
+            .debugAction("playback.next") { catalog.playNext() }
+            .debugAction("playback.previous") { catalog.playPrevious() }
+            .debugAction("playback.cycle_repeat") { catalog.cycleRepeatMode() }
+            .debugAction("queue.play_next_index") {
+                let target = playback.queueIndex + 1
+                guard playback.queue.indices.contains(target) else { return }
+                playback.playQueueIndex(target)
+            }
+            .onAppear {
+                #if DEBUG
+                AppDebugSessionState.shared.setTab(
+                    RootView.debugTabName(selectedTab),
+                    viewID: "tab.\(RootView.debugTabName(selectedTab))"
+                )
+                AppDebugSessionState.shared.returnToRoot = {
+                    playerPresentation.isPresented = false
+                    selectedTab = .home
+                }
+                AppDebugSessionState.shared.extraSnapshot = {
+                    [
+                        "playback": playback.debugStateSnapshot(),
+                        "auth": [
+                            "isAuthenticated": auth.isAuthenticated,
+                        ] as [String: Any],
+                        "playerPresented": playerPresentation.isPresented,
+                    ]
+                }
+                #endif
+                configureLibraryIfNeeded()
+            }
+    }
+
+    private func configureLibraryIfNeeded() {
+        StreamResolver.shared.warm()
+        guard libraryStore == nil else { return }
+        let ownerKey = OwnerKeyStore.current(auth: auth)
+        let store = LibraryStore(modelContext: modelContext, ownerKey: ownerKey)
+        libraryStore = store
+        playback.libraryStore = store
+        AdEligibility.bind(libraryStore: store)
+        ColdStartVipOffer.shared.updateLibrary(
+            count: store.savedLibrarySongCount(),
+            sessionResolved: auth.hasResolvedSession,
+            isAuthenticated: auth.isAuthenticated
+        )
+        appModel.bumpLibraryRevision()
+        Task { await DailyListenNotificationScheduler.refresh(using: store) }
+        playback.consumePendingDailyListenIfNeeded()
+        let sync = LibrarySyncService(auth: auth)
+        syncService = sync
+        store.onOfflinePlaylistChanged = {
+            appModel.bumpLibraryRevision()
+        }
+        store.onMutate = {
+            Task {
+                await sync.pushAll(store: store)
+                AdEligibility.refreshInventoryIfEligible()
+            }
+        }
+        store.onLastPlayedProgressSync = {
+            Task { await sync.pushLastPlayedProgress(store: store) }
+        }
+        WatchLibraryHost.shared.start(store: store, playback: playback, auth: auth)
+        store.onUnsubscribeChannel = { channelId in
+            Task { await sync.deleteSubscribedChannel(channelId: channelId) }
+        }
+        Task { @MainActor in
+            await Task.yield()
+            if store.repairPlaceholderTitlesLocally() > 0 {
+                playback.reenrichTitlesFromLibrary()
+                appModel.bumpLibraryRevision()
+            }
+            if await store.repairPlaceholderTitlesFromNetwork() > 0 {
+                playback.reenrichTitlesFromLibrary()
+                appModel.bumpLibraryRevision()
+            }
+        }
+        guard auth.isAuthenticated else { return }
+        Task {
+            let t0 = SyncProbe.now()
+            let trace = SyncProbe.newTraceId()
+            SyncProbe.currentTrace = trace
+            SyncProbe.logTrace("sync.start", "source=root_appear")
+            AppAnalytics.librarySyncStart(source: "appear")
+            appModel.beginLibrarySync()
+            defer {
+                let ms = SyncProbe.ms(since: t0)
+                SyncProbe.logTrace("sync.end", "source=root_appear total_ms=\(ms)")
+                AppAnalytics.librarySyncEnd(ok: true, ms: ms)
+                appModel.endLibrarySync()
+                ColdStartVipOffer.shared.noteInitialSyncFinished(
+                    count: store.savedLibrarySongCount()
+                )
+            }
+            await sync.syncBidirectional(store: store)
+            if store.repairPlaceholderTitlesLocally() > 0 {
+                playback.reenrichTitlesFromLibrary()
+            }
+            if await store.repairPlaceholderTitlesFromNetwork() > 0 {
+                playback.reenrichTitlesFromLibrary()
+            }
+            AdEligibility.refreshInventoryIfEligible()
+            await DailyListenNotificationScheduler.refresh(using: store)
+        }
+    }
+}
+
+/// Reloads a page when subscribe state changes, without subscribing that page to playback.
+struct PlaybackSubscribeWatcher: View {
+    @EnvironmentObject private var playback: PlaybackController
+    let onChange: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: playback.isChannelSubscribed) { _, _ in
+                onChange()
+            }
+    }
 }
 
 extension EnvironmentValues {

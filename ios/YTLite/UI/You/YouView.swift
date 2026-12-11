@@ -4,7 +4,7 @@ import SwiftUI
 struct YouView: View {
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var store
     @StateObject private var viewModel = YouViewModel()
@@ -275,7 +275,7 @@ struct YouView: View {
                                     durationText: item.durationText,
                                     isLive: item.isLive
                                 ) {
-                                    playback.play(
+                                    playbackCatalog.play(
                                         items: viewModel.liked,
                                         startAt: index,
                                         sourcePlaylistId: viewModel.likedPlaylistId
@@ -758,7 +758,7 @@ struct CatalogPlaylistItemsView: View {
 
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @State private var items: [VideoItem] = []
     @State private var itemsVersion: Int = 0
     @State private var isLoading = true
@@ -785,7 +785,7 @@ struct CatalogPlaylistItemsView: View {
                     emptySystemImage: "play.rectangle",
                     emptyDescription: L("you.playlist_empty"),
                     onPlay: { index in
-                        playback.play(items: items, startAt: index, sourcePlaylistId: playlistId)
+                        playbackCatalog.play(items: items, startAt: index, sourcePlaylistId: playlistId)
                         playerPresentation.present()
                     }
                 )
@@ -954,7 +954,7 @@ struct ChannelVideosView: View {
     let channel: ChannelItem
     /// Sheets must stay solid; push destinations may keep the app wallpaper.
     var usesAppWallpaper: Bool = true
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var store
     @State private var videos: [VideoItem] = []
@@ -979,7 +979,7 @@ struct ChannelVideosView: View {
                     emptyTitle: L("common.no_videos"),
                     emptyDescription: errorMessage ?? "",
                     onPlay: { index in
-                        playback.play(
+                        playbackCatalog.play(
                             items: videos,
                             startAt: index,
                             sourcePlaylistId: "yt_channel:\(channel.channelId)"
@@ -1020,8 +1020,8 @@ struct ChannelVideosView: View {
             replaceVideos(store?.filterNotInterested(videos) ?? videos)
             refreshSubscribeState()
         }
-        .onChange(of: playback.isChannelSubscribed) { _, _ in
-            refreshSubscribeState()
+        .background {
+            PlaybackSubscribeWatcher { refreshSubscribeState() }
         }
         .task(id: channel.channelId) {
             refreshSubscribeState()
@@ -1049,9 +1049,7 @@ struct ChannelVideosView: View {
             avatarUrl: avatar
         ) ?? false
         isSubscribed = nowSubscribed
-        if playback.nowPlaying?.channelId == channel.channelId {
-            playback.refreshSubscribeState()
-        }
+        playbackCatalog.refreshSubscribeStateIfPlaying(channelId: channel.channelId)
         trackActions.showToast(nowSubscribed ? L("player.subscribed") : L("player.unsubscribed"))
         trackActions.notifyListsChanged()
     }
@@ -1105,7 +1103,7 @@ private struct ChannelVideosSurfaceModifier: ViewModifier {
 
 struct PlaylistVideosBrowserView: View {
     let playlist: PlaylistPreview
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var store
     @State private var videos: [VideoItem] = []
@@ -1126,7 +1124,7 @@ struct PlaylistVideosBrowserView: View {
                     emptySystemImage: "list.bullet",
                     emptyDescription: errorMessage ?? "",
                     onPlay: { index in
-                        playback.play(
+                        playbackCatalog.play(
                             items: videos,
                             startAt: index,
                             sourcePlaylistId: "yt_playlist:\(playlist.playlistId)"

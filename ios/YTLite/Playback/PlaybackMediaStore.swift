@@ -75,13 +75,27 @@ enum PlaybackCachedCover {
         #endif
     }
 
+    private static var coverFileCache: [String: URL] = [:]
+    private static var coverMisses: Set<String> = []
+
+    /// Drop a remembered file lookup after a cover is saved or deleted.
+    static func invalidateCoverLookup(videoId: String) {
+        coverFileCache[videoId] = nil
+        coverMisses.remove(videoId)
+    }
+
     /// File URL when a cached cover exists (cache-busted for `RemoteImage`).
     static func resolveURL(videoId: String) -> URL? {
         guard !videoId.isEmpty else { return nil }
+        if coverMisses.contains(videoId) { return nil }
+        if let cached = coverFileCache[videoId] { return cached }
         let candidates = [fileURL(videoId: videoId), legacyCachesFileURL(videoId: videoId)]
         for url in candidates where FileManager.default.fileExists(atPath: url.path) {
-            return cacheBustedFileURL(url)
+            let busted = cacheBustedFileURL(url)
+            coverFileCache[videoId] = busted
+            return busted
         }
+        coverMisses.insert(videoId)
         return nil
     }
 
@@ -651,6 +665,7 @@ actor PlaybackMediaStore {
         }
         let url = PlaybackCachedCover.fileURL(videoId: videoId)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
+        PlaybackCachedCover.invalidateCoverLookup(videoId: videoId)
         return url
     }
 
@@ -662,6 +677,7 @@ actor PlaybackMediaStore {
         if fileManager.fileExists(atPath: dest.path) {
             try? fileManager.removeItem(at: dest)
         }
+        PlaybackCachedCover.invalidateCoverLookup(videoId: videoId)
         Task { await invalidateCoverImageCache(at: dest) }
     }
 
