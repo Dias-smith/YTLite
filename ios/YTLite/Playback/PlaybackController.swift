@@ -184,6 +184,8 @@ final class PlaybackController: ObservableObject {
     private var isFullScreenAdAudioHold = false
     /// Resume after interruption only if we were playing when interrupted.
     private var resumeAfterInterruption = false
+    /// `intentionalPlayGeneration` when the current interruption began.
+    private var interruptionPlayGeneration = 0
     /// Resume after another app's audio ends (secondary-audio silence hint).
     private var resumeAfterSecondaryAudioSilence = false
     /// Confirms a system pause (other app took audio) before flipping the widget.
@@ -197,6 +199,8 @@ final class PlaybackController: ObservableObject {
     private var otherAppYieldTask: Task<Void, Never>?
     /// Defers releasing the session until an interruption is clearly sustained.
     private var interruptionYieldTask: Task<Void, Never>?
+    /// `setActive(false)` can post interruption `.ended` immediately. Ignore that echo.
+    private var suppressInterruptionResumeUntil: Date?
     /// First moment `isOtherAudioPlaying` stayed true while we were backgrounded.
     private var otherAudioPlayingSince: Date?
     /// Ignore other-app audio briefly after the user explicitly starts playback.
@@ -2460,6 +2464,7 @@ final class PlaybackController: ObservableObject {
                     } else if self.isBuffering,
                               self.isPlaying,
                               !self.isSeekInProgress,
+                              !self.resumeAfterInterruption,
                               player.currentItem?.status == .readyToPlay
                     {
                         // Cold resume can leave the player paused after the item is ready
@@ -3007,7 +3012,7 @@ final class PlaybackController: ObservableObject {
 
     /// The visible player view is removed in audio mode. One resume covers the pause that causes.
     private func shouldResumeAudioAfterLayerLoss(_ player: AVPlayer) -> Bool {
-        guard playsAudioOnly, isPlaying, !isSeekInProgress, !currentItemUsesAudioLoader else { return false }
+        guard playsAudioOnly, isPlaying, !isSeekInProgress, !resumeAfterInterruption, !currentItemUsesAudioLoader else { return false }
         guard let item = player.currentItem, item.status == .readyToPlay else { return false }
         let id = ObjectIdentifier(item)
         guard audioLayerResumeItemID != id else { return false }
@@ -3186,6 +3191,7 @@ final class PlaybackController: ObservableObject {
         switch type {
         case .began:
             resumeAfterInterruption = isPlaying
+            interruptionPlayGeneration = intentionalPlayGeneration
             // Only keep playing under our own muted full-screen ad. Yield to every other interrupter
             // (YouTube / Safari / Podcasts / …) so two players never run at once.
             if isFullScreenAdAudioHold, AdFullScreenCoordinator.isPresenting {
@@ -3198,17 +3204,20 @@ final class PlaybackController: ObservableObject {
             if isFullScreenAdAudioHold {
                 endFullScreenAdPlaybackHold()
             }
-            // A game can interrupt just by opening. Don't release the session
-            // until its audio has actually stayed in front of ours.
+            // A launch sound interrupts and ends quickly. A sustained interruption
+            // means the other app still holds the session. Exclusive playback does
+            // not set the secondary-audio hint, so that hint cannot be required.
             interruptionYieldTask?.cancel()
             interruptionYieldTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard !Task.isCancelled else { return }
-                guard resumeAfterInterruption || isPlaying else { return }
-                guard AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint else { return }
+                guard resumeAfterInterruption else { return }
                 yieldToOtherApp()
             }
         case .ended:
+            if let until = suppressInterruptionResumeUntil, Date() < until {
+                return
+            }
             interruptionYieldTask?.cancel()
             if isFullScreenAdAudioHold, AdFullScreenCoordinator.isPresenting {
                 if resumeAfterInterruption || isPlaying {
@@ -3219,26 +3228,16 @@ final class PlaybackController: ObservableObject {
                 resumeAfterInterruption = false
                 return
             }
-            let session = AVAudioSession.sharedInstance()
-            // Games often interrupt on launch and never set `.shouldResume`.
-            // Resume when they are not still asking us to stay silent.
-            if resumeAfterInterruption,
-               !session.secondaryAudioShouldBeSilencedHint
-            {
-                resumeAfterInterruption = false
-                if player != nil, !isPlaying {
-                    isPlaying = true
-                }
-                if isPlaying {
-                    syncPlayingState()
-                    resumePlayback()
-                } else {
-                    syncPausedState()
-                }
-            } else {
-                resumeAfterInterruption = false
-                syncPausedState()
+            // The other app let go of the session. Stay paused until the user taps play.
+            resumeAfterInterruption = false
+            guard intentionalPlayGeneration == interruptionPlayGeneration else { return }
+            if isPlaying {
+                player?.pause()
+                isPlaying = false
+                persistHistoryProgressIfNeeded(force: true)
+                persistSession(immediate: true)
             }
+            syncPausedState()
         @unknown default:
             break
         }
@@ -3257,13 +3256,8 @@ final class PlaybackController: ObservableObject {
             guard !isFullScreenAdAudioHold else { return }
             resumeAfterSecondaryAudioSilence = isPlaying
         case .end:
-            guard resumeAfterSecondaryAudioSilence else { return }
+            // The other app stopped. Stay paused until the user taps play.
             resumeAfterSecondaryAudioSilence = false
-            guard nowPlaying != nil, player != nil else { return }
-            guard !AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint else { return }
-            isPlaying = true
-            syncPlayingState()
-            resumePlayback()
         @unknown default:
             break
         }
@@ -3692,6 +3686,12 @@ final class PlaybackController: ObservableObject {
         // here takes the session back, so the video app never gets it.
         guard isPlaying else { return }
         player?.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        // Another app already interrupted us. Activating again takes the route back.
+        if resumeAfterInterruption {
+            publishNowPlaying()
+            scheduleOtherAppYieldWatch()
+            return
+        }
         // Already playing: do not call `setActive` again. That races the other
         // app and both stay audible, with no interruption delivered to us.
         if player?.timeControlStatus != .playing,
@@ -3709,8 +3709,10 @@ final class PlaybackController: ObservableObject {
     private func yieldToOtherApp() {
         if isFullScreenAdAudioHold, AdFullScreenCoordinator.isPresenting { return }
         otherAudioPlayingSince = nil
+        // Do not arm an automatic resume. Playback stays paused until the user taps play.
+        resumeAfterInterruption = false
+        resumeAfterSecondaryAudioSilence = false
         if isPlaying {
-            resumeAfterSecondaryAudioSilence = true
             player?.pause()
             isPlaying = false
             persistHistoryProgressIfNeeded(force: true)
@@ -3777,6 +3779,10 @@ final class PlaybackController: ObservableObject {
             guard isPlaying, !isSeekInProgress, !isFullScreenAdAudioHold, !isBuffering else { return }
             guard player?.timeControlStatus == .paused else { return }
             guard UIApplication.shared.applicationState != .active else { return }
+            // An open interruption owns the route. Resuming here calls setActive and takes it back.
+            if resumeAfterInterruption {
+                return
+            }
             if AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint {
                 yieldToOtherApp()
                 return
@@ -3822,6 +3828,7 @@ final class PlaybackController: ObservableObject {
     /// Release the session so the other app can take exclusive playback.
     private func deactivatePlaybackAudioSession() {
         guard !isFullScreenAdAudioHold else { return }
+        suppressInterruptionResumeUntil = Date().addingTimeInterval(1.5)
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         } catch {
