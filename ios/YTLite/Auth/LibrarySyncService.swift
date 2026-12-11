@@ -129,48 +129,53 @@ final class LibrarySyncService {
         var playlistsToMarkSynced: [LibraryPlaylist] = []
         var dirtyEntries: [(playlistId: String, entry: LibraryPlaylistEntry)] = []
         var tracksById: [String: LibraryTrack] = [:]
+        var seenPlaylistIds = Set<String>()
 
         let live = store.liveTracksByIdentifier()
-        for playlist in store.allPlaylists() {
+        var liveByTrackId: [String: LibraryTrack] = [:]
+        liveByTrackId.reserveCapacity(live.count)
+        for track in live.values where liveByTrackId[track.trackId] == nil {
+            liveByTrackId[track.trackId] = track
+        }
+
+        for playlist in store.unsyncedPlaylists() {
             // Imported music playlist is device-local only.
             if playlist.systemType == SystemPlaylistType.imported { continue }
-            let entries = playlist.entries.filter { entry in
-                guard !entry.isSynced else { return false }
-                guard let track = store.storedTrack(for: entry, live: live) else { return false }
-                return !track.isImportedLocally && !LocalTrackID.isLocal(track.trackId)
-            }
-            let needsPlaylistUpsert = !playlist.isSynced
-            guard needsPlaylistUpsert || !entries.isEmpty else { continue }
-
+            playlistsToUpsert.append(playlist)
             playlistsToMarkSynced.append(playlist)
-            if needsPlaylistUpsert {
-                playlistsToUpsert.append(playlist)
-            }
-            for entry in entries {
-                guard let track = store.storedTrack(for: entry, live: live) else { continue }
-                dirtyEntries.append((playlist.playlistId, entry))
-                tracksById[track.trackId] = track
+            seenPlaylistIds.insert(playlist.playlistId)
+        }
+
+        for entry in store.unsyncedPlaylistEntries() {
+            guard let playlist = entry.playlist else { continue }
+            if playlist.systemType == SystemPlaylistType.imported { continue }
+            guard let track = store.storedTrack(for: entry, live: live) else { continue }
+            guard !track.isImportedLocally, !LocalTrackID.isLocal(track.trackId) else { continue }
+            dirtyEntries.append((playlist.playlistId, entry))
+            tracksById[track.trackId] = track
+            if seenPlaylistIds.insert(playlist.playlistId).inserted {
+                playlistsToMarkSynced.append(playlist)
             }
         }
 
-        let dirtyHistory = store.playbackHistory().filter {
-            !$0.isSynced && !LocalTrackID.isLocal($0.trackId)
+        let dirtyHistory = store.unsyncedHistory().filter {
+            !LocalTrackID.isLocal($0.trackId)
         }
-        let dirtyLastPlayed = store.lastPlayed().filter {
-            !$0.isSynced && !LocalTrackID.isLocal($0.trackId)
+        let dirtyLastPlayed = store.unsyncedLastPlayedRows().filter {
+            !LocalTrackID.isLocal($0.trackId)
         }
-        let dirtyMeta = store.allMetadata().filter {
-            !$0.isSynced && !LocalTrackID.isLocal($0.trackId)
+        let dirtyMeta = store.unsyncedMetadata().filter {
+            !LocalTrackID.isLocal($0.trackId)
         }
-        let dirtyChannels = store.allSubscribedChannels().filter { !$0.isSynced }
+        let dirtyChannels = store.unsyncedChannels()
 
         for item in dirtyHistory {
-            if let track = store.track(id: item.trackId), !track.isImportedLocally {
+            if let track = liveByTrackId[item.trackId], !track.isImportedLocally {
                 tracksById[track.trackId] = track
             }
         }
         for row in dirtyLastPlayed {
-            if let track = store.track(id: row.trackId), !track.isImportedLocally {
+            if let track = liveByTrackId[row.trackId], !track.isImportedLocally {
                 tracksById[track.trackId] = track
             }
         }

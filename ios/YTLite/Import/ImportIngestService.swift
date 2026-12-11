@@ -121,6 +121,7 @@ final class ImportIngestService {
         track.contentHash = hash
         track.updatedAt = .now
         store.saveLocalOnly()
+        store.noteLocalAudioChanged()
     }
 
     func replaceAudio(
@@ -139,6 +140,7 @@ final class ImportIngestService {
         track.contentHash = hash
         track.updatedAt = .now
         store.saveLocalOnly()
+        store.noteLocalAudioChanged()
     }
 
     private func finalize(

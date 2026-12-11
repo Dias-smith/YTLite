@@ -445,47 +445,118 @@ struct SongSubtitleLine: View {
     var lineLimit: Int = 1
     var fillsWidth: Bool = false
 
-    @Environment(\.libraryStore) private var libraryStore
-    @EnvironmentObject private var appModel: AppModel
-    #if targetEnvironment(macCatalyst)
-    @ObservedObject private var cachedMedia = MacCachedMediaIndex.shared
-    #endif
-    @State private var importedLocally = false
-
-    private var showsAirplane: Bool {
-        if importedLocally { return true }
+    var body: some View {
         #if targetEnvironment(macCatalyst)
-        if cachedMedia.videoIds.contains(videoId) { return true }
+        MacCachedSubtitleLine(
+            videoId: videoId,
+            text: text,
+            font: font,
+            color: color,
+            lineLimit: lineLimit,
+            fillsWidth: fillsWidth
+        )
+        #else
+        PhoneSubtitleLine(
+            videoId: videoId,
+            text: text,
+            font: font,
+            color: color,
+            lineLimit: lineLimit,
+            fillsWidth: fillsWidth
+        )
         #endif
-        return false
+    }
+}
+
+/// Reads the local-file set. `localAudioEpoch` is the only signal that the set changed.
+private struct PhoneSubtitleLine: View {
+    let videoId: String
+    let text: String
+    var font: Font
+    var color: Color
+    var lineLimit: Int
+    var fillsWidth: Bool
+
+    @Environment(\.libraryStore) private var libraryStore
+
+    var body: some View {
+        let _ = libraryStore?.localAudioEpoch
+        SongSubtitleBody(
+            showsAirplane: libraryStore?.hasLocalAudioFile(videoId: videoId) == true,
+            text: text,
+            font: font,
+            color: color,
+            lineLimit: lineLimit,
+            fillsWidth: fillsWidth
+        )
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+/// Membership of this id only. Download progress does not redraw the subtitle.
+private struct MacCachedSubtitleLine: View {
+    let videoId: String
+    let text: String
+    var font: Font
+    var color: Color
+    var lineLimit: Int
+    var fillsWidth: Bool
+
+    @Environment(\.libraryStore) private var libraryStore
+    @ObservedObject private var cachedMedia = MacCachedMediaIndex.shared
+
+    var body: some View {
+        let _ = libraryStore?.localAudioEpoch
+        let cached = cachedMedia.videoIds.contains(videoId)
+        let offline = libraryStore?.hasLocalAudioFile(videoId: videoId) == true
+        EquatableView(content: SongSubtitleBody(
+            showsAirplane: cached || offline,
+            text: text,
+            font: font,
+            color: color,
+            lineLimit: lineLimit,
+            fillsWidth: fillsWidth
+        ))
+    }
+}
+#endif
+
+private struct SongSubtitleBody: View, Equatable {
+    let showsAirplane: Bool
+    let text: String
+    var font: Font
+    var color: Color
+    var lineLimit: Int
+    var fillsWidth: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.showsAirplane == rhs.showsAirplane
+            && lhs.text == rhs.text
+            && lhs.font == rhs.font
+            && lhs.color == rhs.color
+            && lhs.lineLimit == rhs.lineLimit
+            && lhs.fillsWidth == rhs.fillsWidth
     }
 
     var body: some View {
-        Group {
-            if showsAirplane || !text.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if showsAirplane {
-                        Image(systemName: "airplane")
-                            .font(font)
-                            .foregroundStyle(color)
-                            .fixedSize()
-                            .accessibilityLabel(L("song.offline_available"))
-                    }
-                    if !text.isEmpty {
-                        Text(text)
-                            .font(font)
-                            .foregroundStyle(color)
-                            .lineLimit(lineLimit)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
-                    }
+        if showsAirplane || !text.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if showsAirplane {
+                    Image(systemName: "airplane")
+                        .font(font)
+                        .foregroundStyle(color)
+                        .fixedSize()
+                        .accessibilityLabel(L("song.offline_available"))
+                }
+                if !text.isEmpty {
+                    Text(text)
+                        .font(font)
+                        .foregroundStyle(color)
+                        .lineLimit(lineLimit)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
                 }
             }
-        }
-        .task(id: "\(videoId)#\(appModel.libraryRevision)") {
-            let offline = libraryStore?.hasLocalAudioFile(videoId: videoId) ?? false
-            guard !Task.isCancelled else { return }
-            importedLocally = offline
         }
     }
 }

@@ -1,7 +1,8 @@
 import Foundation
+import UIKit
 
 /// Persisted playback queue — mirrors Android `PlaybackSessionSnapshot`.
-struct PlaybackSessionSnapshot: Codable, Equatable {
+struct PlaybackSessionSnapshot: Codable, Equatable, Sendable {
     var items: [PersistedQueueItem]
     var currentIndex: Int
     var sourcePlaylistId: String?
@@ -79,7 +80,7 @@ struct PlaybackSessionSnapshot: Codable, Equatable {
     }
 }
 
-struct PersistedQueueItem: Codable, Equatable {
+struct PersistedQueueItem: Codable, Equatable, Sendable {
     var videoId: String
     var title: String
     var channelName: String
@@ -110,6 +111,10 @@ struct PersistedQueueItem: Codable, Equatable {
 enum PlaybackSessionStore {
     private static let key = "playback_session_v1"
     private static let positionKey = "playback_session_position_v1"
+    private static let lock = NSLock()
+    private static let ioQueue = DispatchQueue(label: "ytlite.playback.session", qos: .utility)
+    private static var memory: PlaybackSessionSnapshot?
+    private static var writeGeneration: UInt = 0
 
     private struct Position: Codable {
         var positionSeconds: Double
@@ -118,21 +123,58 @@ enum PlaybackSessionStore {
     }
 
     static func load() -> PlaybackSessionSnapshot? {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              var snapshot = try? JSONDecoder().decode(PlaybackSessionSnapshot.self, from: data)
-        else { return nil }
-        if let data = UserDefaults.standard.data(forKey: positionKey),
-           let position = try? JSONDecoder().decode(Position.self, from: data) {
-            snapshot.positionSeconds = position.positionSeconds
-            snapshot.durationSeconds = position.durationSeconds
-            snapshot.currentIndex = position.currentIndex
-        }
+        lock.lock()
+        let cached = memory
+        lock.unlock()
+        guard var snapshot = cached ?? readSnapshotFromDisk() else { return nil }
+        applyPosition(to: &snapshot)
         return snapshot
     }
 
+    /// Keeps the latest queue in memory and writes the file off the main thread.
     static func save(_ snapshot: PlaybackSessionSnapshot) {
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        lock.lock()
+        memory = snapshot
+        writeGeneration &+= 1
+        let generation = writeGeneration
+        lock.unlock()
+        let app = UIApplication.shared
+        var token: UIBackgroundTaskIdentifier = .invalid
+        token = app.beginBackgroundTask(withName: "playback-session") {
+            if token != .invalid {
+                app.endBackgroundTask(token)
+            }
+        }
+        ioQueue.async {
+            defer {
+                DispatchQueue.main.async {
+                    if token != .invalid {
+                        app.endBackgroundTask(token)
+                    }
+                }
+            }
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            lock.lock()
+            let stillCurrent = writeGeneration == generation
+            lock.unlock()
+            guard stillCurrent else { return }
+            let url = fileURL
+            let directory = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                return
+            }
+            lock.lock()
+            let stillCurrentAfterWrite = writeGeneration == generation
+            lock.unlock()
+            guard stillCurrentAfterWrite else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     static func savePosition(positionSeconds: Double, durationSeconds: Double, currentIndex: Int) {
@@ -146,7 +188,41 @@ enum PlaybackSessionStore {
     }
 
     static func clear() {
+        lock.lock()
+        memory = nil
+        writeGeneration &+= 1
+        lock.unlock()
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: positionKey)
+        let url = fileURL
+        ioQueue.sync {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private static var fileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base
+            .appendingPathComponent("PlaybackSession", isDirectory: true)
+            .appendingPathComponent("session.json")
+    }
+
+    private static func readSnapshotFromDisk() -> PlaybackSessionSnapshot? {
+        if let data = try? Data(contentsOf: fileURL),
+           let snapshot = try? JSONDecoder().decode(PlaybackSessionSnapshot.self, from: data) {
+            return snapshot
+        }
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(PlaybackSessionSnapshot.self, from: data)
+    }
+
+    private static func applyPosition(to snapshot: inout PlaybackSessionSnapshot) {
+        guard let data = UserDefaults.standard.data(forKey: positionKey),
+              let position = try? JSONDecoder().decode(Position.self, from: data)
+        else { return }
+        snapshot.positionSeconds = position.positionSeconds
+        snapshot.durationSeconds = position.durationSeconds
+        snapshot.currentIndex = position.currentIndex
     }
 }

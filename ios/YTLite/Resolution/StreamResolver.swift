@@ -36,6 +36,8 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     private let visitorRefreshDeadlineSeconds: TimeInterval = 5
     private var visitorData: String?
     private var visitorFetchedAt: Date?
+    /// Muxed resolve results for this process. A failed open drops the entry so the next play asks again.
+    private var cachedMuxedPlayback: [String: VideoPlayback] = [:]
     /// Single WKWebView cannot safely run concurrent resolves (HTTP callbacks interleave).
     private var bridgeLocked = false
     private var bridgeWaiters: [CheckedContinuation<Void, Never>] = []
@@ -108,6 +110,22 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         )
     }
 
+    /// Drops a remembered muxed result so the next resolve goes back to the bridge.
+    func dropCachedPlayback(videoId: String) {
+        let id = CatalogURL.videoId(from: videoId) ?? videoId
+        cachedMuxedPlayback[id] = nil
+        if id != videoId {
+            cachedMuxedPlayback[videoId] = nil
+        }
+    }
+
+    private func rememberMuxed(_ playback: VideoPlayback) -> VideoPlayback {
+        guard playback.formats.contains(where: \.isMuxed) else { return playback }
+        let id = CatalogURL.videoId(from: playback.videoId) ?? playback.videoId
+        cachedMuxedPlayback[id] = playback
+        return playback
+    }
+
     func resolvePlayback(videoId: String, preferLiveHLS: Bool = false) async throws -> VideoPlayback {
         let id = CatalogURL.videoId(from: videoId) ?? videoId
         let trace = PlayProbe.newTraceId()
@@ -128,6 +146,15 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                 "ms=\(PlayProbe.ms(since: t0)) inflightLeft=\(left)"
             )
         }
+        if !preferLiveHLS, let cached = cachedMuxedPlayback[id], cached.formats.contains(where: \.isMuxed) {
+            PlayProbe.log(
+                "resolve.cache.hit",
+                videoId: id,
+                trace: trace,
+                "formats=\(cached.formats.count)"
+            )
+            return cached
+        }
         if preferLiveHLS {
             PlayProbe.log("resolve.live.preferFallback", videoId: id, trace: trace)
             do {
@@ -141,7 +168,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                         trace: trace,
                         "formats=\(fallback.formats.count) hls=\(fallback.hlsManifestURL != nil) ms=\(PlayProbe.ms(since: t0))"
                     )
-                    return fallback
+                    return rememberMuxed(fallback)
                 }
                 PlayProbe.log(
                     "resolve.live.fallback.weak",
@@ -168,7 +195,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                     trace: trace,
                     "formats=\(fast.formats.count) ms=\(PlayProbe.ms(since: fastT0)) totalMs=\(PlayProbe.ms(since: t0))"
                 )
-                return fast
+                return rememberMuxed(fast)
             }
             PlayProbe.log(
                 "resolve.path.fast.miss",
@@ -196,10 +223,10 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                 if let fallback = try? await WatchPagePlayerFallback.extract(videoId: id),
                    fallback.hlsManifestURL != nil || fallback.formats.contains(where: \.isMuxed)
                 {
-                    return fallback
+                    return rememberMuxed(fallback)
                 }
             }
-            return result
+            return rememberMuxed(result)
         } catch is CancellationError {
             PlayProbe.log(
                 "resolve.cancelled",
@@ -230,7 +257,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                         trace: trace,
                         "formats=\(fallback.formats.count) hls=\(fallback.hlsManifestURL != nil) ms=\(PlayProbe.ms(since: t0))"
                     )
-                    return fallback
+                    return rememberMuxed(fallback)
                 } catch {
                     PlayProbe.log(
                         "resolve.fallback.throw",

@@ -25,6 +25,10 @@ final class LibraryStore {
     private var cachedLiveTracks: [PersistentIdentifier: LibraryTrack]?
     private var cachedMetadata: [UserTrackMetadata]?
     private var cachedSavedSongCount: Int?
+    /// Video ids that have a local audio file, including Mac-cache sidecars keyed by the remote id.
+    private var cachedLocalAudioIds: Set<String>?
+    /// Bumps only when a local audio file is added or removed.
+    private(set) var localAudioEpoch: Int = 0
     /// Fired when offline-playlist membership changes so Library can refresh without a cloud sync.
     var onOfflinePlaylistChanged: (() -> Void)?
     /// Byte sizes of playback-cached streams, keyed by video id.
@@ -419,7 +423,9 @@ final class LibraryStore {
         if let existing = try? modelContext.fetch(descriptor).first {
             // Stream resolve / sync often falls back to title == videoId; never wipe a real title.
             if TrackTitle.shouldReplace(existing: existing.title, with: item.title, videoId: trackId) {
-                existing.title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                existing.setCatalogueTitle(item.title)
+            } else {
+                existing.titleIsPlaceholder = TrackTitle.isPlaceholder(existing.title, videoId: trackId)
             }
             let artist = item.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !artist.isEmpty {
@@ -467,7 +473,9 @@ final class LibraryStore {
         descriptor.fetchLimit = 1
         if let existing = try? modelContext.fetch(descriptor).first {
             if TrackTitle.shouldReplace(existing: existing.title, with: track.title, videoId: trackId) {
-                existing.title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                existing.setCatalogueTitle(track.title)
+            } else {
+                existing.titleIsPlaceholder = TrackTitle.isPlaceholder(existing.title, videoId: trackId)
             }
             if track.durationSeconds > 0 { existing.durationSeconds = track.durationSeconds }
             if let text = track.durationText { existing.durationText = text }
@@ -482,6 +490,7 @@ final class LibraryStore {
             existing.updatedAt = .now
             return existing
         }
+        track.titleIsPlaceholder = TrackTitle.isPlaceholder(track.title, videoId: track.trackId)
         modelContext.insert(track)
         return track
     }
@@ -574,6 +583,56 @@ final class LibraryStore {
             try? modelContext.save()
         }
         onLastPlayedProgressSync?()
+    }
+
+    func unsyncedPlaylists() -> [LibraryPlaylist] {
+        let key = ownerKey
+        return (try? modelContext.fetch(
+            FetchDescriptor<LibraryPlaylist>(
+                predicate: #Predicate { $0.ownerKey == key && $0.isSynced == false }
+            )
+        )) ?? []
+    }
+
+    /// Entries still waiting to upload. Caller skips imported playlists and local files.
+    func unsyncedPlaylistEntries() -> [LibraryPlaylistEntry] {
+        let rows = (try? modelContext.fetch(
+            FetchDescriptor<LibraryPlaylistEntry>(
+                predicate: #Predicate { $0.isSynced == false }
+            )
+        )) ?? []
+        let key = ownerKey
+        return rows.filter { entry in
+            guard let playlist = entry.playlist else { return false }
+            return playlist.ownerKey == key
+        }
+    }
+
+    func unsyncedHistory() -> [PlaybackHistoryItem] {
+        let key = ownerKey
+        return (try? modelContext.fetch(
+            FetchDescriptor<PlaybackHistoryItem>(
+                predicate: #Predicate { $0.ownerKey == key && $0.isSynced == false }
+            )
+        )) ?? []
+    }
+
+    func unsyncedMetadata() -> [UserTrackMetadata] {
+        let key = ownerKey
+        return (try? modelContext.fetch(
+            FetchDescriptor<UserTrackMetadata>(
+                predicate: #Predicate { $0.ownerKey == key && $0.isSynced == false }
+            )
+        )) ?? []
+    }
+
+    func unsyncedChannels() -> [UserSubscribedChannel] {
+        let key = ownerKey
+        return (try? modelContext.fetch(
+            FetchDescriptor<UserSubscribedChannel>(
+                predicate: #Predicate { $0.ownerKey == key && $0.isSynced == false }
+            )
+        )) ?? []
     }
 
     func unsyncedLastPlayedRows() -> [UserTrackLastPlayed] {
@@ -793,6 +852,7 @@ final class LibraryStore {
         #endif
         let key = ownerKey
         var removedByPlaylist: [String: [String]] = [:]
+        var localAudioChanged = false
         // Include Imported system playlist (excluded from `allPlaylists()` / Playlists tab).
         var playlistsToScan = allPlaylists()
         if let imported = importedPlaylist(),
@@ -866,7 +926,11 @@ final class LibraryStore {
                 if let row = track(id: id) {
                     modelContext.delete(row)
                 }
+                localAudioChanged = true
             }
+        }
+        if localAudioChanged {
+            noteLocalAudioChanged()
         }
         save()
         for (playlistId, removedIds) in removedByPlaylist {
@@ -1736,8 +1800,33 @@ final class LibraryStore {
             clearCachedCoverReference(trackId: id)
         }
         saveLocalOnly()
+        noteLocalAudioChanged()
         await PlaybackMediaStore.shared.remove(videoId: id)
         onOfflinePlaylistChanged?()
+    }
+
+    /// Drops the offline-file lookup. The next subtitle read rebuilds it once.
+    func noteLocalAudioChanged() {
+        cachedLocalAudioIds = nil
+        localAudioEpoch &+= 1
+    }
+
+    private func localAudioIds() -> Set<String> {
+        if let cachedLocalAudioIds { return cachedLocalAudioIds }
+        var ids = Set<String>()
+        for track in liveTracksByIdentifier().values {
+            let hasPath = !(track.localRelativePath?.isEmpty ?? true)
+            let macCache = track.remoteURI?.hasPrefix("mac-cache:") == true
+            guard track.isImportedLocally || hasPath || macCache else { continue }
+            guard hasLocalImportFile(track) else { continue }
+            ids.insert(track.trackId)
+            if let uri = track.remoteURI, uri.hasPrefix("mac-cache:") {
+                let remoteId = String(uri.dropFirst("mac-cache:".count))
+                if !remoteId.isEmpty { ids.insert(remoteId) }
+            }
+        }
+        cachedLocalAudioIds = ids
+        return ids
     }
 
     private func hasLocalImportFile(_ track: LibraryTrack) -> Bool {
@@ -1751,11 +1840,7 @@ final class LibraryStore {
     func hasLocalAudioFile(videoId: String) -> Bool {
         let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return false }
-        if let track = track(id: id), hasLocalImportFile(track) { return true }
-        guard !LocalTrackID.isLocal(id),
-              let transferred = importedTrack(remoteURI: "mac-cache:\(id)")
-        else { return false }
-        return hasLocalImportFile(transferred)
+        return localAudioIds().contains(id)
     }
 
     /// Playlists other than Offline that still contain this song.
@@ -1787,8 +1872,7 @@ final class LibraryStore {
     }
 
     func importedTracks() -> [LibraryTrack] {
-        let all = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
-        return all
+        liveTracksByIdentifier().values
             .filter { $0.isImportedLocally }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
@@ -1831,6 +1915,7 @@ final class LibraryStore {
         track.cacheEligible = cacheEligible
         track.updatedAt = .now
         saveLocalOnly()
+        noteLocalAudioChanged()
         return track
     }
 
@@ -1870,6 +1955,7 @@ final class LibraryStore {
         }
         LocalMediaStore.shared.remove(trackId: trackId)
         saveLocalOnly()
+        noteLocalAudioChanged()
     }
 
     /// Evict oldest cache-eligible import files when over budget.
@@ -1894,6 +1980,7 @@ final class LibraryStore {
             track.updatedAt = .now
         }
         saveLocalOnly()
+        noteLocalAudioChanged()
     }
 
     /// Remove all user-scoped rows for `key`. Does not delete global `LibraryTrack` rows.
@@ -1967,10 +2054,37 @@ final class LibraryStore {
 
     // MARK: - Placeholder title repair (title was overwritten with videoId)
 
+    /// One pass over existing rows so later launches can query the flag alone.
+    func backfillPlaceholderTitleFlagsIfNeeded() {
+        let key = "ytlite.library.titlePlaceholderBackfill.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let all = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
+        var changed = false
+        for track in all {
+            let flag = TrackTitle.isPlaceholder(track.title, videoId: track.trackId)
+            if track.titleIsPlaceholder != flag {
+                track.titleIsPlaceholder = flag
+                changed = true
+            }
+        }
+        if changed {
+            do {
+                try modelContext.save()
+            } catch {
+                return
+            }
+        }
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
     /// Tracks whose catalogue title collapsed to the video id (or blank).
     func tracksWithPlaceholderTitles() -> [LibraryTrack] {
-        let all = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
-        return all.filter { TrackTitle.isPlaceholder($0.title, videoId: $0.trackId) }
+        backfillPlaceholderTitleFlagsIfNeeded()
+        return (try? modelContext.fetch(
+            FetchDescriptor<LibraryTrack>(
+                predicate: #Predicate { $0.titleIsPlaceholder == true }
+            )
+        )) ?? []
     }
 
     /// ***
@@ -2067,7 +2181,7 @@ final class LibraryStore {
         let trackId = track.trackId
         guard TrackTitle.isPlaceholder(track.title, videoId: trackId) else { return false }
         guard !TrackTitle.isPlaceholder(title, videoId: trackId) else { return false }
-        track.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        track.setCatalogueTitle(title)
         let artist = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !artist.isEmpty {
             track.primaryArtistName = artist

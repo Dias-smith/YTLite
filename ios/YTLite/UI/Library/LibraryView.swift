@@ -1437,25 +1437,34 @@ struct LibraryView: View {
     private func reload() {
         // Liked / Watch later are persisted system playlists; ensure they exist for this owner.
         store?.ensureSystemPlaylists()
-        playlists = store?.allPlaylists() ?? []
-        let items = store?.historyVideos() ?? []
-        history = store?.filterNotInterested(items) ?? items
+        switch filter {
+        case .playlists:
+            playlists = store?.allPlaylists() ?? []
+            let items = store?.historyVideos() ?? []
+            history = store?.filterNotInterested(items) ?? items
+        case .songs:
+            reloadSongs()
+        case .channels:
+            channels = store?.allSubscribedChannels() ?? []
+        }
+    }
+
+    private func reloadSongs() {
         // `librarySongs` already applies metadata in one pass — only strip not-interested.
         let songItems = store?.librarySongs(sort: songSort) ?? []
         let nextSongs = store?.excludingNotInterested(songItems) ?? songItems
-        // Include artist + artwork so Edit Info refresh invalidates Equatable song rows.
-        let nextFingerprint = nextSongs.map {
-            "\($0.videoId)|\($0.title)|\($0.channelName)|\($0.thumbnailURL?.absoluteString ?? "")"
-        }
-        let prevFingerprint = songs.map {
-            "\($0.videoId)|\($0.title)|\($0.channelName)|\($0.thumbnailURL?.absoluteString ?? "")"
-        }
+        let window = min(songsDisplayLimit, nextSongs.count)
+        let nextFingerprint = nextSongs.prefix(window).map { songFingerprint($0) }
+        let prevFingerprint = songs.prefix(window).map { songFingerprint($0) }
         if nextFingerprint != prevFingerprint {
             songsVersion &+= 1
             songsDisplayLimit = Self.songsPageSize
         }
         songs = nextSongs
-        channels = store?.allSubscribedChannels() ?? []
+    }
+
+    private func songFingerprint(_ item: VideoItem) -> String {
+        "\(item.videoId)|\(item.title)|\(item.channelName)|\(item.thumbnailURL?.absoluteString ?? "")"
     }
 
     private func growSongsWindow() {

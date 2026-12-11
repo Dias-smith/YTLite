@@ -30,6 +30,8 @@ final class LibraryTrack {
     var remoteURI: String?
     /// When true, file may be LRU-evicted under import cache budget (NAS/cloud caches only).
     var cacheEligible: Bool = false
+    /// Title is blank or equal to the video id. Startup repair queries this instead of every row.
+    var titleIsPlaceholder: Bool = false
 
     init(
         trackId: String,
@@ -71,6 +73,13 @@ final class LibraryTrack {
         self.contentHash = contentHash
         self.remoteURI = remoteURI
         self.cacheEligible = cacheEligible
+        self.titleIsPlaceholder = TrackTitle.isPlaceholder(title, videoId: trackId)
+    }
+
+    func setCatalogueTitle(_ title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = trimmed
+        titleIsPlaceholder = TrackTitle.isPlaceholder(trimmed, videoId: trackId)
     }
 
     var videoId: String { trackId }

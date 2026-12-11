@@ -20,8 +20,10 @@ enum SyncProbe {
     }
 
     static func log(_ stage: String, _ detail: String = "") {
+        #if DEBUG
         let detailPart = detail.isEmpty ? "" : " | \(detail)"
         print("[\(tag)] [\(stage)]\(detailPart)")
+        #endif
     }
 
     @MainActor

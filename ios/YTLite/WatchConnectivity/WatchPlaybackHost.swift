@@ -68,9 +68,13 @@ final class WatchPlaybackHost {
         bridge.$isReachable
             .removeDuplicates()
             .sink { [weak self] reachable in
+                guard let self else { return }
                 if reachable {
-                    self?.pushAll(force: true)
-                    self?.configurePositionTimer(playing: self?.playback?.isPlaying == true)
+                    self.pushAll(force: true)
+                    self.configurePositionTimer(playing: self.playback?.isPlaying == true)
+                } else {
+                    self.positionTimer?.cancel()
+                    self.positionTimer = nil
                 }
             }
             .store(in: &bridgeCancellables)
@@ -143,10 +147,15 @@ final class WatchPlaybackHost {
     private func configurePositionTimer(playing: Bool) {
         positionTimer?.cancel()
         positionTimer = nil
-        guard playing, WatchConnectivityBridge.shared.isWatchDeliveryAvailable else { return }
+        guard playing, WatchConnectivityBridge.shared.isReachable else { return }
         positionTimer = Timer.publish(every: 2.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
+                guard WatchConnectivityBridge.shared.isReachable else {
+                    self?.positionTimer?.cancel()
+                    self?.positionTimer = nil
+                    return
+                }
                 // Progress-only: applicationContext / interactive — no transferUserInfo backlog.
                 self?.pushPlayback(force: true, allowBackgroundTransfer: false)
             }

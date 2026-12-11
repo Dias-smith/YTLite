@@ -149,6 +149,8 @@ final class PlaybackController: ObservableObject {
     private var cachedPersistedItems: [PersistedQueueItem] = []
     private var cachedPersistedOriginalIds: [String] = []
     private var cachedPersistedOriginal: [PersistedQueueItem]?
+    /// Skips rewriting the queue file when membership and order are unchanged.
+    private var lastSnapshotSignature: SessionSnapshotSignature?
     /// Seek target after cold-start restore + resolve.
     private var pendingSeekSeconds: Double = 0
     #if !targetEnvironment(macCatalyst)
@@ -2574,6 +2576,9 @@ final class PlaybackController: ObservableObject {
                     let flags = PlayProbe.networkFailFlags(item.error)
                     let isTimeout = PlayProbe.isNetworkTimeout(item.error)
                     guard item === self.player?.currentItem else { return }
+                    if let videoId {
+                        StreamResolver.shared.dropCachedPlayback(videoId: videoId)
+                    }
                     if self.playsAudioOnly, self.currentItemUsesAudioLoader {
                         self.handoffProbe(
                             "audio.item.fail",
@@ -4175,15 +4180,37 @@ final class PlaybackController: ObservableObject {
         )
     }
 
+    private struct SessionSnapshotSignature: Equatable {
+        var queueIds: [String]
+        var originalIds: [String]
+        var sourcePlaylistId: String?
+        var repeatMode: QueueRepeatMode
+        var shuffleEnabled: Bool
+        var channelId: String?
+        var channelAvatarURL: String?
+    }
+
     private func writeSessionSnapshot() {
         guard nowPlaying != nil, !queue.isEmpty else {
             cachedPersistedQueueIds = []
             cachedPersistedItems = []
             cachedPersistedOriginalIds = []
             cachedPersistedOriginal = nil
+            lastSnapshotSignature = nil
             PlaybackSessionStore.clear()
             return
         }
+        let signature = SessionSnapshotSignature(
+            queueIds: queue.map(\.videoId),
+            originalIds: originalOrder?.map(\.videoId) ?? [],
+            sourcePlaylistId: sourcePlaylistId,
+            repeatMode: repeatMode,
+            shuffleEnabled: shuffleEnabled,
+            channelId: nowPlaying?.channelId,
+            channelAvatarURL: nowPlaying?.channelAvatarURL?.absoluteString
+        )
+        if signature == lastSnapshotSignature { return }
+        lastSnapshotSignature = signature
         let snapshot = PlaybackSessionSnapshot(
             items: persistedItems(for: queue),
             currentIndex: queueIndex.clamped(to: 0...(queue.count - 1)),

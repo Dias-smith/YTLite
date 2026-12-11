@@ -152,12 +152,13 @@ struct RootView: View {
                     store.onUnsubscribeChannel = { channelId in
                         Task { await sync.deleteSubscribedChannel(channelId: channelId) }
                     }
-                    // Restore catalogue titles that were overwritten with videoId.
-                    if store.repairPlaceholderTitlesLocally() > 0 {
-                        playback.reenrichTitlesFromLibrary()
-                        appModel.bumpLibraryRevision()
-                    }
-                    Task {
+                    // Restore catalogue titles after the first frame so launch does not scan the library.
+                    Task { @MainActor in
+                        await Task.yield()
+                        if store.repairPlaceholderTitlesLocally() > 0 {
+                            playback.reenrichTitlesFromLibrary()
+                            appModel.bumpLibraryRevision()
+                        }
                         if await store.repairPlaceholderTitlesFromNetwork() > 0 {
                             playback.reenrichTitlesFromLibrary()
                             appModel.bumpLibraryRevision()

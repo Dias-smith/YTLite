@@ -883,7 +883,12 @@ private struct PlaylistDetailCoverArt: View {
 private struct PlaylistCollapsingHeader: View {
     static let compactHeight: CGFloat = 64
 
-    let progress: CGFloat
+    enum Face {
+        case expanded
+        case compact
+    }
+
+    let face: Face
     let coverURLs: [URL]
     let systemType: String?
     let title: String
@@ -897,18 +902,17 @@ private struct PlaylistCollapsingHeader: View {
     let onMore: () -> Void
 
     var body: some View {
-        let p = min(1, max(0, progress))
         GeometryReader { geo in
             let coverSide = min(220, max(0, geo.size.width - YTLiteLayout.screenPadding * 2))
-            ZStack(alignment: .top) {
-                expandedHero(coverSide: coverSide)
-                    .opacity(Double(max(0, 1 - p / 0.55)))
-                    .allowsHitTesting(p < 0.45)
-                compactHero
-                    .opacity(Double(max(0, (p - 0.2) / 0.8)))
-                    .allowsHitTesting(p >= 0.45)
+            Group {
+                if face == .expanded {
+                    expandedHero(coverSide: coverSide)
+                } else {
+                    compactHero
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .background(YTLiteColor.background)
         }
     }
 
@@ -1023,8 +1027,8 @@ private struct PlaylistCollapsingHeader: View {
     }
 }
 
-private struct PlaylistDetailStickyChrome<Sort: View>: View {
-    @ObservedObject var bridge: PlaylistDetailScrollBridge
+private struct PlaylistDetailStickyChrome<Sort: View>: UIViewRepresentable {
+    let bridge: PlaylistDetailScrollBridge
     let expanded: CGFloat
     let width: CGFloat
     let coverURLs: [URL]
@@ -1040,38 +1044,168 @@ private struct PlaylistDetailStickyChrome<Sort: View>: View {
     let onMore: () -> Void
     let sort: Sort
 
-    var body: some View {
-        let distance = max(1, expanded - PlaylistCollapsingHeader.compactHeight)
-        let scrolled = min(max(0, bridge.headerOffset), distance)
-        let progress = scrolled / distance
-        let visible = expanded - scrolled
-        VStack(spacing: 0) {
-            PlaylistCollapsingHeader(
-                progress: progress,
-                coverURLs: coverURLs,
-                systemType: systemType,
-                title: title,
-                stats: stats,
-                canEdit: canEdit,
-                showPause: showPause,
-                playDisabled: playDisabled,
-                onCover: onCover,
-                onRename: onRename,
-                onPlay: onPlay,
-                onMore: onMore
-            )
-            .frame(width: width, height: expanded, alignment: .top)
-            .frame(height: visible, alignment: .top)
-            .clipped()
-            .background(YTLiteColor.background.allowsHitTesting(false))
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> PlaylistStickyChromeView {
+        let view = PlaylistStickyChromeView()
+        configure(view, context: context)
+        return view
+    }
+
+    func updateUIView(_ view: PlaylistStickyChromeView, context: Context) {
+        configure(view, context: context)
+    }
+
+    static func dismantleUIView(_ uiView: PlaylistStickyChromeView, coordinator: Coordinator) {
+        coordinator.bridge?.onHeaderOffset = nil
+        uiView.detachHosts()
+        _ = uiView
+    }
+
+    private func configure(_ view: PlaylistStickyChromeView, context: Context) {
+        _ = width
+        view.expandedHeight = expanded
+        view.expandedHost.rootView = AnyView(header(face: .expanded))
+        view.compactHost.rootView = AnyView(header(face: .compact))
+        view.sortHost.rootView = AnyView(
             sort
                 .padding(.horizontal, 16)
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(YTLiteColor.background)
+        )
+        view.needsSortMeasure = true
+        context.coordinator.attach(bridge: bridge, view: view)
+        view.apply(offset: bridge.headerOffset)
+    }
+
+    private func header(face: PlaylistCollapsingHeader.Face) -> some View {
+        PlaylistCollapsingHeader(
+            face: face,
+            coverURLs: coverURLs,
+            systemType: systemType,
+            title: title,
+            stats: stats,
+            canEdit: canEdit,
+            showPause: showPause,
+            playDisabled: playDisabled,
+            onCover: onCover,
+            onRename: onRename,
+            onPlay: onPlay,
+            onMore: onMore
+        )
+    }
+
+    final class Coordinator {
+        weak var bridge: PlaylistDetailScrollBridge?
+
+        func attach(bridge: PlaylistDetailScrollBridge, view: PlaylistStickyChromeView) {
+            self.bridge = bridge
+            bridge.onHeaderOffset = { [weak view] offset in
+                view?.apply(offset: offset)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(nil, value: bridge.headerOffset)
+    }
+}
+
+/// Hosts the expanded and compact heroes once. Scroll only moves frames and opacity.
+private final class PlaylistStickyChromeView: UIView {
+    let clip = UIView()
+    let expandedHost = UIHostingController(rootView: AnyView(EmptyView()))
+    let compactHost = UIHostingController(rootView: AnyView(EmptyView()))
+    let sortHost = UIHostingController(rootView: AnyView(EmptyView()))
+    var expandedHeight: CGFloat = 0
+    var headerOffset: CGFloat = 0
+    var sortHeight: CGFloat = 44
+    var needsSortMeasure = true
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clip.clipsToBounds = true
+        clip.backgroundColor = .clear
+        addSubview(clip)
+        for host in [expandedHost, compactHost] {
+            host.view.backgroundColor = .clear
+            host.safeAreaRegions = []
+            clip.addSubview(host.view)
+        }
+        sortHost.view.backgroundColor = .clear
+        sortHost.safeAreaRegions = []
+        addSubview(sortHost.view)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func apply(offset: CGFloat) {
+        headerOffset = offset
+        positionSubviews()
+    }
+
+    func detachHosts() {
+        for host in [expandedHost, compactHost, sortHost] {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let parent = nearestViewController else { return }
+        for host in [expandedHost, compactHost, sortHost] where host.parent == nil {
+            parent.addChild(host)
+            host.didMove(toParent: parent)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if needsSortMeasure, bounds.width > 0 {
+            let size = sortHost.sizeThatFits(in: CGSize(
+                width: bounds.width,
+                height: UIView.layoutFittingCompressedSize.height
+            ))
+            sortHeight = max(36, size.height)
+            needsSortMeasure = false
+        }
+        positionSubviews()
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        clip.frame.contains(point) || sortHost.view.frame.contains(point)
+    }
+
+    private func positionSubviews() {
+        let width = bounds.width
+        guard width > 0, expandedHeight > 0 else { return }
+        let distance = max(1, expandedHeight - PlaylistCollapsingHeader.compactHeight)
+        let scrolled = min(max(0, headerOffset), distance)
+        let progress = scrolled / distance
+        let visible = expandedHeight - scrolled
+        clip.frame = CGRect(x: 0, y: 0, width: width, height: visible)
+        let full = CGRect(x: 0, y: 0, width: width, height: expandedHeight)
+        expandedHost.view.frame = full
+        compactHost.view.frame = full
+        expandedHost.view.alpha = CGFloat(max(0, 1 - progress / 0.55))
+        compactHost.view.alpha = CGFloat(max(0, (progress - 0.2) / 0.8))
+        expandedHost.view.isUserInteractionEnabled = progress < 0.45
+        compactHost.view.isUserInteractionEnabled = progress >= 0.45
+        sortHost.view.frame = CGRect(x: 0, y: visible, width: width, height: sortHeight)
+    }
+
+    private var nearestViewController: UIViewController? {
+        var responder: UIResponder? = self
+        while let next = responder?.next {
+            if let controller = next as? UIViewController { return controller }
+            responder = next
+        }
+        return nil
     }
 }
 
@@ -1083,9 +1217,10 @@ private struct PlaylistHeaderOffsetKey: PreferenceKey {
 }
 
 /// Remembers where the playlist list rests so the header collapse starts at zero.
-private final class PlaylistDetailScrollBridge: ObservableObject {
-    /// How far the list has moved. Only the sticky header observes this.
-    @Published var headerOffset: CGFloat = 0
+private final class PlaylistDetailScrollBridge {
+    /// How far the list has moved. The sticky header applies this as a layer frame.
+    var headerOffset: CGFloat = 0
+    var onHeaderOffset: ((CGFloat) -> Void)?
     /// Distance from the full hero to the one-row header. Updated with the list width.
     var collapseDistance: CGFloat = 0
     private var headerRestMinY: CGFloat?
@@ -1093,6 +1228,7 @@ private final class PlaylistDetailScrollBridge: ObservableObject {
     func setHeaderOffset(_ value: CGFloat) {
         guard abs(value - headerOffset) > 0.5 else { return }
         headerOffset = value
+        onHeaderOffset?(value)
     }
 
     func noteListMinY(_ minY: CGFloat) {
