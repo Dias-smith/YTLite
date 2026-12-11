@@ -10,10 +10,14 @@ final class PlaybackProgressModel: ObservableObject {
     @Published private(set) var sleepTimerTick: Date = .distantPast
 
     func setPosition(_ value: Double) {
+        let delta = abs(value - positionSeconds)
+        if delta < 0.05 { return }
+        if delta < 0.98, Int(value) == Int(positionSeconds) { return }
         positionSeconds = value
     }
 
     func setDuration(_ value: Double) {
+        guard abs(value - durationSeconds) > 0.5 else { return }
         durationSeconds = value
     }
 

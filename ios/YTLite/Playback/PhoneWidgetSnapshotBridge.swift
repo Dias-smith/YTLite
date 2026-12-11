@@ -24,7 +24,8 @@ enum PhoneWidgetSnapshotBridge {
         thumbnailURL: URL?,
         artwork: UIImage?,
         isPlaying: Bool,
-        reloadImmediately: Bool = false
+        reloadImmediately: Bool = false,
+        retry: Bool = true
     ) {
         let widgetSnapshot: PhoneWidgetPlaybackSnapshot = {
             guard let videoId, !videoId.isEmpty else {
@@ -43,7 +44,7 @@ enum PhoneWidgetSnapshotBridge {
         }()
         PhoneWidgetPlaybackSnapshotStore.save(widgetSnapshot)
         if reloadImmediately {
-            reloadTimelinesNow()
+            reloadTimelinesNow(retry: retry)
         } else {
             scheduleTimelineReload()
         }
@@ -82,18 +83,21 @@ enum PhoneWidgetSnapshotBridge {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    private static func reloadTimelinesNow() {
+    private static func reloadTimelinesNow(retry shouldRetry: Bool) {
         leaseBackgroundTimeForWidgetReload()
         reloadLock.lock()
         pendingReload?.cancel()
         pendingReload = nil
         retryReload?.cancel()
+        retryReload = nil
         let retry = DispatchWorkItem {
             #if !targetEnvironment(macCatalyst)
             WidgetCenter.shared.reloadTimelines(ofKind: PhoneWidgetShared.widgetKind)
             #endif
         }
-        retryReload = retry
+        if shouldRetry {
+            retryReload = retry
+        }
         reloadLock.unlock()
         let reload = {
             #if !targetEnvironment(macCatalyst)
@@ -105,7 +109,9 @@ enum PhoneWidgetSnapshotBridge {
         } else {
             DispatchQueue.main.async(execute: reload)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: retry)
+        if shouldRetry {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: retry)
+        }
     }
 
     /// Keep the app runnable long enough for WidgetKit to consume a background reload.

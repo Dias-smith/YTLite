@@ -17,8 +17,14 @@ final class LibraryStore {
     /// Newest songs kept on the History list. Older last-played rows are dropped.
     static let historyLimit = 500
 
-    /// Bumps when History rows change (order / progress / membership) so History UI can refresh.
+    /// Bumps when History rows change (order / membership) so History UI can refresh.
     private(set) var historyEpoch: Int = 0
+    /// Progress ticks must not walk the library or start a cloud sync.
+    var onLastPlayedProgressSync: (() -> Void)?
+    private var progressDirtyTrackId: String?
+    private var cachedLiveTracks: [PersistentIdentifier: LibraryTrack]?
+    private var cachedMetadata: [UserTrackMetadata]?
+    private var cachedSavedSongCount: Int?
     /// Fired when offline-playlist membership changes so Library can refresh without a cloud sync.
     var onOfflinePlaylistChanged: (() -> Void)?
     /// Byte sizes of playback-cached streams, keyed by video id.
@@ -48,6 +54,7 @@ final class LibraryStore {
             return
         }
         ownerKey = key
+        invalidateLibraryCaches()
         ensureSystemPlaylists()
         restoreAccountLibraryCacheIfNeeded()
         trimHistoryIfNeeded()
@@ -170,15 +177,20 @@ final class LibraryStore {
         mergeChannels(from: guestKey, to: userKey)
         mergeNotInterested(from: guestKey, to: userKey)
 
-        for playlist in fetchPlaylists(ownerKey: guestKey).filter({ $0.systemType == nil }) {
-            if let userPlaylist = fetchPlaylists(ownerKey: userKey)
-                .first(where: { $0.playlistId == playlist.playlistId }) {
+        let guestCustom = guestPlaylists.filter { $0.systemType == nil }
+        var userById: [String: LibraryPlaylist] = [:]
+        for playlist in fetchPlaylists(ownerKey: userKey) where userById[playlist.playlistId] == nil {
+            userById[playlist.playlistId] = playlist
+        }
+        for playlist in guestCustom {
+            if let userPlaylist = userById[playlist.playlistId] {
                 mergeEntries(from: playlist, into: userPlaylist)
                 modelContext.delete(playlist)
             } else {
                 playlist.ownerKey = userKey
                 playlist.isSynced = false
                 playlist.updatedAt = .now
+                userById[playlist.playlistId] = playlist
             }
         }
 
@@ -186,6 +198,7 @@ final class LibraryStore {
         deduplicateSystemPlaylists(for: userKey)
         _ = deduplicateCustomPlaylists(for: userKey)
         trimHistoryIfNeeded(persist: false)
+        invalidateLibraryCaches()
         try? modelContext.save()
         SyncProbe.logTrace("store.merge.end", "ms=\(SyncProbe.ms(since: t0))")
     }
@@ -543,9 +556,33 @@ final class LibraryStore {
         guard let existing = try? modelContext.fetch(descriptor).first else { return }
         if existing.progressMs == progressMs { return }
         existing.progressMs = progressMs
-        existing.isSynced = false
-        save()
-        noteHistoryChanged()
+        try? modelContext.save()
+        progressDirtyTrackId = trimmed
+    }
+
+    /// Pause, skip, background, or the end of a song. Marks one row dirty and uploads only that table.
+    func flushLastPlayedProgressForSync() {
+        guard let id = progressDirtyTrackId else { return }
+        progressDirtyTrackId = nil
+        let key = ownerKey
+        var descriptor = FetchDescriptor<UserTrackLastPlayed>(
+            predicate: #Predicate { $0.ownerKey == key && $0.trackId == id }
+        )
+        descriptor.fetchLimit = 1
+        if let row = try? modelContext.fetch(descriptor).first {
+            row.isSynced = false
+            try? modelContext.save()
+        }
+        onLastPlayedProgressSync?()
+    }
+
+    func unsyncedLastPlayedRows() -> [UserTrackLastPlayed] {
+        let key = ownerKey
+        return (try? modelContext.fetch(
+            FetchDescriptor<UserTrackLastPlayed>(
+                predicate: #Predicate { $0.ownerKey == key && $0.isSynced == false }
+            )
+        )) ?? []
     }
 
     /// Distinct tracks with at least one confirmed successful playback (not resolve-only / failed open).
@@ -578,12 +615,14 @@ final class LibraryStore {
 
     /// Rows still in the store. A playlist entry can keep a deleted track; reading it traps.
     func liveTracksByIdentifier() -> [PersistentIdentifier: LibraryTrack] {
+        if let cachedLiveTracks { return cachedLiveTracks }
         let stored = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
         var live: [PersistentIdentifier: LibraryTrack] = [:]
         live.reserveCapacity(stored.count)
         for track in stored {
             live[track.persistentModelID] = track
         }
+        cachedLiveTracks = live
         return live
     }
 
@@ -615,6 +654,7 @@ final class LibraryStore {
 
     /// Distinct tracks saved in this account's library playlists (liked, custom, imported, watch later).
     func savedLibrarySongCount() -> Int {
+        if let cachedSavedSongCount { return cachedSavedSongCount }
         let live = liveTracksByIdentifier()
         var ids = Set<String>()
         for playlist in fetchPlaylists(ownerKey: ownerKey) {
@@ -623,6 +663,7 @@ final class LibraryStore {
                 ids.insert(id)
             }
         }
+        cachedSavedSongCount = ids.count
         return ids.count
     }
 
@@ -868,10 +909,13 @@ final class LibraryStore {
     }
 
     func allMetadata() -> [UserTrackMetadata] {
+        if let cachedMetadata { return cachedMetadata }
         let key = ownerKey
-        return (try? modelContext.fetch(
+        let rows = (try? modelContext.fetch(
             FetchDescriptor<UserTrackMetadata>(predicate: #Predicate { $0.ownerKey == key })
         )) ?? []
+        cachedMetadata = rows
+        return rows
     }
 
     func allSubscribedChannels() -> [UserSubscribedChannel] {
@@ -1302,7 +1346,13 @@ final class LibraryStore {
     }
 
     func playlist(id playlistId: String) -> LibraryPlaylist? {
-        allPlaylists().first { $0.playlistId == playlistId }
+        let key = ownerKey
+        let id = playlistId
+        var descriptor = FetchDescriptor<LibraryPlaylist>(
+            predicate: #Predicate { $0.ownerKey == key && $0.playlistId == id }
+        )
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
     }
 
     // MARK: - Not interested
@@ -1439,12 +1489,20 @@ final class LibraryStore {
     }
 
     func save() {
+        invalidateLibraryCaches()
         try? modelContext.save()
         onMutate?()
     }
 
     func saveLocalOnly() {
+        invalidateLibraryCaches()
         try? modelContext.save()
+    }
+
+    private func invalidateLibraryCaches() {
+        cachedLiveTracks = nil
+        cachedMetadata = nil
+        cachedSavedSongCount = nil
     }
 
     // MARK: - Imported / local-only music

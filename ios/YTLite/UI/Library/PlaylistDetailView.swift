@@ -33,9 +33,8 @@ struct PlaylistDetailView: View {
     @State private var showBatchPlaylistPicker = false
     @State private var showRemoveConfirm = false
     @State private var showDeleteConfirm = false
-    /// How far the song list has moved up. Drives the header from the hero into one row.
-    @State private var scrollOffset: CGFloat = 0
-    @State private var headerRestMinY: CGFloat?
+    /// Long-press arms drag handles. They stay off while the list is just scrolling.
+    @State private var isReorderArmed = false
     @State private var scrollBridge = PlaylistDetailScrollBridge()
 
     init(playlist: LibraryPlaylist, onChange: @escaping () -> Void) {
@@ -45,8 +44,8 @@ struct PlaylistDetailView: View {
     }
 
     private var canEdit: Bool { cachedSystemType == nil }
-    /// Two or more songs can be dragged. Selection mode keeps the checkmarks in place of the handle.
-    private var canReorder: Bool { !isSelectionMode && cachedTracks.count > 1 }
+    /// Handles appear after a long press, and go away when the drag ends or the user taps done.
+    private var canReorder: Bool { isReorderArmed && !isSelectionMode && cachedTracks.count > 1 }
 
     private var isThisPlaylistActive: Bool {
         playback.sourcePlaylistId == cachedPlaylistId && !playback.queue.isEmpty
@@ -57,15 +56,13 @@ struct PlaylistDetailView: View {
     var body: some View {
         GeometryReader { geo in
             let expanded = expandedHeaderHeight(width: geo.size.width)
-            let compact = PlaylistCollapsingHeader.compactHeight
-            let distance = max(1, expanded - compact)
-            let scrolled = min(max(0, scrollOffset), distance)
-            let progress = scrolled / distance
-            let visible = expanded - scrolled
+            let distance = max(1, expanded - PlaylistCollapsingHeader.compactHeight)
             ZStack(alignment: .top) {
                 trackList(spacerHeight: expanded, collapseDistance: distance)
-                PlaylistCollapsingHeader(
-                    progress: progress,
+                PlaylistDetailStickyChrome(
+                    bridge: scrollBridge,
+                    expanded: expanded,
+                    width: geo.size.width,
                     coverURLs: coverURLs,
                     systemType: cachedSystemType,
                     title: displayTitle,
@@ -76,30 +73,15 @@ struct PlaylistDetailView: View {
                     onCover: { showPhotoPicker = true },
                     onRename: presentRename,
                     onPlay: playOrToggle,
-                    onMore: presentPlaylistMore
+                    onMore: presentPlaylistMore,
+                    sort: sortRow
                 )
-                .frame(width: geo.size.width, height: expanded, alignment: .top)
-                .frame(height: visible, alignment: .top)
-                .clipped()
-                .background(YTLiteColor.background.allowsHitTesting(false))
-                sortRow
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(YTLiteColor.background)
-                    .offset(y: visible)
             }
             .coordinateSpace(name: "playlistDetail")
         }
         .background(YTLiteColor.background)
-        .animation(nil, value: scrollOffset)
         .onPreferenceChange(PlaylistHeaderOffsetKey.self) { minY in
-            if headerRestMinY == nil || minY > (headerRestMinY ?? minY) {
-                headerRestMinY = minY
-            }
-            let next = max(0, (headerRestMinY ?? minY) - minY)
-            guard abs(next - scrollOffset) > 0.5 else { return }
-            scrollOffset = next
+            scrollBridge.noteListMinY(minY)
         }
     }
 
@@ -185,6 +167,10 @@ struct PlaylistDetailView: View {
                             }
                         )
                         .equatable()
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            guard !isSelectionMode, cachedTracks.count > 1 else { return }
+                            isReorderArmed = true
+                        }
                         .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
                         .listRowBackground(YTLiteColor.background)
                         .id("\(tracksVersion)-\(row.trackId)")
@@ -199,8 +185,7 @@ struct PlaylistDetailView: View {
         .background(YTLiteColor.background)
         .background(
             PlaylistDetailScrollOffsetReader(bridge: scrollBridge, collapseDistance: collapseDistance) { offset in
-                guard abs(offset - scrollOffset) > 0.5 else { return }
-                scrollOffset = offset
+                scrollBridge.setHeaderOffset(offset)
             }
         )
         .ytLiteMiniPlayerScrollInset()
@@ -378,6 +363,16 @@ struct PlaylistDetailView: View {
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 0)
+                if isReorderArmed {
+                    Button {
+                        isReorderArmed = false
+                    } label: {
+                        Text(L("common.done"))
+                            .font(YTLiteType.body)
+                            .foregroundStyle(YTLiteColor.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
                 if !cachedTracks.isEmpty {
                     selectionIconButton("checkmark.circle") {
                         enterSelectionMode()
@@ -419,6 +414,7 @@ struct PlaylistDetailView: View {
     }
 
     private func enterSelectionMode() {
+        isReorderArmed = false
         selectedIds = []
         isSelectionMode = true
     }
@@ -610,6 +606,7 @@ struct PlaylistDetailView: View {
         store?.reorderPlaylistTracks(live, orderedTrackIds: ids)
         let byId = Dictionary(uniqueKeysWithValues: cachedTracks.map { ($0.trackId, $0) })
         cachedTracks = ids.compactMap { byId[$0] }
+        isReorderArmed = false
         onChange()
     }
 
@@ -1026,6 +1023,58 @@ private struct PlaylistCollapsingHeader: View {
     }
 }
 
+private struct PlaylistDetailStickyChrome<Sort: View>: View {
+    @ObservedObject var bridge: PlaylistDetailScrollBridge
+    let expanded: CGFloat
+    let width: CGFloat
+    let coverURLs: [URL]
+    let systemType: String?
+    let title: String
+    let stats: String
+    let canEdit: Bool
+    let showPause: Bool
+    let playDisabled: Bool
+    let onCover: () -> Void
+    let onRename: () -> Void
+    let onPlay: () -> Void
+    let onMore: () -> Void
+    let sort: Sort
+
+    var body: some View {
+        let distance = max(1, expanded - PlaylistCollapsingHeader.compactHeight)
+        let scrolled = min(max(0, bridge.headerOffset), distance)
+        let progress = scrolled / distance
+        let visible = expanded - scrolled
+        VStack(spacing: 0) {
+            PlaylistCollapsingHeader(
+                progress: progress,
+                coverURLs: coverURLs,
+                systemType: systemType,
+                title: title,
+                stats: stats,
+                canEdit: canEdit,
+                showPause: showPause,
+                playDisabled: playDisabled,
+                onCover: onCover,
+                onRename: onRename,
+                onPlay: onPlay,
+                onMore: onMore
+            )
+            .frame(width: width, height: expanded, alignment: .top)
+            .frame(height: visible, alignment: .top)
+            .clipped()
+            .background(YTLiteColor.background.allowsHitTesting(false))
+            sort
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(YTLiteColor.background)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(nil, value: bridge.headerOffset)
+    }
+}
+
 private struct PlaylistHeaderOffsetKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -1034,9 +1083,26 @@ private struct PlaylistHeaderOffsetKey: PreferenceKey {
 }
 
 /// Remembers where the playlist list rests so the header collapse starts at zero.
-private final class PlaylistDetailScrollBridge {
+private final class PlaylistDetailScrollBridge: ObservableObject {
+    /// How far the list has moved. Only the sticky header observes this.
+    @Published var headerOffset: CGFloat = 0
     /// Distance from the full hero to the one-row header. Updated with the list width.
     var collapseDistance: CGFloat = 0
+    private var headerRestMinY: CGFloat?
+
+    func setHeaderOffset(_ value: CGFloat) {
+        guard abs(value - headerOffset) > 0.5 else { return }
+        headerOffset = value
+    }
+
+    func noteListMinY(_ minY: CGFloat) {
+        if headerRestMinY == nil || minY > (headerRestMinY ?? minY) {
+            headerRestMinY = minY
+        }
+        let next = max(0, (headerRestMinY ?? minY) - minY)
+        setHeaderOffset(next)
+    }
+
     /// +1 while the list is moving up (collapsing), −1 while it is moving down.
     private(set) var lastDirection: CGFloat = 0
     private var restOffset: CGFloat?

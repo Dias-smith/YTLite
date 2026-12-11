@@ -100,6 +100,18 @@ final class LibrarySyncService {
         SyncProbe.logTrace("push.orphan_delete", "n=\(unique.count) ms=\(SyncProbe.ms(since: t0))")
     }
 
+    /// Uploads listen progress only. Playback ticks must not scan the rest of the library.
+    func pushLastPlayedProgress(store: LibraryStore) async {
+        guard let client = auth.supabaseClient(), let userId = auth.userId else { return }
+        let rows = store.unsyncedLastPlayedRows()
+        guard !rows.isEmpty else { return }
+        for row in rows {
+            await upsertLastPlayed(client: client, userId: userId, row: row)
+            row.isSynced = true
+        }
+        store.saveLocalOnly()
+    }
+
     /// Incremental upload used by `onMutate` and auth sync — skips already-synced rows.
     func pushAll(store: LibraryStore) async {
         await pushDirty(store: store)

@@ -109,10 +109,25 @@ struct PersistedQueueItem: Codable, Equatable {
 
 enum PlaybackSessionStore {
     private static let key = "playback_session_v1"
+    private static let positionKey = "playback_session_position_v1"
+
+    private struct Position: Codable {
+        var positionSeconds: Double
+        var durationSeconds: Double
+        var currentIndex: Int
+    }
 
     static func load() -> PlaybackSessionSnapshot? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(PlaybackSessionSnapshot.self, from: data)
+        guard let data = UserDefaults.standard.data(forKey: key),
+              var snapshot = try? JSONDecoder().decode(PlaybackSessionSnapshot.self, from: data)
+        else { return nil }
+        if let data = UserDefaults.standard.data(forKey: positionKey),
+           let position = try? JSONDecoder().decode(Position.self, from: data) {
+            snapshot.positionSeconds = position.positionSeconds
+            snapshot.durationSeconds = position.durationSeconds
+            snapshot.currentIndex = position.currentIndex
+        }
+        return snapshot
     }
 
     static func save(_ snapshot: PlaybackSessionSnapshot) {
@@ -120,7 +135,18 @@ enum PlaybackSessionStore {
         UserDefaults.standard.set(data, forKey: key)
     }
 
+    static func savePosition(positionSeconds: Double, durationSeconds: Double, currentIndex: Int) {
+        let position = Position(
+            positionSeconds: positionSeconds,
+            durationSeconds: durationSeconds,
+            currentIndex: currentIndex
+        )
+        guard let data = try? JSONEncoder().encode(position) else { return }
+        UserDefaults.standard.set(data, forKey: positionKey)
+    }
+
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: positionKey)
     }
 }

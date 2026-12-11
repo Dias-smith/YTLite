@@ -141,7 +141,6 @@ final class PlaybackController: ObservableObject {
     private var probeStreamStartedAt: CFAbsoluteTime?
     private var probeStreamURL: URL?
     private var probeStreamSource: String = "cold"
-    private var persistTask: Task<Void, Never>?
     private var sleepTimerCancellable: AnyCancellable?
     /// Pre-shuffle queue snapshot (Android `originalOrder`).
     private var originalOrder: [VideoItem]?
@@ -209,6 +208,10 @@ final class PlaybackController: ObservableObject {
     private var intentionalPlayGeneration: Int = 0
     /// Avoid spamming WidgetKit reloads on every elapsed tick.
     private var lastPhoneWidgetSignature: String?
+    /// Lock screen elapsed time is written about once a second, not every progress tick.
+    private var lastNowPlayingElapsedWrite: Date = .distantPast
+    /// Playback position is stored on its own, separate from the full queue snapshot.
+    private var lastPositionPersistAt: Date = .distantPast
     /// Keeps Lock Screen / Home Screen widget aligned with `nowPlaying` + `isPlaying`.
     private var playbackSurfaceSyncCancellables = Set<AnyCancellable>()
     /// Throttle History progress writes (Android ticks every 1s; SwiftData is coarser).
@@ -3328,10 +3331,8 @@ final class PlaybackController: ObservableObject {
                     self.noteLibrarySavePrompt(position: position, duration: duration)
                 }
                 self.checkSleepTimerExpired()
-                self.refreshNextPrepareIfNeeded()
-                self.noteOtherAppAudioIfNeeded()
-                self.updateNowPlayingElapsed()
-                self.persistSession(immediate: false)
+                self.updateNowPlayingElapsedIfNeeded()
+                self.persistPlaybackPositionIfNeeded()
             }
         }
     }
@@ -3366,6 +3367,9 @@ final class PlaybackController: ObservableObject {
         lastHistoryProgressPersistAt = now
         lastHistoryProgressVideoId = videoId
         libraryStore?.updateLastPlayedProgress(trackId: videoId, progressMs: progressMs)
+        if force {
+            libraryStore?.flushLastPlayedProgressForSync()
+        }
     }
 
     private func startSleepTimerTicker() {
@@ -3646,7 +3650,7 @@ final class PlaybackController: ObservableObject {
 
     /// Push Now Playing into the Home Screen / Lock Screen widget App Group.
     /// When `force` is true, also actively sync the same state to the Watch companion.
-    func publishPhoneWidgetSnapshot(force: Bool = false) {
+    func publishPhoneWidgetSnapshot(force: Bool = false, retry: Bool = true) {
         // Include artwork presence + source URL so resolve/metadata swaps refresh the widget.
         let artworkToken = artworkImage == nil ? "0" : "1"
         let artURL = artworkSourceURL?.absoluteString ?? nowPlaying?.thumbnailURL?.absoluteString ?? ""
@@ -3660,7 +3664,8 @@ final class PlaybackController: ObservableObject {
             thumbnailURL: nowPlaying?.thumbnailURL,
             artwork: artworkImage,
             isPlaying: isPlaying,
-            reloadImmediately: force
+            reloadImmediately: force,
+            retry: retry
         )
         if force {
             WatchPlaybackHost.shared.syncFromPhone(force: true, retry: true)
@@ -3838,7 +3843,7 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private func updateNowPlayingInfo() {
+    private func updateNowPlayingInfo(publishWidget: Bool = true) {
         guard let nowPlaying else {
             let center = MPNowPlayingInfoCenter.default()
             center.nowPlayingInfo = nil
@@ -3865,7 +3870,16 @@ final class PlaybackController: ObservableObject {
         center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
         refreshRemoteCommandEnabled()
-        publishPhoneWidgetSnapshot()
+        if publishWidget {
+            publishPhoneWidgetSnapshot()
+        }
+    }
+
+    private func updateNowPlayingElapsedIfNeeded() {
+        let now = Date()
+        guard now.timeIntervalSince(lastNowPlayingElapsedWrite) >= 1 else { return }
+        lastNowPlayingElapsedWrite = now
+        updateNowPlayingElapsed()
     }
 
     /// Lightweight elapsed/rate refresh for the periodic time observer (avoids rebuilding artwork).
@@ -3938,10 +3952,8 @@ final class PlaybackController: ObservableObject {
                 self.artworkSourceURL = url
                 self.artworkTask = nil
                 if image != nil {
-                    // Force widget reload after cover lands — WidgetKit often
-                    // coalesces the earlier nil-artwork timeline refresh.
-                    self.updateNowPlayingInfo()
-                    self.publishPhoneWidgetSnapshot(force: true)
+                    self.updateNowPlayingInfo(publishWidget: false)
+                    self.publishPhoneWidgetSnapshot(force: true, retry: false)
                 }
             }
         }
@@ -3949,12 +3961,9 @@ final class PlaybackController: ObservableObject {
 
     /// Prefer an already-decoded cover so skip-to-next can update the widget immediately.
     private static func syncArtworkCandidate(videoId: String, url: URL) -> UIImage? {
-        // Prefer bytes for this exact thumbnail URL (memory/disk) over a possibly
-        // stale per-videoId widget cache from an older artwork URL.
-        if let fresh = ImageStore.shared.syncImage(for: url, maxPixelSize: 640) {
-            return fresh
-        }
-        return PhoneWidgetArtworkStore.load(videoId: videoId)
+        // Disk decode stays off the main thread. A miss is filled by the async load.
+        _ = videoId
+        return ImageStore.shared.memoryHit(url, maxPixelSize: 640)
     }
 
     // MARK: - Session persistence (Android PlaybackSessionStore)
@@ -4140,22 +4149,30 @@ final class PlaybackController: ObservableObject {
 
     /// Flush session immediately (e.g. app backgrounding / kill).
     func flushSession() {
+        persistHistoryProgressIfNeeded(force: true)
         persistSession(immediate: true)
     }
 
+    private func persistPlaybackPositionIfNeeded() {
+        let now = Date()
+        guard now.timeIntervalSince(lastPositionPersistAt) >= 5 else { return }
+        lastPositionPersistAt = now
+        PlaybackSessionStore.savePosition(
+            positionSeconds: positionSeconds,
+            durationSeconds: durationSeconds,
+            currentIndex: queueIndex
+        )
+    }
+
     private func persistSession(immediate: Bool) {
-        persistTask?.cancel()
-        persistTask = Task { @MainActor in
-            if !immediate {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
-            guard !Task.isCancelled else { return }
-            writeSessionSnapshot()
-        }
-        if immediate {
-            // Also write synchronously so force-quit after background still has data.
-            writeSessionSnapshot()
-        }
+        _ = immediate
+        writeSessionSnapshot()
+        lastPositionPersistAt = Date()
+        PlaybackSessionStore.savePosition(
+            positionSeconds: positionSeconds,
+            durationSeconds: durationSeconds,
+            currentIndex: queueIndex
+        )
     }
 
     private func writeSessionSnapshot() {

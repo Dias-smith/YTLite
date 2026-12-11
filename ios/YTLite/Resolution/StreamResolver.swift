@@ -57,6 +57,14 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         static let configGlobal = "window.__resolverConfig"
     }
 
+    /// Load the bridge page without resolving a video, so the first play skips WebKit startup.
+    func warm() {
+        guard !isReady, !isPreparing else { return }
+        Task { @MainActor in
+            _ = try? await self.ensureReady()
+        }
+    }
+
     func ensureReady() async throws {
         if isReady {
             PlayProbe.log("resolve.bridge.ensureReady.hit", "alreadyReady=1")

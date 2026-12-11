@@ -118,6 +118,7 @@ struct RootView: View {
                 isKeyboardVisible = false
             }
             .onAppear {
+                StreamResolver.shared.warm()
                 if libraryStore == nil {
                     let ownerKey = OwnerKeyStore.current(auth: auth)
                     let store = LibraryStore(modelContext: modelContext, ownerKey: ownerKey)
@@ -143,6 +144,9 @@ struct RootView: View {
                             await sync.pushAll(store: store)
                             AdEligibility.refreshInventoryIfEligible()
                         }
+                    }
+                    store.onLastPlayedProgressSync = {
+                        Task { await sync.pushLastPlayedProgress(store: store) }
                     }
                     WatchLibraryHost.shared.start(store: store, playback: playback, auth: auth)
                     store.onUnsubscribeChannel = { channelId in

@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import UIKit
 
 private enum PlayerTab: String, CaseIterable {
     case upNext
@@ -71,32 +72,8 @@ private struct AudioVinylDisc: View {
     let coverURL: URL?
     let isPlaying: Bool
 
-    /// 16.5 revolutions per minute.
-    private static let turnsPerSecond = 16.5 / 60
-
-    /// Angle when the current spin began. Written only on play, pause, and appear.
-    @State private var baseAngle = Angle.zero
-    @State private var spinStartedAt: Date?
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
-            // Face inputs stay stable, so each tick only updates the transform.
-            AudioVinylFace(coverURL: coverURL)
-                .rotationEffect(angle(at: timeline.date))
-        }
-        .onAppear {
-            guard isPlaying, spinStartedAt == nil else { return }
-            spinStartedAt = Date()
-        }
-        .onChange(of: isPlaying) { _, playing in
-            let now = Date()
-            if let spinStartedAt {
-                let turns = now.timeIntervalSince(spinStartedAt) * Self.turnsPerSecond
-                baseAngle += .degrees(turns * 360)
-                baseAngle = .degrees(baseAngle.degrees.truncatingRemainder(dividingBy: 360))
-            }
-            self.spinStartedAt = playing ? now : nil
-        }
+        AudioVinylSpinHostView(coverURL: coverURL, isPlaying: isPlaying)
         .overlay {
             Circle()
                 .fill(
@@ -116,11 +93,93 @@ private struct AudioVinylDisc: View {
         }
         .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
     }
+}
 
-    private func angle(at date: Date) -> Angle {
-        guard let spinStartedAt else { return baseAngle }
-        let turns = date.timeIntervalSince(spinStartedAt) * Self.turnsPerSecond
-        return baseAngle + .degrees(turns * 360)
+/// Spins the disc with a layer animation so SwiftUI is not redrawn every frame.
+private struct AudioVinylSpinHostView: UIViewRepresentable {
+    let coverURL: URL?
+    let isPlaying: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> AudioVinylSpinHost {
+        let host = AudioVinylSpinHost()
+        context.coordinator.coverURL = coverURL
+        host.setCover(coverURL)
+        host.setPlaying(isPlaying)
+        return host
+    }
+
+    func updateUIView(_ uiView: AudioVinylSpinHost, context: Context) {
+        if context.coordinator.coverURL != coverURL {
+            context.coordinator.coverURL = coverURL
+            uiView.setCover(coverURL)
+        }
+        uiView.setPlaying(isPlaying)
+    }
+
+    final class Coordinator {
+        var coverURL: URL?
+    }
+}
+
+private final class AudioVinylSpinHost: UIView {
+    /// 16.5 revolutions per minute.
+    private static let period: CFTimeInterval = 60 / 16.5
+    private let hosting = UIHostingController(rootView: AnyView(EmptyView()))
+    private var playing = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        hosting.view.backgroundColor = .clear
+        hosting.view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hosting.view)
+        NSLayoutConstraint.activate([
+            hosting.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hosting.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hosting.view.topAnchor.constraint(equalTo: topAnchor),
+            hosting.view.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setCover(_ url: URL?) {
+        hosting.rootView = AnyView(AudioVinylFace(coverURL: url))
+    }
+
+    func setPlaying(_ playing: Bool) {
+        guard playing != self.playing else { return }
+        self.playing = playing
+        if playing {
+            resumeSpin()
+        } else {
+            pauseSpin()
+        }
+    }
+
+    private func resumeSpin() {
+        if layer.animation(forKey: "spin") == nil {
+            let current = layer.presentation()?.value(forKeyPath: "transform.rotation.z") as? CGFloat ?? 0
+            let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+            anim.fromValue = current
+            anim.toValue = current + .pi * 2
+            anim.duration = Self.period
+            anim.repeatCount = .infinity
+            anim.isRemovedOnCompletion = false
+            layer.add(anim, forKey: "spin")
+        }
+        let paused = layer.timeOffset
+        layer.speed = 1
+        layer.timeOffset = 0
+        layer.beginTime = 0
+        layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - paused
+    }
+
+    private func pauseSpin() {
+        let paused = layer.convertTime(CACurrentMediaTime(), from: nil)
+        layer.speed = 0
+        layer.timeOffset = paused
     }
 }
 

@@ -2588,9 +2588,8 @@ struct HistoryDetailView: View {
 
     private func reload(force: Bool = false) {
         let raw = store?.historyDisplayItems() ?? []
-        let next = store.map { store in
-            raw.filter { !store.isNotInterested(videoId: $0.item.videoId) }
-        } ?? raw
+        let blocked = store?.notInterestedVideoIds() ?? []
+        let next = raw.filter { !blocked.contains($0.item.videoId) }
         // Include title/artist/artwork so Edit Info invalidates the Equatable History pane.
         let fingerprint = next.map {
             "\($0.id):\($0.progressMs):\($0.durationSeconds):\($0.lastPlayedAt.timeIntervalSince1970)|\($0.item.title)|\($0.item.channelName)|\($0.item.thumbnailURL?.absoluteString ?? "")"
@@ -2714,7 +2713,7 @@ private struct HistorySongRow: View {
                     font: YTLiteType.meta,
                     color: YTLiteColor.onSurfaceVariant
                 )
-                progressBar
+                HistoryListenProgress(entry: entry)
             }
             Spacer(minLength: 0)
             if showsMore {
@@ -2741,20 +2740,66 @@ private struct HistorySongRow: View {
         .contentShape(Rectangle())
     }
 
-    private var progressBar: some View {
+}
+
+/// Stored progress for every row. Only the song that is playing subscribes to the clock.
+private struct HistoryListenProgress: View {
+    let entry: HistoryDisplayItem
+    @EnvironmentObject private var playback: PlaybackController
+
+    var body: some View {
+        if playback.nowPlaying?.videoId == entry.item.videoId, playback.isPlaying {
+            HistoryLiveProgress(entry: entry)
+        } else {
+            HistoryProgressTrack(
+                fraction: entry.progressFraction,
+                visible: entry.hasProgress || entry.durationSeconds > 0
+            )
+        }
+    }
+}
+
+private struct HistoryLiveProgress: View {
+    let entry: HistoryDisplayItem
+    @EnvironmentObject private var progressClock: PlaybackProgressModel
+
+    private var fraction: CGFloat {
+        let duration = progressClock.durationSeconds > 0
+            ? progressClock.durationSeconds
+            : Double(entry.durationSeconds)
+        guard duration > 0 else { return entry.progressFraction }
+        return CGFloat(progressClock.positionSeconds / duration).clamped(to: 0...1)
+    }
+
+    var body: some View {
+        HistoryProgressTrack(fraction: fraction, visible: true)
+    }
+}
+
+private struct HistoryProgressTrack: View {
+    let fraction: CGFloat
+    let visible: Bool
+
+    var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(YTLiteColor.miniProgressTrack)
                 Capsule()
                     .fill(YTLiteColor.accent)
-                    .frame(width: geo.size.width * entry.progressFraction)
+                    .frame(width: geo.size.width * fraction)
             }
         }
         .frame(height: max(3, YTLiteLayout.miniProgressHeight + 1))
-        .opacity(entry.hasProgress || entry.durationSeconds > 0 ? 1 : 0.35)
+        .opacity(visible ? 1 : 0.35)
         .accessibilityLabel(L("library.history.progress"))
-        .accessibilityValue("\(Int((entry.progressFraction * 100).rounded()))%")
+        .accessibilityValue("\(Int((fraction * 100).rounded()))%")
+    }
+}
+
+private extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        min(max(self, range.lowerBound), range.upperBound)
     }
 }
 
