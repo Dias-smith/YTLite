@@ -561,15 +561,8 @@ struct PlayerDetailView: View {
     private var playerQueueTabToken: Int {
         var hasher = Hasher()
         hasher.combine(tab)
-        hasher.combine(playback.queue.count)
+        hasher.combine(playback.queuePresentationToken)
         hasher.combine(playback.queueIndex)
-        // Include display fields so Edit Info refreshes Equatable Up Next rows.
-        for item in playback.queue {
-            hasher.combine(item.videoId)
-            hasher.combine(item.title)
-            hasher.combine(item.channelName)
-            hasher.combine(item.thumbnailURL?.absoluteString)
-        }
         hasher.combine(relatedVersion)
         hasher.combine(relatedLoading)
         hasher.combine(relatedError)
@@ -724,21 +717,21 @@ struct PlayerDetailView: View {
             .presentationBackground(YTLiteColor.surfaceElevated)
         }
         .onChange(of: playback.isPlaying) { _, playing in
-            if playing, !playback.isBuffering { bumpOverlayAutoHide() }
+            if playing { bumpOverlayAutoHide() }
         }
-        .onChange(of: playback.isBuffering) { _, buffering in
-            if buffering {
-                hideTask?.cancel()
-                // ***
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    overlayVisible = false
+        .background {
+            PlayerBufferingWatcher { buffering in
+                if buffering {
+                    hideTask?.cancel()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        overlayVisible = false
+                    }
+                } else if overlayVisible {
+                    bumpOverlayAutoHide()
                 }
-            } else if overlayVisible {
-                bumpOverlayAutoHide()
-            }
-            // Keep the previous Related list while resolving; refresh only after open.
-            if !buffering {
-                scheduleRelatedLoadIfNeeded()
+                if !buffering {
+                    scheduleRelatedLoadIfNeeded()
+                }
             }
         }
         .onChange(of: playback.nowPlaying?.videoId) { _, _ in
@@ -815,14 +808,7 @@ struct PlayerDetailView: View {
                 RemoteImage(url: url, contentMode: .fit)
             }
 
-            if playback.isBuffering, playback.lastError == nil {
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .controlSize(.large)
-                    .tint(.white)
-                    .padding(20)
-                    .background(.black.opacity(0.45), in: Circle())
-            }
+            PlayerBufferingOverlay()
 
             // Always keep a dismiss control — buffering / auto-hide hide the full overlay.
             // Mac: dismiss sits at the window top-leading corner (see macDismissControl).
@@ -1953,6 +1939,37 @@ private struct OptionalHighPriorityDrag<G: Gesture>: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Spinner only. Buffering flips stay in this view.
+private struct PlayerBufferingOverlay: View {
+    @EnvironmentObject private var playback: PlaybackController
+
+    var body: some View {
+        if playback.isBuffering, playback.lastError == nil {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .controlSize(.large)
+                .tint(.white)
+                .padding(20)
+                .background(.black.opacity(0.45), in: Circle())
+        }
+    }
+}
+
+/// Forwards buffering edges without making the queue hash depend on them.
+private struct PlayerBufferingWatcher: View {
+    @EnvironmentObject private var playback: PlaybackController
+    let onChange: (Bool) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: playback.isBuffering, initial: false) { _, buffering in
+                onChange(buffering)
+            }
     }
 }
 

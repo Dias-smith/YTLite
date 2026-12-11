@@ -3,7 +3,6 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var appModel: AppModel
-    @EnvironmentObject private var playback: PlaybackController
     @ObservedObject private var vip = VipStore.shared
     @ObservedObject private var adConsentStatus = AdConsentStatus.shared
     @ObservedObject private var appBackground = AppBackgroundStore.shared
@@ -207,78 +206,7 @@ struct SettingsView: View {
                 Text(L("settings.content_region_footer"))
             }
 
-            Section {
-                Picker(selection: $playback.playbackSpeed) {
-                    ForEach(PlaybackSpeeds.options, id: \.self) { speed in
-                        Text(PlaybackSpeeds.formatLabel(speed)).tag(speed)
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        SettingsLeadingIcon(systemName: "gauge.with.dots.needle.67percent")
-                        Text(L("settings.speed"))
-                    }
-                }
-
-                Picker(selection: sleepTimerSelection) {
-                    Text(SleepTimerOptions.formatLabel(minutes: nil)).tag(Optional<Int>.none)
-                    ForEach(SleepTimerOptions.minutesOptions, id: \.self) { minutes in
-                        Text(SleepTimerOptions.formatLabel(minutes: minutes)).tag(Optional(minutes))
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        SettingsLeadingIcon(systemName: "moon.zzz.fill")
-                        Text(L("settings.sleep_timer"))
-                    }
-                }
-
-                if let remaining = playback.sleepTimerRemaining,
-                   playback.sleepTimerEndsAt != nil
-                {
-                    LabeledContent(L("settings.remaining"), value: SleepTimerOptions.formatRemaining(remaining))
-                }
-
-                #if !targetEnvironment(macCatalyst)
-                Toggle(isOn: $appModel.pictureInPictureEnabled) {
-                    HStack(spacing: 12) {
-                        SettingsLeadingIcon(systemName: "pip.enter")
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("settings.pip"))
-                                .font(YTLiteType.rowTitle)
-                                .foregroundStyle(YTLiteColor.onSurface)
-                            Text(L("settings.pip_subtitle"))
-                                .font(YTLiteType.meta)
-                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                        }
-                    }
-                }
-                .tint(YTLiteColor.accent)
-                #endif
-
-                Toggle(isOn: $playback.autoSkipOnFailure) {
-                    HStack(spacing: 12) {
-                        SettingsLeadingIcon(systemName: "forward.end.alt")
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("settings.auto_skip_on_failure"))
-                                .font(YTLiteType.rowTitle)
-                                .foregroundStyle(YTLiteColor.onSurface)
-                            Text(L("settings.auto_skip_on_failure_subtitle"))
-                                .font(YTLiteType.meta)
-                                .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                        }
-                    }
-                }
-                .tint(YTLiteColor.accent)
-            } header: {
-                Text(L("settings.playback"))
-            } footer: {
-                if playback.sleepTimerEndsAt != nil {
-                    Text(L("settings.sleep_footer_active"))
-                } else {
-                    Text(L("settings.sleep_footer_idle"))
-                }
-            }
+            SettingsPlaybackSection()
 
             #if targetEnvironment(macCatalyst)
             MacShortcutSettingsSection()
@@ -375,11 +303,103 @@ struct SettingsView: View {
         return short
     }
 
+}
+
+/// Speed, sleep timer, and failure skip. Buffering does not redraw the rest of Settings.
+private struct SettingsPlaybackSection: View {
+    @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var appModel: AppModel
+
+    var body: some View {
+        Section {
+            Picker(selection: $playback.playbackSpeed) {
+                ForEach(PlaybackSpeeds.options, id: \.self) { speed in
+                    Text(PlaybackSpeeds.formatLabel(speed)).tag(speed)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsLeadingIcon(systemName: "gauge.with.dots.needle.67percent")
+                    Text(L("settings.speed"))
+                }
+            }
+
+            Picker(selection: sleepTimerSelection) {
+                Text(SleepTimerOptions.formatLabel(minutes: nil)).tag(Optional<Int>.none)
+                ForEach(SleepTimerOptions.minutesOptions, id: \.self) { minutes in
+                    Text(SleepTimerOptions.formatLabel(minutes: minutes)).tag(Optional(minutes))
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsLeadingIcon(systemName: "moon.zzz.fill")
+                    Text(L("settings.sleep_timer"))
+                }
+            }
+
+            SleepTimerRemainingRow()
+
+            #if !targetEnvironment(macCatalyst)
+            Toggle(isOn: $appModel.pictureInPictureEnabled) {
+                HStack(spacing: 12) {
+                    SettingsLeadingIcon(systemName: "pip.enter")
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("settings.pip"))
+                            .font(YTLiteType.rowTitle)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                        Text(L("settings.pip_subtitle"))
+                            .font(YTLiteType.meta)
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    }
+                }
+            }
+            .tint(YTLiteColor.accent)
+            #endif
+
+            Toggle(isOn: $playback.autoSkipOnFailure) {
+                HStack(spacing: 12) {
+                    SettingsLeadingIcon(systemName: "forward.end.alt")
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("settings.auto_skip_on_failure"))
+                            .font(YTLiteType.rowTitle)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                        Text(L("settings.auto_skip_on_failure_subtitle"))
+                            .font(YTLiteType.meta)
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    }
+                }
+            }
+            .tint(YTLiteColor.accent)
+        } header: {
+            Text(L("settings.playback"))
+        } footer: {
+            if playback.sleepTimerEndsAt != nil {
+                Text(L("settings.sleep_footer_active"))
+            } else {
+                Text(L("settings.sleep_footer_idle"))
+            }
+        }
+    }
+
     private var sleepTimerSelection: Binding<Int?> {
         Binding(
             get: { playback.sleepTimerMinutes },
             set: { playback.setSleepTimer(minutes: $0) }
         )
+    }
+}
+
+/// Counts down from the progress clock so the rest of the playback section stays still.
+private struct SleepTimerRemainingRow: View {
+    @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var progress: PlaybackProgressModel
+
+    var body: some View {
+        let _ = progress.sleepTimerTick
+        if let endsAt = playback.sleepTimerEndsAt {
+            let remaining = max(0, endsAt.timeIntervalSinceNow)
+            LabeledContent(L("settings.remaining"), value: SleepTimerOptions.formatRemaining(remaining))
+        }
     }
 }
 

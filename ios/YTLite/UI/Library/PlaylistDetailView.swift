@@ -7,7 +7,7 @@ struct PlaylistDetailView: View {
     let playlist: LibraryPlaylist
     var onChange: () -> Void
 
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var playlistActions: PlaylistActionPresenter
     @Environment(\.libraryStore) private var store
@@ -36,6 +36,8 @@ struct PlaylistDetailView: View {
     /// Long-press arms drag handles. They stay off while the list is just scrolling.
     @State private var isReorderArmed = false
     @State private var scrollBridge = PlaylistDetailScrollBridge()
+    @State private var showsPause = false
+    @State private var playlistPlaybackActive = false
 
     init(playlist: LibraryPlaylist, onChange: @escaping () -> Void) {
         self.playlist = playlist
@@ -46,12 +48,6 @@ struct PlaylistDetailView: View {
     private var canEdit: Bool { cachedSystemType == nil }
     /// Handles appear after a long press, and go away when the drag ends or the user taps done.
     private var canReorder: Bool { isReorderArmed && !isSelectionMode && cachedTracks.count > 1 }
-
-    private var isThisPlaylistActive: Bool {
-        playback.sourcePlaylistId == cachedPlaylistId && !playback.queue.isEmpty
-    }
-
-    private var showPause: Bool { isThisPlaylistActive && playback.isPlaying }
 
     var body: some View {
         GeometryReader { geo in
@@ -68,8 +64,8 @@ struct PlaylistDetailView: View {
                     title: displayTitle,
                     stats: statsText,
                     canEdit: canEdit,
-                    showPause: showPause,
-                    playDisabled: cachedTracks.isEmpty && !isThisPlaylistActive,
+                    showPause: showsPause,
+                    playDisabled: cachedTracks.isEmpty && !playlistPlaybackActive,
                     onCover: { showPhotoPicker = true },
                     onRename: presentRename,
                     onPlay: playOrToggle,
@@ -80,8 +76,11 @@ struct PlaylistDetailView: View {
             .coordinateSpace(name: "playlistDetail")
         }
         .background(YTLiteColor.background)
-        .onPreferenceChange(PlaylistHeaderOffsetKey.self) { minY in
-            scrollBridge.noteListMinY(minY)
+        .background {
+            PlaylistPauseWatcher(playlistId: cachedPlaylistId) { active, pause in
+                if playlistPlaybackActive != active { playlistPlaybackActive = active }
+                if showsPause != pause { showsPause = pause }
+            }
         }
     }
 
@@ -110,14 +109,6 @@ struct PlaylistDetailView: View {
                                 .allowsHitTesting(canEdit)
                         }
                     }
-                    .background(
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: PlaylistHeaderOffsetKey.self,
-                                value: proxy.frame(in: .named("playlistDetail")).minY
-                            )
-                        }
-                    )
                     .accessibilityHidden(true)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(YTLiteColor.background)
@@ -438,14 +429,14 @@ struct PlaylistDetailView: View {
             .filter { selectedIds.contains($0.trackId) }
             .map(\.item)
         guard !items.isEmpty else { return }
-        MacSongCacheDownloads.start(items: items, libraryStore: store, playback: playback)
+        playbackCatalog.downloadToMac(items: items, libraryStore: store)
     }
     #endif
 
     private func playSelectedNext() {
         let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
         guard !items.isEmpty else { return }
-        playback.insertNext(items)
+        playbackCatalog.insertNext(items)
         trackActions.showToastAfterSheet(L("toast.playing_next"))
         exitSelectionMode()
     }
@@ -453,7 +444,7 @@ struct PlaylistDetailView: View {
     private func addSelectedToQueue() {
         let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
         guard !items.isEmpty else { return }
-        playback.appendToQueue(items)
+        playbackCatalog.appendToQueue(items)
         trackActions.showToastAfterSheet(L("toast.added_to_queue"))
         exitSelectionMode()
     }
@@ -485,7 +476,7 @@ struct PlaylistDetailView: View {
         let ids = Array(selectedIds)
         guard !ids.isEmpty else { return }
         store?.removeTracksFromLocalLibrary(trackIds: ids)
-        playback.removeFromQueue(videoIds: Set(ids))
+        playbackCatalog.removeFromQueue(videoIds: Set(ids))
         trackActions.showToast(L("toast.song_deleted"))
         trackActions.notifyListsChanged()
         onChange()
@@ -611,8 +602,8 @@ struct PlaylistDetailView: View {
     }
 
     private func playOrToggle() {
-        if isThisPlaylistActive {
-            playback.togglePlayPause()
+        if playlistPlaybackActive {
+            playbackCatalog.togglePlayPause()
             return
         }
         play(at: 0)
@@ -621,7 +612,7 @@ struct PlaylistDetailView: View {
     private func play(at index: Int) {
         let items = cachedTracks.map(\.item)
         guard !items.isEmpty else { return }
-        playback.play(
+        playbackCatalog.play(
             items: items,
             startAt: index,
             sourcePlaylistId: cachedPlaylistId
@@ -1209,10 +1200,28 @@ private final class PlaylistStickyChromeView: UIView {
     }
 }
 
-private struct PlaylistHeaderOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+/// Pause and “this playlist is playing” without subscribing the song list to buffering.
+private struct PlaylistPauseWatcher: View {
+    @EnvironmentObject private var playback: PlaybackController
+    let playlistId: String
+    let onChange: (_ active: Bool, _ showsPause: Bool) -> Void
+
+    private var isActive: Bool {
+        playback.sourcePlaylistId == playlistId && !playback.queue.isEmpty
+    }
+
+    private var showsPause: Bool { isActive && playback.isPlaying }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: isActive, initial: true) { _, _ in
+                onChange(isActive, showsPause)
+            }
+            .onChange(of: showsPause) { _, _ in
+                onChange(isActive, showsPause)
+            }
     }
 }
 
@@ -1223,20 +1232,11 @@ private final class PlaylistDetailScrollBridge {
     var onHeaderOffset: ((CGFloat) -> Void)?
     /// Distance from the full hero to the one-row header. Updated with the list width.
     var collapseDistance: CGFloat = 0
-    private var headerRestMinY: CGFloat?
 
     func setHeaderOffset(_ value: CGFloat) {
         guard abs(value - headerOffset) > 0.5 else { return }
         headerOffset = value
         onHeaderOffset?(value)
-    }
-
-    func noteListMinY(_ minY: CGFloat) {
-        if headerRestMinY == nil || minY > (headerRestMinY ?? minY) {
-            headerRestMinY = minY
-        }
-        let next = max(0, (headerRestMinY ?? minY) - minY)
-        setHeaderOffset(next)
     }
 
     /// +1 while the list is moving up (collapsing), −1 while it is moving down.

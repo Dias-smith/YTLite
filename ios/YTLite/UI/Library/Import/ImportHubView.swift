@@ -121,7 +121,7 @@ struct ImportHubView: View {
     var isTabRoot: Bool = false
 
     @EnvironmentObject private var trackActions: TrackActionPresenter
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @Environment(\.libraryStore) private var store
 
     @State private var importedCount: Int = 0
@@ -195,14 +195,14 @@ struct ImportHubView: View {
         .onChange(of: trackActions.listEpoch) { _, _ in reloadCount() }
         .onChange(of: showPhotosPicker) { _, presented in
             if presented {
-                resumePlaybackAfterPicker = playback.isPlaying
+                resumePlaybackAfterPicker = playbackCatalog.isPlaying
             } else if resumePlaybackAfterPicker, photoItems.isEmpty {
                 finishPickerPlaybackResume()
             }
         }
         .onChange(of: showFileImporter) { _, presented in
             if presented {
-                resumePlaybackAfterPicker = playback.isPlaying
+                resumePlaybackAfterPicker = playbackCatalog.isPlaying
             }
         }
         .fileImporter(
@@ -360,10 +360,10 @@ struct ImportHubView: View {
         switch source {
         case .local:
             preferICloudPicker = false
-            resumePlaybackAfterPicker = playback.isPlaying
+            resumePlaybackAfterPicker = playbackCatalog.isPlaying
             showFileImporter = true
         case .photos:
-            resumePlaybackAfterPicker = playback.isPlaying
+            resumePlaybackAfterPicker = playbackCatalog.isPlaying
             showPhotosPicker = true
         case .wifi:
             showWiFi = true
@@ -371,7 +371,7 @@ struct ImportHubView: View {
             showWebDAV = true
         case .icloud:
             preferICloudPicker = true
-            resumePlaybackAfterPicker = playback.isPlaying
+            resumePlaybackAfterPicker = playbackCatalog.isPlaying
             showFileImporter = true
         case .gdrive:
             showGDrive = true
@@ -390,7 +390,7 @@ struct ImportHubView: View {
         guard shouldResume else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 250_000_000)
-            playback.resumeAfterSystemPickerIfNeeded(wasPlaying: true)
+            playbackCatalog.resumeAfterSystemPicker()
         }
     }
 

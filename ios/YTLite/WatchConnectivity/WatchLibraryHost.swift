@@ -17,6 +17,7 @@ final class WatchLibraryHost {
     private var bridgeCancellables = Set<AnyCancellable>()
     private var didBindBridge = false
     private var lastPushed: WatchConnectivityProtocol.LibrarySnapshot?
+    private var snapshotTask: Task<Void, Never>?
 
     private init() {}
 
@@ -28,7 +29,7 @@ final class WatchLibraryHost {
         let previous = store.onMutate
         store.onMutate = { [weak self] in
             previous?()
-            self?.pushSnapshot(force: true)
+            self?.scheduleSnapshot()
         }
 
         bindBridgeIfNeeded()
@@ -281,11 +282,23 @@ final class WatchLibraryHost {
         }
     }
 
+    private func scheduleSnapshot() {
+        snapshotTask?.cancel()
+        snapshotTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            self.pushSnapshot(force: true)
+        }
+    }
+
     private func pushSnapshot(force: Bool = false) {
         guard WatchConnectivityBridge.shared.isWatchDeliveryAvailable else { return }
         guard let store else { return }
         let snapshot = makeSnapshot(from: store)
-        if !force, snapshot == lastPushed { return }
+        if snapshot == lastPushed {
+            _ = force
+            return
+        }
         lastPushed = snapshot
 
         do {

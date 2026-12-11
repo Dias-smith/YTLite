@@ -71,7 +71,6 @@ struct LibraryView: View {
 
     @State private var playlists: [LibraryPlaylist] = []
     @State private var libraryPath = NavigationPath()
-    @State private var history: [VideoItem] = []
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// Deduped songs from all playlists (+ history-only), Library → Songs tab.
@@ -1442,8 +1441,6 @@ struct LibraryView: View {
         switch filter {
         case .playlists:
             playlists = store?.allPlaylists() ?? []
-            let items = store?.historyVideos() ?? []
-            history = store?.filterNotInterested(items) ?? items
         case .songs:
             reloadSongs()
         case .channels:
@@ -1477,9 +1474,9 @@ struct LibraryView: View {
 
     private func orderedPlaylistItems() -> [PlaylistDisplayItem] {
         let mapped = playlists.map { PlaylistDisplayItem.playlist($0) }
-        let importedCount = store?.offlinePlaylistTracks().count ?? 0
+        let importedCount = store?.offlineSongCount() ?? 0
         let importedItem = PlaylistDisplayItem.imported(songCount: importedCount)
-        let historyItem = PlaylistDisplayItem.history(songCount: history.count)
+        let historyItem = PlaylistDisplayItem.history(songCount: store?.historySongCount() ?? 0)
         let all = mapped + [importedItem, historyItem]
 
         switch activeSort {

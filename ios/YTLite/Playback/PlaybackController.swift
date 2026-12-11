@@ -7,8 +7,12 @@ import UIKit
 @MainActor
 final class PlaybackController: ObservableObject {
     @Published private(set) var nowPlaying: NowPlayingItem?
-    @Published private(set) var queue: [VideoItem] = []
+    @Published private(set) var queue: [VideoItem] = [] {
+        didSet { refreshQueuePresentationToken(from: oldValue) }
+    }
     @Published private(set) var queueIndex: Int = 0
+    /// Changes when queue membership, order, or displayed titles change. Buffering does not.
+    private(set) var queuePresentationToken: Int = 0
     /// Playlist that loaded the current queue (Android `sourcePlaylistId`); nil for ad-hoc queues.
     @Published private(set) var sourcePlaylistId: String?
     @Published private(set) var shuffleEnabled: Bool = true
@@ -285,6 +289,24 @@ final class PlaybackController: ObservableObject {
 
     /// True when `nowPlaying` was restored but AVPlayer has not loaded a stream yet.
     var needsStreamResume: Bool { nowPlaying != nil && player == nil && !isBuffering }
+
+    private func refreshQueuePresentationToken(from previous: [VideoItem]) {
+        if previous.count != queue.count {
+            queuePresentationToken &+= 1
+            return
+        }
+        for (old, new) in zip(previous, queue) {
+            if old.videoId != new.videoId
+                || old.title != new.title
+                || old.channelName != new.channelName
+                || old.thumbnailURL != new.thumbnailURL
+                || old.durationText != new.durationText
+            {
+                queuePresentationToken &+= 1
+                return
+            }
+        }
+    }
 
     /// Snapshot for AppDebugKit `/state` (DEBUG regression).
     func debugStateSnapshot() -> [String: Any] {

@@ -38,7 +38,7 @@ enum ImportedListScope: Equatable {
 struct ImportedTracksListView: View {
     var scope: ImportedListScope = .offlineAll
 
-    @EnvironmentObject private var playback: PlaybackController
+    @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var store
@@ -413,7 +413,7 @@ struct ImportedTracksListView: View {
 
     private func play(at index: Int) {
         let items = filteredEntries.map(\.item)
-        playback.play(items: items, startAt: index, analyticsSource: "import")
+        playbackCatalog.play(items: items, startAt: index, analyticsSource: "import")
         playerPresentation.present()
     }
 
@@ -446,7 +446,7 @@ struct ImportedTracksListView: View {
     private func playSelectedNext() {
         let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
         guard !items.isEmpty else { return }
-        playback.insertNext(items)
+        playbackCatalog.insertNext(items)
         trackActions.showToastAfterSheet(L("toast.playing_next"))
         exitSelectionMode()
     }
@@ -454,7 +454,7 @@ struct ImportedTracksListView: View {
     private func addSelectedToQueue() {
         let items = entries.filter { selectedIds.contains($0.id) }.map(\.item)
         guard !items.isEmpty else { return }
-        playback.appendToQueue(items)
+        playbackCatalog.appendToQueue(items)
         trackActions.showToastAfterSheet(L("toast.added_to_queue"))
         exitSelectionMode()
     }

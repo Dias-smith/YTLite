@@ -49,16 +49,34 @@ enum PlaybackStorePolicy {
 }
 
 #if targetEnvironment(macCatalyst)
+/// One song's download ring. Other songs' progress does not publish this object.
+@MainActor
+final class MacCacheSongState: ObservableObject {
+    @Published private(set) var fraction: Double?
+    @Published private(set) var saved = false
+    @Published private(set) var queued = false
+    @Published private(set) var stalled = false
+
+    fileprivate func apply(fraction: Double?, saved: Bool, queued: Bool, stalled: Bool) {
+        if self.fraction != fraction { self.fraction = fraction }
+        if self.saved != saved { self.saved = saved }
+        if self.queued != queued { self.queued = queued }
+        if self.stalled != stalled { self.stalled = stalled }
+    }
+}
+
 /// Finished playback files, plus in-flight download fractions for the song-card control.
 @MainActor
 final class MacCachedMediaIndex: ObservableObject {
     static let shared = MacCachedMediaIndex()
 
     @Published private(set) var videoIds: Set<String> = []
-    /// 0...0.99 while a file is downloading. Removed when the file is saved or the download stops.
-    @Published private(set) var fractions: [String: Double] = [:]
-    /// Songs whose byte progress has been still for `stallAfter`. Published only when the set changes.
-    @Published private(set) var stalledVideoIds: Set<String> = []
+    /// 0...0.99 while a file is downloading. Readable by the phone-sync board. Not published.
+    private(set) var fractions: [String: Double] = [:]
+    /// Songs whose byte progress has been still for `stallAfter`.
+    private var stalledVideoIds: Set<String> = []
+    private var songStates: [String: MacCacheSongState] = [:]
+    private static let idleSong = MacCacheSongState()
     private var stallWatch: Task<Void, Never>?
     /// Bumped when a download starts or the user cancels, so a stale task cannot clear the next one.
     private var downloadGeneration: [String: UInt] = [:]
@@ -68,26 +86,49 @@ final class MacCachedMediaIndex: ObservableObject {
     /// No byte progress for this long means the ring can be tapped to cancel.
     static let stallAfter: TimeInterval = 8
 
+    func songState(videoId: String) -> MacCacheSongState {
+        if videoId.isEmpty { return Self.idleSong }
+        if let existing = songStates[videoId] { return existing }
+        let state = MacCacheSongState()
+        songStates[videoId] = state
+        publishSong(videoId)
+        return state
+    }
+
+    private func publishSong(_ videoId: String) {
+        songStates[videoId]?.apply(
+            fraction: fractions[videoId],
+            saved: videoIds.contains(videoId),
+            queued: held.contains(videoId),
+            stalled: stalledVideoIds.contains(videoId)
+        )
+    }
+
     /// Starts a visible download and returns the generation later progress updates must match.
     func beginDownload(videoId: String) -> UInt {
         let next = (downloadGeneration[videoId] ?? 0) &+ 1
         downloadGeneration[videoId] = next
         activityAt[videoId] = Date()
         held.remove(videoId)
-        guard !videoIds.contains(videoId) else { return next }
+        guard !videoIds.contains(videoId) else {
+            publishSong(videoId)
+            return next
+        }
         fractions[videoId] = 0
+        publishSong(videoId)
         ensureStallWatch()
         return next
     }
 
     func hold(videoId: String) {
         held.insert(videoId)
+        publishSong(videoId)
     }
 
     func releaseHold(videoId: String) {
         guard held.remove(videoId) != nil else { return }
         activityAt[videoId] = Date()
-        objectWillChange.send()
+        publishSong(videoId)
     }
 
     /// Waiting for a download slot. The row still shows the download button.
@@ -101,6 +142,7 @@ final class MacCachedMediaIndex: ObservableObject {
         held.remove(videoId)
         fractions.removeValue(forKey: videoId)
         dropStalled(videoId)
+        publishSong(videoId)
     }
 
     func isStalled(videoId: String, now: Date = Date()) -> Bool {
@@ -117,10 +159,13 @@ final class MacCachedMediaIndex: ObservableObject {
     func replace(_ ids: Set<String>) {
         let nextFractions = fractions.filter { !ids.contains($0.key) }
         guard ids != videoIds || nextFractions.count != fractions.count else { return }
+        let touched = videoIds.symmetricDifference(ids)
+            .union(Set(fractions.keys).subtracting(nextFractions.keys))
         videoIds = ids
         if nextFractions.count != fractions.count {
             fractions = nextFractions
         }
+        for id in touched { publishSong(id) }
     }
 
     /// Record files that just finished. Does not drop other ids still shown as saved.
@@ -128,17 +173,21 @@ final class MacCachedMediaIndex: ObservableObject {
         let merged = videoIds.union(ids)
         let nextFractions = fractions.filter { !merged.contains($0.key) }
         guard merged != videoIds || nextFractions.count != fractions.count else { return }
+        let touched = videoIds.symmetricDifference(merged)
+            .union(Set(fractions.keys).subtracting(nextFractions.keys))
         videoIds = merged
         if nextFractions.count != fractions.count {
             fractions = nextFractions
         }
+        for id in touched { publishSong(id) }
     }
 
     func removeAll() {
+        let touched = Set(songStates.keys)
         videoIds = []
-        if !fractions.isEmpty {
-            fractions = [:]
-        }
+        fractions = [:]
+        stalledVideoIds = []
+        for id in touched { publishSong(id) }
     }
 
     func setFraction(videoId: String, _ value: Double, generation: UInt? = nil) {
@@ -149,6 +198,7 @@ final class MacCachedMediaIndex: ObservableObject {
         let clamped = min(0.99, max(0, value))
         if let current = fractions[videoId], abs(current - clamped) < 0.005 { return }
         fractions[videoId] = clamped
+        publishSong(videoId)
         ensureStallWatch()
     }
 
@@ -158,13 +208,12 @@ final class MacCachedMediaIndex: ObservableObject {
         guard fractions[videoId] != nil else { return }
         fractions.removeValue(forKey: videoId)
         dropStalled(videoId)
+        publishSong(videoId)
     }
 
     private func dropStalled(_ videoId: String) {
-        guard stalledVideoIds.contains(videoId) else { return }
-        var next = stalledVideoIds
-        next.remove(videoId)
-        stalledVideoIds = next
+        guard stalledVideoIds.remove(videoId) != nil else { return }
+        publishSong(videoId)
     }
 
     private func ensureStallWatch() {
@@ -191,7 +240,9 @@ final class MacCachedMediaIndex: ObservableObject {
             next.insert(videoId)
         }
         guard next != stalledVideoIds else { return }
+        let changed = stalledVideoIds.symmetricDifference(next)
         stalledVideoIds = next
+        for id in changed { publishSong(id) }
     }
 }
 

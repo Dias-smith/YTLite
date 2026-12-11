@@ -26,6 +26,8 @@ final class LibraryStore {
     private var cachedMetadata: [UserTrackMetadata]?
     private var cachedSavedSongCount: Int?
     private var cachedSongsBySort: [LibrarySongSort: [VideoItem]] = [:]
+    private var cachedHistorySongCount: Int?
+    private var cachedOfflineSongCount: Int?
     /// Video ids that have a local audio file, including Mac-cache sidecars keyed by the remote id.
     private var cachedLocalAudioIds: Set<String>?
     /// Bumps only when a local audio file is added or removed.
@@ -37,6 +39,7 @@ final class LibraryStore {
 
     private func noteHistoryChanged() {
         historyEpoch &+= 1
+        cachedHistorySongCount = nil
     }
 
     init(
@@ -60,6 +63,9 @@ final class LibraryStore {
         }
         ownerKey = key
         invalidateLibraryCaches()
+        noteSongListChanged()
+        cachedHistorySongCount = nil
+        cachedOfflineSongCount = nil
         ensureSystemPlaylists()
         restoreAccountLibraryCacheIfNeeded()
         trimHistoryIfNeeded()
@@ -204,6 +210,9 @@ final class LibraryStore {
         _ = deduplicateCustomPlaylists(for: userKey)
         trimHistoryIfNeeded(persist: false)
         invalidateLibraryCaches()
+        noteSongListChanged()
+        cachedHistorySongCount = nil
+        cachedOfflineSongCount = nil
         try? modelContext.save()
         SyncProbe.logTrace("store.merge.end", "ms=\(SyncProbe.ms(since: t0))")
     }
@@ -425,6 +434,7 @@ final class LibraryStore {
             // Stream resolve / sync often falls back to title == videoId; never wipe a real title.
             if TrackTitle.shouldReplace(existing: existing.title, with: item.title, videoId: trackId) {
                 existing.setCatalogueTitle(item.title)
+                noteSongListChanged()
             } else {
                 existing.titleIsPlaceholder = TrackTitle.isPlaceholder(existing.title, videoId: trackId)
             }
@@ -434,12 +444,15 @@ final class LibraryStore {
             }
             if let thumb, shouldReplaceThumbnail(existing.thumbnailHigh, with: thumb) {
                 existing.thumbnailHigh = thumb
+                noteSongListChanged()
             }
-            if resolvedDuration > 0 {
+            if resolvedDuration > 0, existing.durationSeconds != resolvedDuration {
                 existing.durationSeconds = resolvedDuration
                 existing.durationText = durationText
-            } else if let durationText {
+                noteSongListChanged()
+            } else if let durationText, existing.durationText != durationText {
                 existing.durationText = durationText
+                noteSongListChanged()
             }
             existing.updatedAt = .now
             return existing
@@ -454,6 +467,7 @@ final class LibraryStore {
         )
         modelContext.insert(track)
         noteTrackInserted(track)
+        noteSongListChanged()
         return track
     }
 
@@ -476,6 +490,7 @@ final class LibraryStore {
         if let existing = try? modelContext.fetch(descriptor).first {
             if TrackTitle.shouldReplace(existing: existing.title, with: track.title, videoId: trackId) {
                 existing.setCatalogueTitle(track.title)
+                noteSongListChanged()
             } else {
                 existing.titleIsPlaceholder = TrackTitle.isPlaceholder(existing.title, videoId: trackId)
             }
@@ -483,7 +498,10 @@ final class LibraryStore {
             if let text = track.durationText { existing.durationText = text }
             if let v = track.thumbnailLow { existing.thumbnailLow = v }
             if let v = track.thumbnailMedium { existing.thumbnailMedium = v }
-            if let v = track.thumbnailHigh { existing.thumbnailHigh = v }
+            if let v = track.thumbnailHigh, shouldReplaceThumbnail(existing.thumbnailHigh, with: v) {
+                existing.thumbnailHigh = v
+                noteSongListChanged()
+            }
             if track.viewCount > 0 { existing.viewCount = track.viewCount }
             if let v = track.viewCountText { existing.viewCountText = v }
             if let v = track.publishedText { existing.publishedText = v }
@@ -495,6 +513,7 @@ final class LibraryStore {
         track.titleIsPlaceholder = TrackTitle.isPlaceholder(track.title, videoId: track.trackId)
         modelContext.insert(track)
         noteTrackInserted(track)
+        noteSongListChanged()
         return track
     }
 
@@ -953,6 +972,7 @@ final class LibraryStore {
             noteLocalAudioChanged()
             discardEntriesPointingAtMissingTracks()
         }
+        noteSongListChanged()
         save()
         for (playlistId, removedIds) in removedByPlaylist {
             onTracksRemovedFromPlaylist?(playlistId, removedIds)
@@ -1074,6 +1094,7 @@ final class LibraryStore {
            let entry = fav.entries.first(where: { $0.track?.persistentModelID == live.persistentModelID }) {
             modelContext.delete(entry)
             AppAnalytics.libraryRemove(action: "like")
+            noteSongListChanged()
         } else {
             let track = upsertTrack(from: item)
             let entry = LibraryPlaylistEntry(position: fav.entries.count, track: track)
@@ -1082,6 +1103,7 @@ final class LibraryStore {
             fav.isSynced = false
             ReviewPromptCoordinator.shared.recordPositiveAction()
             AppAnalytics.libraryAdd(action: "like")
+            noteSongListChanged()
         }
         save()
     }
@@ -1133,6 +1155,7 @@ final class LibraryStore {
             isSynced: !markDirty
         )
         target.entries.append(entry)
+        noteSongListChanged()
         if markDirty {
             target.updatedAt = .now
             target.isSynced = false
@@ -1187,6 +1210,7 @@ final class LibraryStore {
                 existing.firstSuccessfulPlayAt = now
             }
             existing.isSynced = false
+            noteSongListChanged(sorts: [.recentActivity])
         } else {
             modelContext.insert(
                 UserTrackLastPlayed(
@@ -1198,6 +1222,7 @@ final class LibraryStore {
                     isSynced: false
                 )
             )
+            noteSongListChanged()
         }
         trimHistoryIfNeeded(persist: false)
         save()
@@ -1410,6 +1435,7 @@ final class LibraryStore {
                 modelContext.delete(row)
             }
         }
+        noteSongListChanged()
         save()
         noteHistoryChanged()
     }
@@ -1425,6 +1451,7 @@ final class LibraryStore {
         }
         playlist.updatedAt = .now
         playlist.isSynced = false
+        noteSongListChanged()
         save()
         AppAnalytics.libraryRemove(action: "save")
         onTracksRemovedFromPlaylist?(playlistId, [trackId])
@@ -1460,10 +1487,12 @@ final class LibraryStore {
         descriptor.fetchLimit = 1
         if let existing = try? modelContext.fetch(descriptor).first {
             modelContext.delete(existing)
+            cachedHistorySongCount = nil
             save()
             return false
         }
         modelContext.insert(NotInterestedItem(ownerKey: key, videoId: videoId))
+        cachedHistorySongCount = nil
         save()
         return true
     }
@@ -1476,6 +1505,7 @@ final class LibraryStore {
         descriptor.fetchLimit = 1
         if let existing = try? modelContext.fetch(descriptor).first {
             modelContext.delete(existing)
+            cachedHistorySongCount = nil
             save()
         }
     }
@@ -1517,6 +1547,7 @@ final class LibraryStore {
                 isSynced: false
             )
         )
+        noteSongListChanged()
         save()
     }
 
@@ -1588,7 +1619,34 @@ final class LibraryStore {
         pruneDeletedLiveTracks()
         cachedMetadata = nil
         cachedSavedSongCount = nil
-        cachedSongsBySort.removeAll()
+    }
+
+    /// Drop assembled song lists after membership, titles, or covers change.
+    private func noteSongListChanged(sorts: Set<LibrarySongSort>? = nil) {
+        if let sorts {
+            for sort in sorts {
+                cachedSongsBySort[sort] = nil
+            }
+        } else {
+            cachedSongsBySort.removeAll()
+        }
+    }
+
+    func historySongCount() -> Int {
+        if let cachedHistorySongCount { return cachedHistorySongCount }
+        let blocked = notInterestedVideoIds()
+        let count = lastPlayed(limit: Self.historyLimit).reduce(into: 0) { total, row in
+            if !blocked.contains(row.trackId) { total += 1 }
+        }
+        cachedHistorySongCount = count
+        return count
+    }
+
+    func offlineSongCount() -> Int {
+        if let cachedOfflineSongCount { return cachedOfflineSongCount }
+        let count = offlinePlaylistTracks().count
+        cachedOfflineSongCount = count
+        return count
     }
 
     private func noteTrackInserted(_ track: LibraryTrack) {
@@ -1736,7 +1794,9 @@ final class LibraryStore {
             }
             playlist.updatedAt = .now
             playlist.isSynced = true
+            noteSongListChanged()
             saveLocalOnly()
+            noteLocalAudioChanged()
         }
         if changed || sizesChanged {
             onOfflinePlaylistChanged?()
@@ -1765,6 +1825,7 @@ final class LibraryStore {
             }
         }
         if changed {
+            noteSongListChanged()
             saveLocalOnly()
         }
     }
@@ -1777,6 +1838,7 @@ final class LibraryStore {
         track.thumbnailHigh = nil
         track.updatedAt = .now
         PlaybackCachedCover.invalidateCoverLookup(videoId: trackId)
+        noteSongListChanged()
     }
 
     #if targetEnvironment(macCatalyst)
@@ -1854,6 +1916,7 @@ final class LibraryStore {
     /// Drops the offline-file lookup. The next subtitle read rebuilds it once.
     func noteLocalAudioChanged() {
         cachedLocalAudioIds = nil
+        cachedOfflineSongCount = nil
         localAudioEpoch &+= 1
     }
 
@@ -2002,6 +2065,7 @@ final class LibraryStore {
             discardEntriesPointingAtMissingTracks()
         }
         LocalMediaStore.shared.remove(trackId: trackId)
+        noteSongListChanged()
         saveLocalOnly()
         noteLocalAudioChanged()
     }
@@ -2243,6 +2307,7 @@ final class LibraryStore {
             if seconds > 0 { track.durationSeconds = seconds }
         }
         track.updatedAt = .now
+        noteSongListChanged()
         return true
     }
 

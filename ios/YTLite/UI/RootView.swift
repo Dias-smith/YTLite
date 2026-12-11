@@ -295,6 +295,16 @@ final class PlaybackCatalog {
     func cycleRepeatMode() { _ = controller?.cycleRepeatMode() }
     func playQueueIndex(_ index: Int) { controller?.playQueueIndex(index) }
 
+    func removeFromQueue(videoIds: Set<String>) {
+        controller?.removeFromQueue(videoIds: videoIds)
+    }
+
+    var isPlaying: Bool { controller?.isPlaying == true }
+
+    func resumeAfterSystemPicker() {
+        controller?.resumeAfterSystemPickerIfNeeded(wasPlaying: true)
+    }
+
     #if targetEnvironment(macCatalyst)
     func downloadToMac(items: [VideoItem], libraryStore: LibraryStore?) {
         guard let controller else { return }

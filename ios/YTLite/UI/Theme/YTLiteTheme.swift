@@ -296,8 +296,25 @@ private struct MacSongCacheButtonGate: View {
     var side: CGFloat
     var iconPointSize: CGFloat
     var labeled: Bool
-    @ObservedObject private var cache = MacCachedMediaIndex.shared
+    @ObservedObject private var song: MacCacheSongState
     @Environment(\.libraryStore) private var libraryStore
+
+    init(
+        videoId: String,
+        thumbnailURL: URL?,
+        isLive: Bool,
+        side: CGFloat,
+        iconPointSize: CGFloat,
+        labeled: Bool
+    ) {
+        self.videoId = videoId
+        self.thumbnailURL = thumbnailURL
+        self.isLive = isLive
+        self.side = side
+        self.iconPointSize = iconPointSize
+        self.labeled = labeled
+        _song = ObservedObject(wrappedValue: MacCachedMediaIndex.shared.songState(videoId: videoId))
+    }
 
     var body: some View {
         EquatableView(content: MacSongCacheButtonFace(
@@ -307,10 +324,10 @@ private struct MacSongCacheButtonGate: View {
             side: side,
             iconPointSize: iconPointSize,
             labeled: labeled,
-            fraction: cache.fractions[videoId],
-            savedInIndex: cache.videoIds.contains(videoId),
-            queued: cache.isQueued(videoId: videoId),
-            stalled: cache.stalledVideoIds.contains(videoId),
+            fraction: song.fraction,
+            savedInIndex: song.saved,
+            queued: song.queued,
+            stalled: song.stalled,
             localAudioEpoch: libraryStore?.localAudioEpoch ?? 0
         ))
     }
@@ -558,12 +575,29 @@ private struct MacCachedSubtitleLine: View {
     var fillsWidth: Bool
 
     @Environment(\.libraryStore) private var libraryStore
-    @ObservedObject private var cachedMedia = MacCachedMediaIndex.shared
+    @ObservedObject private var song: MacCacheSongState
+
+    init(
+        videoId: String,
+        text: String,
+        font: Font,
+        color: Color,
+        lineLimit: Int,
+        fillsWidth: Bool
+    ) {
+        self.videoId = videoId
+        self.text = text
+        self.font = font
+        self.color = color
+        self.lineLimit = lineLimit
+        self.fillsWidth = fillsWidth
+        _song = ObservedObject(wrappedValue: MacCachedMediaIndex.shared.songState(videoId: videoId))
+    }
 
     var body: some View {
         let _ = libraryStore?.localAudioEpoch
-        let cached = cachedMedia.videoIds.contains(videoId)
         let offline = libraryStore?.hasLocalAudioFile(videoId: videoId) == true
+        let cached = song.saved
         EquatableView(content: SongSubtitleBody(
             showsAirplane: cached || offline,
             text: text,
