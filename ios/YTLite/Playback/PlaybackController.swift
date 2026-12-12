@@ -237,8 +237,10 @@ final class PlaybackController: ObservableObject {
     /// Set once the current song has passed the Mac save threshold, or is already a local file.
     private var playbackStoreThresholdMet = false
     #endif
-    /// Caps auto-skip loops when every track in the queue fails.
+    /// How many songs in a row failed with `consecutiveAutoSkipError`.
     private var consecutiveAutoSkipFailures = 0
+    /// Error kind of the current auto-skip streak. A different kind starts over.
+    private var consecutiveAutoSkipError: String?
     /// User-visible resolve failures per video. The second one skips.
     private var resolveFailureCounts: [String: Int] = [:]
     /// Login-required failure happened; ask after the song now playing finishes.
@@ -435,6 +437,7 @@ final class PlaybackController: ObservableObject {
         }
 
         analyticsPlaySource = analyticsSource
+        resetAutoSkipStreak()
         self.sourcePlaylistId = sourcePlaylistId
         originalOrder = items
         PlaybackPreparer.shared.clear()
@@ -481,6 +484,7 @@ final class PlaybackController: ObservableObject {
         }
         let fromId = nowPlaying?.videoId ?? ""
         AppAnalytics.playSkip(fromId: fromId, toId: item.videoId, reason: "queue")
+        resetAutoSkipStreak()
         analyticsPlaySource = "queue"
         queueIndex = target
         pendingSeekSeconds = 0
@@ -522,6 +526,9 @@ final class PlaybackController: ObservableObject {
     func playNext(reason: String = "next") {
         guard !queue.isEmpty else { return }
         let fromId = nowPlaying?.videoId ?? ""
+        if reason != "auto_fail" {
+            resetAutoSkipStreak()
+        }
         if queueIndex + 1 < queue.count {
             queueIndex += 1
             let toId = queue[queueIndex].videoId
@@ -532,7 +539,8 @@ final class PlaybackController: ObservableObject {
             playCurrentQueueItem()
             return
         }
-        if repeatMode == .all {
+        // Automatic skips stop on the last song. Manual next can still loop.
+        if repeatMode == .all, reason != "auto_fail" {
             queueIndex = 0
             let toId = queue[queueIndex].videoId
             AppAnalytics.playSkip(fromId: fromId, toId: toId, reason: reason)
@@ -544,17 +552,24 @@ final class PlaybackController: ObservableObject {
     }
 
     /// Auto-advance after a terminal play failure. Cancels any in-flight resolve first.
+    /// Stops on the last song, and after three songs fail with the same error.
     @discardableResult
-    private func tryAutoSkipOnFailure(failedVideoId: String?) -> Bool {
+    private func tryAutoSkipOnFailure(failedVideoId: String?, errorKind: String) -> Bool {
         guard autoSkipOnFailure else { return false }
-        guard hasNextInQueue else { return false }
+        guard queueIndex + 1 < queue.count else { return false }
 
-        consecutiveAutoSkipFailures += 1
-        if consecutiveAutoSkipFailures > max(queue.count, 1) {
+        let kind = errorKind.isEmpty ? "playback_failed" : errorKind
+        if consecutiveAutoSkipError == kind {
+            consecutiveAutoSkipFailures += 1
+        } else {
+            consecutiveAutoSkipError = kind
+            consecutiveAutoSkipFailures = 1
+        }
+        if consecutiveAutoSkipFailures >= 3 {
             PlayProbe.log(
                 "play.auto_skip_on_fail.halt",
                 videoId: failedVideoId,
-                "streak=\(consecutiveAutoSkipFailures) queue=\(queue.count)"
+                "streak=\(consecutiveAutoSkipFailures) kind=\(kind) queue=\(queue.count)"
             )
             return false
         }
@@ -573,7 +588,7 @@ final class PlaybackController: ObservableObject {
         PlayProbe.log(
             "play.auto_skip_on_fail",
             videoId: failedVideoId,
-            "streak=\(consecutiveAutoSkipFailures)"
+            "streak=\(consecutiveAutoSkipFailures) kind=\(kind)"
         )
         lastError = nil
         needsLoginForPlayback = false
@@ -590,7 +605,7 @@ final class PlaybackController: ObservableObject {
         if autoSkipOnFailure, hasNextInQueue {
             loginPromptAfterSongEnds = true
             showPlaybackNotice(reason)
-            if tryAutoSkipOnFailure(failedVideoId: videoId) {
+            if tryAutoSkipOnFailure(failedVideoId: videoId, errorKind: "login_required") {
                 return
             }
             loginPromptAfterSongEnds = false
@@ -645,6 +660,7 @@ final class PlaybackController: ObservableObject {
     /// Manual skip to the previous queue item (does not restart the current track).
     func playPrevious() {
         guard !queue.isEmpty else { return }
+        resetAutoSkipStreak()
         let fromId = nowPlaying?.videoId ?? ""
         if queueIndex > 0 {
             queueIndex -= 1
@@ -1458,7 +1474,10 @@ final class PlaybackController: ObservableObject {
                 let attempts = (resolveFailureCounts[expectedVideoId] ?? 0) + 1
                 resolveFailureCounts[expectedVideoId] = attempts
                 let reason = lastError ?? L("player.error.resolve_failed")
-                if attempts >= 2, tryAutoSkipOnFailure(failedVideoId: expectedVideoId) {
+                if attempts >= 2, tryAutoSkipOnFailure(
+                    failedVideoId: expectedVideoId,
+                    errorKind: Self.resolveErrorCode(error)
+                ) {
                     showPlaybackNotice(Lf("playback.skipped_reason", reason))
                     return
                 }
@@ -1536,6 +1555,20 @@ final class PlaybackController: ObservableObject {
             return L("player.error.resolve_failed")
         }
         return L("player.error.resolve_failed")
+    }
+
+    private func resetAutoSkipStreak() {
+        consecutiveAutoSkipFailures = 0
+        consecutiveAutoSkipError = nil
+    }
+
+    /// Groups failures so three songs with the same cause stop auto-skip.
+    private static func autoSkipErrorKind(_ message: String) -> String {
+        let lower = message.lowercased()
+        if isLoginRequiredMessage(lower) { return "login_required" }
+        if lower.contains("timed out") || lower.contains("timeout") { return "timeout" }
+        if lower.contains("unplayable") { return "unplayable" }
+        return "playback_failed"
     }
 
     private static func resolveErrorCode(_ error: Error) -> String {
@@ -2741,7 +2774,10 @@ final class PlaybackController: ObservableObject {
                         error: err,
                         retried: self.streamOpenReresolveUsed || self.streamTimeoutReresolveUsed || self.preparePlaybackRetryUsed
                     )
-                    if self.tryAutoSkipOnFailure(failedVideoId: videoId) {
+                    if self.tryAutoSkipOnFailure(
+                        failedVideoId: videoId,
+                        errorKind: Self.autoSkipErrorKind(err)
+                    ) {
                         return
                     }
                     self.refreshRemoteCommandEnabled()
@@ -2790,7 +2826,10 @@ final class PlaybackController: ObservableObject {
                 self.isPlaying = false
                 self.syncPausedState()
                 self.lastError = err
-                if self.tryAutoSkipOnFailure(failedVideoId: videoId) {
+                if self.tryAutoSkipOnFailure(
+                    failedVideoId: videoId,
+                    errorKind: Self.autoSkipErrorKind(err)
+                ) {
                     return
                 }
                 self.refreshRemoteCommandEnabled()
@@ -3447,7 +3486,7 @@ final class PlaybackController: ObservableObject {
         #if !targetEnvironment(macCatalyst)
         coldStartHoldSong = false
         #endif
-        consecutiveAutoSkipFailures = 0
+        resetAutoSkipStreak()
         guard let playing = nowPlaying else { return }
 
         let openMs = probeStreamElapsedMs()
