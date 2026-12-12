@@ -914,8 +914,9 @@ struct FeatureIntroSheet: View {
                 .disabled(isLastPage)
                 .accessibilityHidden(isLastPage)
             }
-            .padding(.horizontal, YTLiteLayout.screenPadding)
-            .padding(.top, YTLiteLayout.stackDefault)
+            .padding(.leading, YTLiteLayout.screenPadding)
+            .padding(.trailing, YTLiteLayout.screenPadding * 2)
+            .padding(.top, YTLiteLayout.screenPadding + YTLiteLayout.stackDefault)
 
             TabView(selection: $pageIndex) {
                 ForEach(pages) { page in
