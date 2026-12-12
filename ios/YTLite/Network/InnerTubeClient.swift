@@ -1213,14 +1213,20 @@ enum InnerTubeClient {
         return titles
     }
 
+    /// One disk bucket per content locale. Refreshed on the first Search open of each local day.
     private actor HotKeywordsCache {
         static let shared = HotKeywordsCache()
-        private let ttl: TimeInterval = 3 * 60 * 60
+        private let defaultsKey = "search.hotKeywords.daily.v1"
         private var buckets: [String: Bucket] = [:]
+        private var didLoadDisk = false
 
-        private struct Bucket {
+        private struct Bucket: Codable {
             var keywords: [String]
-            var fetchedAt: Date
+            var day: String
+        }
+
+        private struct DiskStore: Codable {
+            var buckets: [String: Bucket]
         }
 
         private var localeKey: String {
@@ -1229,21 +1235,48 @@ enum InnerTubeClient {
 
         func invalidate() {
             buckets.removeAll()
+            didLoadDisk = false
         }
 
         func keywords(limit: Int) async -> [String] {
+            loadDiskIfNeeded()
             let key = localeKey
-            if let bucket = buckets[key],
-               Date().timeIntervalSince(bucket.fetchedAt) < ttl,
-               !bucket.keywords.isEmpty
-            {
+            let today = Self.todayStamp()
+            if let bucket = buckets[key], bucket.day == today, !bucket.keywords.isEmpty {
                 return Array(bucket.keywords.prefix(limit))
             }
+            let stale = buckets[key]?.keywords ?? []
             let derived = await InnerTubeClient.fetchCatalogMostPopularMusicTitles(limit: limit)
             if !derived.isEmpty {
-                buckets[key] = Bucket(keywords: derived, fetchedAt: Date())
+                buckets[key] = Bucket(keywords: derived, day: today)
+                saveDisk()
+                return Array(derived.prefix(limit))
             }
-            return derived
+            return Array(stale.prefix(limit))
+        }
+
+        private func loadDiskIfNeeded() {
+            guard !didLoadDisk else { return }
+            didLoadDisk = true
+            guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+                  let store = try? JSONDecoder().decode(DiskStore.self, from: data)
+            else { return }
+            buckets = store.buckets
+        }
+
+        private func saveDisk() {
+            let store = DiskStore(buckets: buckets)
+            guard let data = try? JSONEncoder().encode(store) else { return }
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+
+        private static func todayStamp() -> String {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar.current
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = .current
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter.string(from: Date())
         }
     }
 

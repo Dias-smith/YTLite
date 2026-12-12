@@ -58,7 +58,7 @@ final class SearchViewModel: ObservableObject {
     }
 
     func loadHotKeywordsIfNeeded() {
-        guard hotKeywords.isEmpty, hotKeywordsTask == nil else { return }
+        guard hotKeywordsTask == nil else { return }
         reloadHotKeywords()
     }
 
@@ -96,7 +96,9 @@ final class SearchViewModel: ObservableObject {
         hotKeywordsTask = Task {
             let keywords = await InnerTubeClient.fetchHotKeywords()
             guard !Task.isCancelled else { return }
-            hotKeywords = keywords
+            if keywords != hotKeywords {
+                hotKeywords = keywords
+            }
             hotKeywordsTask = nil
         }
     }
