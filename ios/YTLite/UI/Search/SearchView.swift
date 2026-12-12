@@ -655,6 +655,9 @@ struct SearchView: View {
                                 onFill: {
                                     viewModel.fillQuery(q)
                                     searchFocused = true
+                                },
+                                onDelete: {
+                                    memory.removeQuery(q)
                                 }
                             )
                         }
@@ -691,6 +694,7 @@ private struct SearchHistoryRow: View {
     let query: String
     var onSearch: () -> Void
     var onFill: () -> Void
+    var onDelete: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -719,6 +723,16 @@ private struct SearchHistoryRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L("search.fill"))
+
+            Button(action: onDelete) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("common.delete"))
         }
         .padding(.horizontal, YTLiteLayout.screenPadding)
         .padding(.vertical, 5)
