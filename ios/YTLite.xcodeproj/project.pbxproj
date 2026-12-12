@@ -54,7 +54,7 @@
 		261B27E5E75695DC3EFD085F /* AdConsentManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42FC3949402F83619C537A0F /* AdConsentManager.swift */; };
 		28508AAD817485CF23DB8C7C /* ImportTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9594CDFC180E4C6BB50C3231 /* ImportTabView.swift */; };
 		29C4E644D8284B0B515AE530 /* PlaylistActionPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCF093D73F22FDA34058B5CC /* PlaylistActionPresenter.swift */; };
-		2B3B25D39EB8485F2E811E14 /* YTLite Watch App.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 5BD940F58CB5E24CE6D14334 /* YTLite Watch App.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		2B3B25D39EB8485F2E811E14 /* MixtubeWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 5BD940F58CB5E24CE6D14334 /* MixtubeWatch.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		2B6232DDF2A8963B88B651A2 /* ReviewPromptSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA984090A0483D4EDE4D797D /* ReviewPromptSheet.swift */; };
 		2CE6EDAB2E4409FFBDA45CED /* BaiduPanImportClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE9C293AD6BB0D2D32F376EE /* BaiduPanImportClient.swift */; };
 		2D07C0163794B8207E90E485 /* AppDebugActionRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B55C886627AC848E97298C4 /* AppDebugActionRegistry.swift */; };
@@ -370,7 +370,7 @@
 			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
 			dstSubfolderSpec = 16;
 			files = (
-				2B3B25D39EB8485F2E811E14 /* YTLite Watch App.app in Embed Watch Content */,
+				2B3B25D39EB8485F2E811E14 /* MixtubeWatch.app in Embed Watch Content */,
 			);
 			name = "Embed Watch Content";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -450,7 +450,7 @@
 		5A11CDF83668D8A9A2C3E19C /* PhoneNowPlayingWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNowPlayingWidget.swift; sourceTree = "<group>"; };
 		5A76E914564581D50AA61C93 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		5AFE9EE0EA45B07E50D60070 /* AppBackgroundSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBackgroundSettingsView.swift; sourceTree = "<group>"; };
-		5BD940F58CB5E24CE6D14334 /* YTLite Watch App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "YTLite Watch App.app"; path = MixtubeWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5BD940F58CB5E24CE6D14334 /* MixtubeWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MixtubeWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5CC3E87622C393A7C74ACF92 /* PlaybackSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSessionStore.swift; sourceTree = "<group>"; };
 		5E2C45DEAA65E1A67289B7E1 /* WatchTrackRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTrackRow.swift; sourceTree = "<group>"; };
 		5F60984D6226BFEC61765B98 /* StreamResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamResolver.swift; sourceTree = "<group>"; };
@@ -1008,7 +1008,7 @@
 			isa = PBXGroup;
 			children = (
 				77156C2C7719683A752F4F13 /* Mixtube.app */,
-				5BD940F58CB5E24CE6D14334 /* YTLite Watch App.app */,
+				5BD940F58CB5E24CE6D14334 /* MixtubeWatch.app */,
 				D8F0AB006C1A1E4E72F38358 /* YTLite Watch Widget.appex */,
 				751771CAED218117BBD90823 /* YTLite Widget.appex */,
 				44EBD8B1BFEA37CB163553EB /* Mixtube.app */,
@@ -1151,7 +1151,7 @@
 			packageProductDependencies = (
 			);
 			productName = "YTLite Watch App";
-			productReference = 5BD940F58CB5E24CE6D14334 /* YTLite Watch App.app */;
+			productReference = 5BD940F58CB5E24CE6D14334 /* MixtubeWatch.app */;
 			productType = "com.apple.product-type.application";
 		};
 		5B2BFAB53360AA6D1D9EFF71 /* YTLite Widget */ = {
@@ -1266,7 +1266,6 @@
 						ProvisioningStyle = Automatic;
 					};
 					E5A6BFBC1A4F74FC530383E8 = {
-						DevelopmentTeam = 8S748AQ4H7;
 						ProvisioningStyle = Automatic;
 					};
 					FCAD07F297392AC0DC2CE9D3 = {
@@ -1747,6 +1746,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = YTLiteWatch/YTLiteWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 8S748AQ4H7;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_PREVIEWS = NO;
@@ -1755,6 +1755,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Mixtube;
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.ytlite.player;
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
+				MARKETING_VERSION = 1.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player.watchkitapp;
 				PRODUCT_MODULE_NAME = YTLiteWatch;
 				PRODUCT_NAME = MixtubeWatch;
@@ -1892,7 +1893,7 @@
 				CODE_SIGN_ENTITLEMENTS = YTLiteMac/YTLiteMac.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 1;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_LANGUAGE = en;
 				DEVELOPMENT_TEAM = 8S748AQ4H7;
@@ -1904,7 +1905,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.0;
+				MARKETING_VERSION = 1.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player.mac;
 				PRODUCT_MODULE_NAME = YTLiteMac;
 				PRODUCT_NAME = Mixtube;
@@ -2010,6 +2011,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = YTLiteWatch/YTLiteWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 8S748AQ4H7;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_PREVIEWS = NO;
@@ -2018,6 +2020,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Mixtube;
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.ytlite.player;
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
+				MARKETING_VERSION = 1.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player.watchkitapp;
 				PRODUCT_MODULE_NAME = YTLiteWatch;
 				PRODUCT_NAME = MixtubeWatch;
@@ -2040,16 +2043,17 @@
 				CODE_SIGN_ENTITLEMENTS = YTLite/YTLite.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_LANGUAGE = en;
 				DEVELOPMENT_TEAM = 8S748AQ4H7;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = YTLite/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Mixtube;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.3.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player;
 				PRODUCT_NAME = Mixtube;
 				SDKROOT = iphoneos;
@@ -2067,7 +2071,7 @@
 				CODE_SIGN_ENTITLEMENTS = YTLiteMac/YTLiteMac.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 1;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_LANGUAGE = en;
 				DEVELOPMENT_TEAM = 8S748AQ4H7;
@@ -2079,7 +2083,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.0;
+				MARKETING_VERSION = 1.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player.mac;
 				PRODUCT_MODULE_NAME = YTLiteMac;
 				PRODUCT_NAME = Mixtube;
@@ -2102,16 +2106,17 @@
 				CODE_SIGN_ENTITLEMENTS = YTLite/YTLite.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_LANGUAGE = en;
 				DEVELOPMENT_TEAM = 8S748AQ4H7;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = YTLite/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Mixtube;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.3.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player;
 				PRODUCT_NAME = Mixtube;
 				SDKROOT = iphoneos;
