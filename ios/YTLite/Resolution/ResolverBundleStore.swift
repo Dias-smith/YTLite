@@ -298,6 +298,10 @@ actor ResolverBundleStore {
                 let digest = SHA256.hash(data: bytes)
                 let hex = digest.map { String(format: "%02x", $0) }.joined()
                 guard hex.caseInsensitiveCompare(entry.sha256) == .orderedSame else {
+                    PlayProbe.log(
+                        "resolver.bundle.checksum",
+                        "\(name) path=\(entry.path) got=\(hex.prefix(12)) want=\(entry.sha256.prefix(12))"
+                    )
                     throw BundleError.checksumMismatch(name)
                 }
                 try bytes.write(to: staging.appendingPathComponent(name), options: .atomic)
