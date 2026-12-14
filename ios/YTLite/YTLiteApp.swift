@@ -57,6 +57,10 @@ struct YTLiteApp: App {
                     #endif
                     await Task.yield()
                     ResolverRemoteConfigStore.restoreFromDisk()
+                    #if targetEnvironment(macCatalyst)
+                    // Seed the shipped script, then replace it when Storage has a newer one.
+                    Task { _ = try? await ResolverBundleStore.shared.ensureBundle() }
+                    #endif
                     WatchConnectivityBridge.shared.activate()
                     WatchPlaybackHost.shared.start(playback: playback)
                     // Re-bind in case init raced; also drains any command still queued.
@@ -104,6 +108,7 @@ struct YTLiteApp: App {
                     if phase == .active {
                         #if targetEnvironment(macCatalyst)
                         Task { await MacReleaseNotice.shared.check() }
+                        Task { _ = try? await ResolverBundleStore.shared.ensureBundle() }
                         #endif
                         AppAnalytics.appOpen(coldStart: false)
                         ReviewPromptCoordinator.shared.recordActiveDay()

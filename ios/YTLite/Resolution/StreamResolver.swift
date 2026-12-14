@@ -38,6 +38,8 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     private var visitorFetchedAt: Date?
     /// Muxed resolve results for this process. A failed open drops the entry so the next play asks again.
     private var cachedMuxedPlayback: [String: VideoPlayback] = [:]
+    /// A newer script was installed while this bridge was already loaded.
+    private var bundleStale = false
     /// Single WKWebView cannot safely run concurrent resolves (HTTP callbacks interleave).
     private var bridgeLocked = false
     private var bridgeWaiters: [CheckedContinuation<Void, Never>] = []
@@ -110,6 +112,11 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         )
     }
 
+    /// The installed script changed. The next resolve reloads the bridge.
+    func markBundleStale() {
+        bundleStale = true
+    }
+
     /// Drops a remembered muxed result so the next resolve goes back to the bridge.
     func dropCachedPlayback(videoId: String) {
         let id = CatalogURL.videoId(from: videoId) ?? videoId
@@ -127,6 +134,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     }
 
     func resolvePlayback(videoId: String, preferLiveHLS: Bool = false) async throws -> VideoPlayback {
+        reloadBridgeIfBundleReplaced()
         let id = CatalogURL.videoId(from: videoId) ?? videoId
         let trace = PlayProbe.newTraceId()
         let t0 = PlayProbe.now()
@@ -542,6 +550,17 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     }
 
     // MARK: - Private
+
+    private func reloadBridgeIfBundleReplaced() {
+        guard bundleStale else { return }
+        guard !isPreparing, !bridgeLocked else { return }
+        bundleStale = false
+        isReady = false
+        webView?.stopLoading()
+        webView = nil
+        cachedMuxedPlayback.removeAll()
+        PlayProbe.log("resolver.bundle.reload", "bridge dropped for newer script")
+    }
 
     private func prepareWebViewFromBundle() async throws {
         PlayProbe.log("resolver.bundle.ensure")

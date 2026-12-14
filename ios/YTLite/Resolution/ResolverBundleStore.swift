@@ -325,6 +325,7 @@ actor ResolverBundleStore {
                 "resolver.bundle.installed",
                 "version=\(manifest.version) nativeApi=\(manifest.nativeApi) files=\(paths)"
             )
+            await StreamResolver.shared.markBundleStale()
         } catch {
             try? fileManager.removeItem(at: staging)
             throw error
