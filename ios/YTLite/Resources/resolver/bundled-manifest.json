@@ -6,7 +6,7 @@
   "files": {
     "resolution.js": {
       "path": "bundled/resolution.js",
-      "sha256": "19b006a6433f22a54024f26bfbcd930e23743892a97d36c70d7d55589ba6c37b"
+      "sha256": "683c762dbf09a7addaaaaadd94dca4d93a4ac29b5e74e1cd10190a9658c57615"
     },
     "bridge.html": {
       "path": "bundled/bridge.html",

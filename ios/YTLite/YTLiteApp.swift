@@ -56,6 +56,7 @@ struct YTLiteApp: App {
                     MacShortcutStore.shared.attach(playback)
                     #endif
                     await Task.yield()
+                    ResolverRemoteConfigStore.restoreFromDisk()
                     WatchConnectivityBridge.shared.activate()
                     WatchPlaybackHost.shared.start(playback: playback)
                     // Re-bind in case init raced; also drains any command still queued.

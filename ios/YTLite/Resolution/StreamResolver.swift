@@ -185,6 +185,14 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                 )
             }
         }
+        #if DEBUG
+        PlayProbe.log(
+            "resolve.path.fast.skip",
+            videoId: id,
+            trace: trace,
+            "debug uses the published resolver"
+        )
+        #else
         if !preferLiveHLS {
             let fastT0 = PlayProbe.now()
             PlayProbe.log("resolve.path.fast.try", videoId: id, trace: trace)
@@ -204,6 +212,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                 "ms=\(PlayProbe.ms(since: fastT0)) → bridge"
             )
         }
+        #endif
         do {
             let bridgeT0 = PlayProbe.now()
             PlayProbe.log("resolve.path.bridge.try", videoId: id, trace: trace)
@@ -247,6 +256,14 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                 trace: trace,
                 "err=\(error.localizedDescription) ms=\(PlayProbe.ms(since: t0)) \(PlayProbe.concurrencySnapshot()) visitor=\(visitorData != nil) ready=\(isReady) locked=\(bridgeLocked) waiters=\(bridgeWaiters.count) pending=\(pendingResults.count)"
             )
+            #if DEBUG
+            PlayProbe.log(
+                "resolve.debug.stop",
+                videoId: id,
+                trace: trace,
+                "published resolver error is final: \(error.localizedDescription)"
+            )
+            #else
             if Self.shouldTryWatchPageFallback(error) || preferLiveHLS {
                 PlayProbe.log("resolve.fallback.eligible", videoId: id, trace: trace)
                 do {
@@ -274,6 +291,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                     "error not eligible timeout=\(isTimeout)"
                 )
             }
+            #endif
             throw error
         }
     }

@@ -1905,7 +1905,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player.mac;
 				PRODUCT_MODULE_NAME = YTLiteMac;
 				PRODUCT_NAME = Mixtube;
@@ -2083,7 +2083,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ytlite.player.mac;
 				PRODUCT_MODULE_NAME = YTLiteMac;
 				PRODUCT_NAME = Mixtube;
