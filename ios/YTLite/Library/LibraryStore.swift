@@ -1607,12 +1607,16 @@ final class LibraryStore {
     func save() {
         invalidateLibraryCaches()
         try? modelContext.save()
+        // Save replaces temporary identifiers. A cache keyed by the old ids
+        // would hide every track that was just inserted.
+        cachedLiveTracks = nil
         onMutate?()
     }
 
     func saveLocalOnly() {
         invalidateLibraryCaches()
         try? modelContext.save()
+        cachedLiveTracks = nil
     }
 
     private func invalidateLibraryCaches() {
