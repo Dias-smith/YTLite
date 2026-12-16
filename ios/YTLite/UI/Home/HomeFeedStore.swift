@@ -108,7 +108,7 @@ enum HomeFeedStore {
             channelName = nil
             subtitle = nil
             thumbnailURLString = album.thumbnailURL?.absoluteString
-            channelAvatarURLString = nil
+            channelAvatarURLString = album.artistAvatarURL?.absoluteString
             durationText = nil
             viewCountText = nil
             publishedTimeText = nil
@@ -153,7 +153,8 @@ enum HomeFeedStore {
                         artistName: artistName ?? "",
                         thumbnailURL: thumbnailURLString.flatMap(URL.init(string:)),
                         releaseType: releaseType ?? "",
-                        playlistId: playlistId
+                        playlistId: playlistId,
+                        artistAvatarURL: channelAvatarURLString.flatMap(URL.init(string:))
                     )
                 )
             }

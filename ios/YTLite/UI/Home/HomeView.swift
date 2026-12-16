@@ -420,6 +420,8 @@ final class HomeViewModel: ObservableObject {
         Self.migratePodcastsChipSourceIfNeeded()
         Self.migrateChartsChipSourceIfNeeded()
         Self.migrateTrendingChipSourceIfNeeded()
+        Self.migrateTrendingDetailsIfNeeded()
+        Self.migrateNewReleaseAvatarsIfNeeded()
         applyStoredFeed(for: selectedCategoryId)
         refreshIfNeeded()
         refreshDynamicChipsIfNeeded()
@@ -454,6 +456,23 @@ final class HomeViewModel: ObservableObject {
         let key = "home.trending.source.locale.v1"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         HomeFeedStore.clearCategory("trending")
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    /// Older trending rows were saved without a length or channel picture.
+    private static func migrateTrendingDetailsIfNeeded() {
+        let key = "home.trending.details.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        HomeFeedStore.clearCategory("trending")
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    /// Older new-release rows were saved without the artist picture.
+    private static func migrateNewReleaseAvatarsIfNeeded() {
+        let key = "home.new_release.avatars.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        HomeFeedStore.clearCategory("new_release")
+        HomeFeedStore.clearCategory("albums")
         UserDefaults.standard.set(true, forKey: key)
     }
 
@@ -1866,10 +1885,19 @@ private struct HomeAlbumCard: View {
                     .font(YTLiteType.feedTitle)
                     .foregroundStyle(YTLiteColor.onSurface)
                     .lineLimit(2)
-                Text(album.artistName)
-                    .font(YTLiteType.feedMeta)
-                    .foregroundStyle(YTLiteColor.feedMeta)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if album.artistAvatarURL != nil {
+                        FeedChannelAvatar(
+                            url: album.artistAvatarURL,
+                            channelName: album.artistName,
+                            size: 20
+                        )
+                    }
+                    Text(album.artistName)
+                        .font(YTLiteType.feedMeta)
+                        .foregroundStyle(YTLiteColor.feedMeta)
+                        .lineLimit(1)
+                }
                 if !album.releaseType.isEmpty {
                     Text(album.releaseType)
                         .font(YTLiteType.meta)

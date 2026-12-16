@@ -11,6 +11,9 @@ struct MusicAlbumRelease: Identifiable, Hashable, Sendable {
     let playlistId: String?
     /// Shelf subtitle when it already includes a song count, such as "12 songs".
     var songCountText: String? = nil
+    /// Artist channel, used to load the picture next to the name.
+    var artistChannelId: String? = nil
+    var artistAvatarURL: URL? = nil
 
     var isSingle: Bool {
         let lower = releaseType.lowercased()

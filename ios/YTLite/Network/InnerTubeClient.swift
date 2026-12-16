@@ -748,7 +748,9 @@ enum InnerTubeClient {
     ) async throws -> HomeEntriesPage {
         let offset = parseNewReleaseOffset(continuation)
         let albums = try await fetchMusicNewReleaseAlbums()
-        let page = Array(albums.dropFirst(offset).prefix(max(limit, 0)))
+        let page = await attachArtistAvatars(
+            Array(albums.dropFirst(offset).prefix(max(limit, 0)))
+        )
         let maxConcurrent = 4
         let entries: [HomeFeedEntry] = await withTaskGroup(of: (Int, HomeFeedEntry?).self) { group in
             var nextIndex = 0
@@ -775,7 +777,7 @@ enum InnerTubeClient {
                                 title: track.title,
                                 channelName: release.artistName.isEmpty ? track.channelName : release.artistName,
                                 thumbnailURL: release.thumbnailURL ?? track.thumbnailURL,
-                                channelAvatarURL: track.channelAvatarURL,
+                                channelAvatarURL: track.channelAvatarURL ?? release.artistAvatarURL,
                                 durationText: track.durationText,
                                 viewCountText: track.viewCountText,
                                 publishedTimeText: release.releaseType.isEmpty ? "Single" : release.releaseType
@@ -800,6 +802,19 @@ enum InnerTubeClient {
             ? "\(newReleaseContinuationPrefix)\(nextOffset)"
             : nil
         return HomeEntriesPage(entries: entries, continuation: nextToken)
+    }
+
+    /// The new-release card names the artist, but the picture is a separate channel lookup.
+    private static func attachArtistAvatars(_ releases: [MusicAlbumRelease]) async -> [MusicAlbumRelease] {
+        let ids = Array(Set(releases.compactMap(\.artistChannelId)))
+        let avatars = await fetchChannelAvatarMap(ids: ids)
+        guard !avatars.isEmpty else { return releases }
+        return releases.map { release in
+            guard let id = release.artistChannelId, let url = avatars[id] else { return release }
+            var copy = release
+            copy.artistAvatarURL = url
+            return copy
+        }
     }
 
     static func searchChannels(query: String) async throws -> [ChannelItem] {
@@ -1088,10 +1103,125 @@ enum InnerTubeClient {
 
     /// Songs trending now for the app language (`hl`) and content region (`gl`).
     static func fetchTrendingMusic() async throws -> [VideoItem] {
-        if let songs = try? await fetchLocalizedTrendingMusic(), !songs.isEmpty {
-            return songs
+        let songs: [VideoItem]
+        if let localized = try? await fetchLocalizedTrendingMusic(), !localized.isEmpty {
+            songs = localized
+        } else {
+            songs = try await fetchMostPopularMusicVideos()
         }
-        return try await fetchMostPopularMusicVideos()
+        return await attachDurationAndChannelAvatars(songs)
+    }
+
+    /// The Music trending shelf has the song and artist, but not the length or channel picture.
+    private static func attachDurationAndChannelAvatars(_ items: [VideoItem]) async -> [VideoItem] {
+        let missing = items.filter { item in
+            item.durationText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty == nil
+                || item.channelAvatarURL == nil
+        }
+        guard !missing.isEmpty else { return items }
+        let details = await fetchVideoListDetails(ids: missing.map(\.videoId))
+        guard !details.isEmpty else { return items }
+        let channelIds = Array(Set(details.values.compactMap(\.channelId)))
+        let avatars = await fetchChannelAvatarMap(ids: channelIds)
+        return items.map { item in
+            guard let detail = details[item.videoId] else { return item }
+            let duration = item.durationText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? detail.durationText
+            let avatar = item.channelAvatarURL ?? detail.channelId.flatMap { avatars[$0] }
+            guard duration != item.durationText || avatar != item.channelAvatarURL else { return item }
+            return VideoItem(
+                videoId: item.videoId,
+                title: item.title,
+                channelName: item.channelName,
+                subtitle: item.subtitle,
+                thumbnailURL: item.thumbnailURL,
+                channelAvatarURL: avatar,
+                durationText: duration,
+                viewCountText: item.viewCountText,
+                publishedTimeText: item.publishedTimeText,
+                isLive: item.isLive
+            )
+        }
+    }
+
+    private struct VideoListDetail {
+        var durationText: String?
+        var channelId: String?
+    }
+
+    private static func fetchVideoListDetails(ids: [String]) async -> [String: VideoListDetail] {
+        let key = CatalogConstants.hotKeywordsApiKey
+        guard !key.isEmpty, !ids.isEmpty else { return [:] }
+        var map: [String: VideoListDetail] = [:]
+        for chunk in ids.chunked(into: 50) {
+            let idParam = chunk.joined(separator: ",")
+                .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? chunk.joined(separator: ",")
+            let url =
+                "\(SaltedLiteral.dataApiVideos)?part=snippet,contentDetails"
+                + "&id=\(idParam)"
+                + "&key=\(key)"
+            let result = await CatalogHTTPClient.shared.request(
+                url: url,
+                method: "GET",
+                headers: ["Accept": "application/json"],
+                body: nil
+            )
+            guard result.success,
+                  let data = result.body.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let listed = root["items"] as? [[String: Any]]
+            else { continue }
+            for item in listed {
+                guard let id = item["id"] as? String else { continue }
+                let snippet = item["snippet"] as? [String: Any]
+                let iso = (item["contentDetails"] as? [String: Any])?["duration"] as? String
+                map[id] = VideoListDetail(
+                    durationText: DurationFormat.text(fromISO8601: iso),
+                    channelId: (snippet?["channelId"] as? String)?.nilIfEmpty
+                )
+            }
+        }
+        return map
+    }
+
+    private static func fetchChannelAvatarMap(ids: [String]) async -> [String: URL] {
+        let key = CatalogConstants.hotKeywordsApiKey
+        guard !key.isEmpty, !ids.isEmpty else { return [:] }
+        var map: [String: URL] = [:]
+        for chunk in ids.chunked(into: 50) {
+            let idParam = chunk.joined(separator: ",")
+                .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? chunk.joined(separator: ",")
+            let url =
+                "\(SaltedLiteral.dataApiChannels)?part=snippet"
+                + "&id=\(idParam)"
+                + "&key=\(key)"
+            let result = await CatalogHTTPClient.shared.request(
+                url: url,
+                method: "GET",
+                headers: ["Accept": "application/json"],
+                body: nil
+            )
+            guard result.success,
+                  let data = result.body.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let listed = root["items"] as? [[String: Any]]
+            else { continue }
+            for item in listed {
+                guard let id = item["id"] as? String,
+                      let thumbs = (item["snippet"] as? [String: Any])?["thumbnails"] as? [String: Any]
+                else { continue }
+                for size in ["high", "medium", "default"] {
+                    if let thumb = thumbs[size] as? [String: Any],
+                       let raw = thumb["url"] as? String,
+                       let avatar = URL(string: raw)
+                    {
+                        map[id] = avatar
+                        break
+                    }
+                }
+            }
+        }
+        return map
     }
 
     /// YouTube Music explore shelf, then the Music tab of Trending. Both use `hl` and `gl`.
@@ -1748,8 +1878,22 @@ enum VideoJSONParser {
             thumbnailURL: pickMusicThumbnail(from: renderer),
             releaseType: extractMusicReleaseType(from: subtitle),
             playlistId: extractMusicPlaylistId(from: renderer),
-            songCountText: extractMusicSongCountText(from: subtitle)
+            songCountText: extractMusicSongCountText(from: subtitle),
+            artistChannelId: artistChannelId(from: subtitle)
         )
+    }
+
+    private static func artistChannelId(from subtitle: [String: Any]?) -> String? {
+        guard let runs = subtitle?["runs"] as? [[String: Any]] else { return nil }
+        for run in runs {
+            guard let nav = run["navigationEndpoint"] as? [String: Any],
+                  let browse = nav["browseEndpoint"] as? [String: Any],
+                  let id = (browse["browseId"] as? String)?.nilIfEmpty,
+                  id.hasPrefix("UC")
+            else { continue }
+            return id
+        }
+        return nil
     }
 
     private static func extractMusicSongCountText(from subtitle: [String: Any]?) -> String? {

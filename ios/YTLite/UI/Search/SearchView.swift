@@ -58,7 +58,7 @@ final class SearchViewModel: ObservableObject {
     }
 
     func loadHotKeywordsIfNeeded() {
-        guard hotKeywordsTask == nil else { return }
+        guard hotKeywords.isEmpty, hotKeywordsTask == nil else { return }
         reloadHotKeywords()
     }
 
@@ -323,7 +323,7 @@ enum SearchPhase: Equatable {
 }
 
 struct SearchView: View {
-    @StateObject private var viewModel = SearchViewModel()
+    @ObservedObject var viewModel: SearchViewModel
     @StateObject private var memory = SearchMemoryStore()
     @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
@@ -331,6 +331,8 @@ struct SearchView: View {
     @Environment(\.libraryStore) private var libraryStore
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// False while another tab is showing. The view stays mounted so results remain.
+    var isActive: Bool = true
     @FocusState private var searchFocused: Bool
     @State private var showResultsFilter = false
 
@@ -361,6 +363,11 @@ struct SearchView: View {
             .onAppear {
                 viewModel.bind(memory: memory)
                 viewModel.loadHotKeywordsIfNeeded()
+            }
+            .onChange(of: isActive) { _, active in
+                if !active {
+                    searchFocused = false
+                }
             }
             .onChange(of: appModel.contentLocaleRevision) { _, _ in
                 viewModel.handleContentLocaleChange()

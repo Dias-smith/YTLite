@@ -10,6 +10,8 @@ struct RootView: View {
     @StateObject private var playerPresentation = PlayerPresentation()
     @ObservedObject private var coldStartVip = ColdStartVipOffer.shared
     @State private var selectedTab: AppTab = .restored
+    /// Survives leaving the Search tab so the query and results are still there.
+    @StateObject private var searchModel = SearchViewModel()
     @State private var libraryStore: LibraryStore?
     @State private var syncService: LibrarySyncService?
     @State private var isKeyboardVisible = false
@@ -32,33 +34,40 @@ struct RootView: View {
                 isAuthenticated: auth.isAuthenticated,
                 isKeyboardVisible: isKeyboardVisible
             ) {
-                Group {
-                    switch selectedTab {
-                    case .home:
-                        HomeView()
-                    case .search:
-                        SearchView()
-                    case .you:
-                        YouView()
-                    case .library:
-                        LibraryView()
-                    case .importMusic:
-                        ImportTabView()
-                    case .sendToIPhone:
-                        #if targetEnvironment(macCatalyst)
-                        MacCacheSendSheet(showsCloseButton: false)
-                        #else
-                        ImportTabView()
-                        #endif
-                    case .settings:
-                        #if targetEnvironment(macCatalyst)
-                        NavigationStack {
-                            SettingsView()
+                ZStack {
+                    Group {
+                        switch selectedTab {
+                        case .home:
+                            HomeView()
+                        case .search:
+                            Color.clear
+                        case .you:
+                            YouView()
+                        case .library:
+                            LibraryView()
+                        case .importMusic:
+                            ImportTabView()
+                        case .sendToIPhone:
+                            #if targetEnvironment(macCatalyst)
+                            MacCacheSendSheet(showsCloseButton: false)
+                            #else
+                            ImportTabView()
+                            #endif
+                        case .settings:
+                            #if targetEnvironment(macCatalyst)
+                            NavigationStack {
+                                SettingsView()
+                            }
+                            #else
+                            YouView()
+                            #endif
                         }
-                        #else
-                        YouView()
-                        #endif
                     }
+                    SearchView(viewModel: searchModel, isActive: selectedTab == .search)
+                        .opacity(selectedTab == .search ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .search)
+                        .accessibilityHidden(selectedTab != .search)
+                        .zIndex(selectedTab == .search ? 1 : 0)
                 }
             }
             .environment(\.selectAppTab) { tab in
