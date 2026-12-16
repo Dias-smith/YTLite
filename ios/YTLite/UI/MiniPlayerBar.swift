@@ -5,6 +5,7 @@ import UIKit
 struct MiniPlayerBar: View {
     @EnvironmentObject private var playback: PlaybackController
     @EnvironmentObject private var playerPresentation: PlayerPresentation
+    @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var appModel: AppModel
     @Environment(\.displayScale) private var displayScale
     @State private var swipeOffset: CGFloat = 0
@@ -89,18 +90,20 @@ struct MiniPlayerBar: View {
         }
         #endif
         transportButton(
+            systemName: playback.isFavorite ? "hand.thumbsup.fill" : "hand.thumbsup",
+            label: playback.isFavorite ? L("player.unlike") : L("player.like"),
+            tint: playback.isFavorite ? YTLiteColor.accent : YTLiteColor.onSurface,
+            disabled: false
+        ) {
+            playback.toggleFavorite()
+            trackActions.showToast(playback.isFavorite ? L("toast.liked") : L("toast.unliked"))
+        }
+        transportButton(
             systemName: playback.isPlaying ? "pause.fill" : "play.fill",
             label: playback.isPlaying ? L("common.pause") : L("common.play"),
             disabled: playback.isBuffering
         ) {
             playback.togglePlayPause()
-        }
-        transportButton(
-            systemName: "forward.fill",
-            label: L("common.next"),
-            disabled: !playback.hasNextInQueue
-        ) {
-            playback.playNext()
         }
     }
 
@@ -116,6 +119,7 @@ struct MiniPlayerBar: View {
     private func transportButton(
         systemName: String,
         label: String,
+        tint: Color = YTLiteColor.onSurface,
         disabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
@@ -125,7 +129,7 @@ struct MiniPlayerBar: View {
         } label: {
             Image(systemName: systemName)
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(YTLiteColor.onSurface)
+                .foregroundStyle(tint)
                 .frame(width: YTLiteLayout.miniControlSize, height: YTLiteLayout.miniControlSize)
                 .contentShape(Rectangle())
         }
@@ -392,6 +396,16 @@ private struct MacShrunkMiniPlayer: View {
         }
 
         Button {
+            playback.toggleFavorite()
+        } label: {
+            Image(systemName: playback.isFavorite ? "hand.thumbsup.fill" : "hand.thumbsup")
+                .foregroundStyle(playback.isFavorite ? YTLiteColor.accent : YTLiteColor.onSurface)
+                .frame(width: 32, height: 36)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(playback.isFavorite ? L("player.unlike") : L("player.like"))
+
+        Button {
             playback.togglePlayPause()
         } label: {
             Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
@@ -400,16 +414,6 @@ private struct MacShrunkMiniPlayer: View {
         .buttonStyle(.plain)
         .disabled(playback.isBuffering)
         .accessibilityLabel(playback.isPlaying ? L("common.pause") : L("common.play"))
-
-        Button {
-            playback.playNext()
-        } label: {
-            Image(systemName: "forward.fill")
-                .frame(width: 32, height: 36)
-        }
-        .buttonStyle(.plain)
-        .disabled(!playback.hasNextInQueue)
-        .accessibilityLabel(L("common.next"))
     }
 }
 #endif
