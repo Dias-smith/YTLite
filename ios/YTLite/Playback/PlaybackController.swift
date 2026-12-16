@@ -764,6 +764,7 @@ final class PlaybackController: ObservableObject {
             play(items: [item], startAt: 0)
             return
         }
+        let previousNextId = nextPrepareQueueItem()?.videoId
         let insertAt = min(queueIndex + 1, queue.count)
         if let existing = queue.firstIndex(where: { $0.videoId == item.videoId }) {
             guard existing != queueIndex else { return }
@@ -775,11 +776,13 @@ final class PlaybackController: ObservableObject {
             queue = next
             syncOriginalOrderInsert(item, near: insertAt)
             persistSession(immediate: true)
+            resolveInsertedNextTrack(previousNextId: previousNextId)
             return
         }
         queue.insert(item, at: insertAt)
         syncOriginalOrderInsert(item, near: insertAt)
         persistSession(immediate: true)
+        resolveInsertedNextTrack(previousNextId: previousNextId)
     }
 
     /// Insert a block immediately after the current track, keeping the given order.
@@ -789,6 +792,7 @@ final class PlaybackController: ObservableObject {
             play(items: items, startAt: 0)
             return
         }
+        let previousNextId = nextPrepareQueueItem()?.videoId
         guard queue.indices.contains(queueIndex) else { return }
         let currentId = queue[queueIndex].videoId
         var seen: Set<String> = [currentId]
@@ -817,6 +821,7 @@ final class PlaybackController: ObservableObject {
         syncOriginalOrderInsert(block, at: insertAt)
         persistSession(immediate: true)
         refreshRemoteCommandEnabled()
+        resolveInsertedNextTrack(previousNextId: previousNextId)
     }
 
     /// Append to the end of the play queue (Android "Add to queue").
@@ -2121,6 +2126,32 @@ final class PlaybackController: ObservableObject {
             return queue[0]
         }
         return nil
+    }
+
+    /// Play next changed the upcoming song. Resolve that song now, and drop the old prime.
+    private func resolveInsertedNextTrack(previousNextId: String?) {
+        let nextId = nextPrepareQueueItem()?.videoId
+        guard nextId != previousNextId else { return }
+        if let previousNextId {
+            NextTrackPrimer.shared.invalidate(videoId: previousNextId)
+        }
+        cancelScheduledNextPrepare()
+        nearEndPrepareVerifiedVideoId = nil
+        lastNearEndPrepareCheckAt = nil
+        if let previousNextId, previousNextId != nextId {
+            PlaybackPreparer.shared.invalidate(videoId: previousNextId)
+        }
+        guard !isPlayingHLS,
+              let currentId = nowPlaying?.videoId,
+              let next = nextPrepareQueueItem(),
+              !next.isLive
+        else { return }
+        PlayProbe.log(
+            "prepare.play_next",
+            videoId: next.videoId,
+            "after=\(currentId)"
+        )
+        scheduleNextTrackPrepare(afterCurrentVideoId: currentId)
     }
 
     /// Reconcile stream prepare and AVPlayerItem prime after repeat/shuffle changes.
