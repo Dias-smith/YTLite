@@ -173,7 +173,9 @@ enum ChannelAvatarFetcher {
 actor CatalogHTTPClient {
     static let shared = CatalogHTTPClient()
 
-    private let session: URLSession = {
+    private var session: URLSession = makeSession()
+
+    private static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 45
@@ -181,7 +183,13 @@ actor CatalogHTTPClient {
             "Accept-Encoding": "gzip, deflate",
         ]
         return URLSession(configuration: config)
-    }()
+    }
+
+    /// Drop the in-memory cookie jar. A failed resolve can leave a bot-check cookie
+    /// that makes every later song fail until the process is killed.
+    func resetSession() {
+        session = Self.makeSession()
+    }
 
     func request(
         url: String,

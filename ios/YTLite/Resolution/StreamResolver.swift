@@ -40,9 +40,15 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     private var cachedMuxedPlayback: [String: VideoPlayback] = [:]
     /// A newer script was installed while this bridge was already loaded.
     private var bundleStale = false
+    /// Bumped when a failed resolve throws away the page. A load already in flight must not put it back.
+    private var bridgeGeneration = 0
     /// Single WKWebView cannot safely run concurrent resolves (HTTP callbacks interleave).
     private var bridgeLocked = false
-    private var bridgeWaiters: [CheckedContinuation<Void, Never>] = []
+    private struct BridgeWaiter {
+        let id: UUID
+        let cont: CheckedContinuation<Void, Error>
+    }
+    private var bridgeWaiters: [BridgeWaiter] = []
 
     /// Probe-only: which bridge invoke is currently running (for correlating HTTP logs).
     private var probeActiveInvokeUID: String?
@@ -99,17 +105,66 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                 "ms=\(PlayProbe.ms(since: parkedAt)) preparing=\(self.isPreparing) waiters=\(self.readyContinuations.count) webView=\(self.webView != nil) inWindow=\(self.webView?.window != nil) url=\(url)"
             )
         }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            if isReady {
-                cont.resume()
-            } else {
-                readyContinuations.append(cont)
+        // A bridge that never posts ready used to park the play task forever, so the
+        // canvas spinner never came down after a failed load.
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor in
+                    try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                            if self.isReady {
+                                cont.resume()
+                            } else {
+                                self.readyContinuations.append(cont)
+                            }
+                        }
+                    } onCancel: {
+                        Task { @MainActor in
+                            self.cancelReadyWaiters()
+                        }
+                    }
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: UInt64(self.invokeTimeoutSeconds * 1_000_000_000))
+                    throw StreamResolverError.timeout
+                }
+                try await group.next()
+                group.cancelAll()
             }
+        } catch {
+            let cancelled = error is CancellationError
+            if !isReady, !cancelled {
+                PlayProbe.log(
+                    "resolve.bridge.ensureReady.timeout",
+                    "ms=\(PlayProbe.ms(since: t0)) \(error.localizedDescription)"
+                )
+                expireReadyWaiters(error)
+            }
+            throw error
         }
         PlayProbe.log(
             "resolve.bridge.ensureReady.done",
             "ms=\(PlayProbe.ms(since: t0)) ready=\(isReady)"
         )
+    }
+
+    /// Drop waiters parked on a bridge that never became ready, and let the next play reload it.
+    private func expireReadyWaiters(_ error: Error) {
+        guard !isReady else { return }
+        isPreparing = false
+        let waiters = readyContinuations
+        readyContinuations.removeAll()
+        waiters.forEach { $0.resume(throwing: error) }
+        webView?.stopLoading()
+        webView = nil
+    }
+
+    /// User moved on. Release parked waiters without tearing down a bridge that may still load.
+    private func cancelReadyWaiters() {
+        guard !isReady else { return }
+        let waiters = readyContinuations
+        readyContinuations.removeAll()
+        waiters.forEach { $0.resume(throwing: CancellationError()) }
     }
 
     /// The installed script changed. The next resolve reloads the bridge.
@@ -253,6 +308,9 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
             )
             throw CancellationError()
         } catch {
+            // The page keeps the visitor id, and the HTTP client keeps cookies.
+            // Both survive this failure and make every later song fail the same way.
+            await discardResolverSession()
             let isTimeout: Bool = {
                 if case StreamResolverError.timeout = error { return true }
                 let lower = error.localizedDescription.lowercased()
@@ -351,7 +409,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
             "ms=\(PlayProbe.ms(since: visitorT0)) hasVisitor=\(visitorData != nil)"
         )
         let lockT0 = PlayProbe.now()
-        await acquireBridgeLock(trace: trace, videoId: videoId)
+        try await acquireBridgeLock(trace: trace, videoId: videoId)
         defer { releaseBridgeLock(trace: trace, videoId: videoId) }
         PlayProbe.log(
             "resolve.bridge.lock.acquired",
@@ -456,7 +514,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private func acquireBridgeLock(trace: String? = nil, videoId: String? = nil) async {
+    private func acquireBridgeLock(trace: String? = nil, videoId: String? = nil) async throws {
         if !bridgeLocked {
             bridgeLocked = true
             PlayProbe.log(
@@ -474,8 +532,14 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
             trace: trace,
             "queueDepth=\(bridgeWaiters.count) activeUid=\(probeActiveInvokeUID ?? "-") activeId=\(probeActiveInvokeVideoId ?? "-")"
         )
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            bridgeWaiters.append(cont)
+        let waiterId = UUID()
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            bridgeWaiters.append(BridgeWaiter(id: waiterId, cont: cont))
+            let timeoutNs = UInt64(self.invokeTimeoutSeconds * 1_000_000_000)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: timeoutNs)
+                self?.expireBridgeWaiter(waiterId, videoId: videoId, trace: trace)
+            }
         }
         PlayProbe.log(
             "resolve.bridge.wait.done",
@@ -485,16 +549,29 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         )
     }
 
+    /// A waiter whose holder never released the lock must fail, or the next song spins forever.
+    private func expireBridgeWaiter(_ id: UUID, videoId: String?, trace: String?) {
+        guard let index = bridgeWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = bridgeWaiters.remove(at: index)
+        PlayProbe.log(
+            "resolve.bridge.wait.timeout",
+            videoId: videoId,
+            trace: trace,
+            "waitersLeft=\(bridgeWaiters.count)"
+        )
+        waiter.cont.resume(throwing: StreamResolverError.timeout)
+    }
+
     private func releaseBridgeLock(trace: String? = nil, videoId: String? = nil) {
-        if let next = bridgeWaiters.first {
-            bridgeWaiters.removeFirst()
+        if !bridgeWaiters.isEmpty {
+            let next = bridgeWaiters.removeFirst()
             PlayProbe.log(
                 "resolve.bridge.lock.handoff",
                 videoId: videoId,
                 trace: trace,
                 "waitersLeft=\(bridgeWaiters.count)"
             )
-            next.resume()
+            next.cont.resume()
         } else {
             bridgeLocked = false
             PlayProbe.log(
@@ -514,6 +591,10 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         let body = message.body as? [String: Any]
         let method = body?["method"] as? String
         Task { @MainActor in
+            guard message.webView == nil || message.webView === self.webView else {
+                PlayProbe.log("resolve.bridge.msg.drop", "staleWebView")
+                return
+            }
             guard let body, let method else {
                 PlayProbe.log("resolve.bridge.msg.drop", "type=\(type(of: message.body))")
                 return
@@ -562,7 +643,25 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         PlayProbe.log("resolver.bundle.reload", "bridge dropped for newer script")
     }
 
+    /// Forget the bridge and the HTTP session so the next song starts like a fresh launch.
+    private func discardResolverSession() async {
+        bridgeGeneration += 1
+        isReady = false
+        isPreparing = false
+        visitorData = nil
+        visitorFetchedAt = nil
+        if let view = webView {
+            view.configuration.userContentController.removeScriptMessageHandler(forName: "AndroidBridge")
+            view.navigationDelegate = nil
+            view.stopLoading()
+        }
+        webView = nil
+        PlayProbe.log("resolve.session.discard", "generation=\(bridgeGeneration)")
+        await CatalogHTTPClient.shared.resetSession()
+    }
+
     private func prepareWebViewFromBundle() async throws {
+        let generation = bridgeGeneration
         PlayProbe.log("resolver.bundle.ensure")
         let dir: URL
         do {
@@ -593,6 +692,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         let view = WKWebView(frame: .zero, configuration: config)
         view.isHidden = true
         view.navigationDelegate = self
+        guard generation == bridgeGeneration else { return }
         webView = view
         let navigation = view.loadFileURL(bridgeURL, allowingReadAccessTo: dir)
         PlayProbe.log(
@@ -634,6 +734,10 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     }
 
     private func markReady() {
+        guard webView != nil else {
+            PlayProbe.log("resolve.bridge.ready.mark", "ignored webView=nil")
+            return
+        }
         PlayProbe.log("resolve.bridge.ready.mark", "waiters=\(readyContinuations.count)")
         isReady = true
         isPreparing = false

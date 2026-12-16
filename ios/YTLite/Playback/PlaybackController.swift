@@ -1088,10 +1088,7 @@ final class PlaybackController: ObservableObject {
         refreshSubscribeState()
         isBuffering = true
         // Detach old player observers so a still-playing previous item cannot clear the spinner.
-        timeControlObservation?.invalidate()
-        timeControlObservation = nil
-        itemStatusObservation?.invalidate()
-        itemStatusObservation = nil
+        detachPlaybackObservers()
         positionSeconds = pendingSeekSeconds
         if pendingSeekSeconds <= 0 {
             durationSeconds = 0
@@ -1139,6 +1136,7 @@ final class PlaybackController: ObservableObject {
                           isCurrentResolveTarget(expectedVideoId)
                     else {
                         PlayProbe.log(SaltedLiteral.probeStale, videoId: expectedVideoId)
+                        stopBufferingIfResolveAbandoned(generation: generation, videoId: expectedVideoId)
                         return
                     }
                     PlaybackPreparer.shared.invalidate(videoId: expectedVideoId)
@@ -1190,6 +1188,7 @@ final class PlaybackController: ObservableObject {
                           isCurrentResolveTarget(expectedVideoId)
                     else {
                         PlayProbe.log(SaltedLiteral.probeStale, videoId: expectedVideoId)
+                        stopBufferingIfResolveAbandoned(generation: generation, videoId: expectedVideoId)
                         return
                     }
                     await PlaybackMediaStore.shared.touchLastPlayed(videoId: expectedVideoId)
@@ -1268,6 +1267,7 @@ final class PlaybackController: ObservableObject {
                       isCurrentResolveTarget(expectedVideoId)
                 else {
                     PlayProbe.log("play.resolve.stale", videoId: expectedVideoId)
+                    stopBufferingIfResolveAbandoned(generation: generation, videoId: expectedVideoId)
                     return
                 }
                 let durationText = DurationFormat.text(seconds: playback.durationSeconds)
@@ -1318,6 +1318,7 @@ final class PlaybackController: ObservableObject {
                           isCurrentResolveTarget(expectedVideoId)
                     else {
                         PlayProbe.log("play.resolve.stale", videoId: expectedVideoId)
+                        stopBufferingIfResolveAbandoned(generation: generation, videoId: expectedVideoId)
                         return
                     }
                     await PlaybackMediaStore.shared.touchLastPlayed(videoId: expectedVideoId)
@@ -1384,7 +1385,13 @@ final class PlaybackController: ObservableObject {
                     playbackStoreThresholdMet = false
                 }
                 #endif
-                guard generation == resolveGeneration, isCurrentResolveTarget(expectedVideoId) else { return }
+                guard generation == resolveGeneration,
+                      !Task.isCancelled,
+                      isCurrentResolveTarget(expectedVideoId)
+                else {
+                    stopBufferingIfResolveAbandoned(generation: generation, videoId: expectedVideoId)
+                    return
+                }
                 lastError = nil
                 playingFromPrepare = usedPrepare
                 pendingResolvedDurationSeconds = playback.durationSeconds
@@ -1437,6 +1444,7 @@ final class PlaybackController: ObservableObject {
                 PlayProbe.log("play.cancelled", videoId: expectedVideoId)
                 // Only clear if this resolve is still the active target (no newer play started).
                 if generation == resolveGeneration, isCurrentResolveTarget(expectedVideoId) {
+                    detachPlaybackObservers()
                     isBuffering = false
                     isPlaying = false
                     syncPausedState()
@@ -1449,6 +1457,7 @@ final class PlaybackController: ObservableObject {
                 else { return }
                 // Stop leftover stream from the previous track so we don't show
                 // new metadata + old video frames alongside the error.
+                detachPlaybackObservers()
                 player?.pause()
                 player?.replaceCurrentItem(with: nil)
                 isBuffering = false
@@ -1497,6 +1506,15 @@ final class PlaybackController: ObservableObject {
     private func isCurrentResolveTarget(_ videoId: String) -> Bool {
         if nowPlaying?.videoId == videoId { return true }
         return queue.indices.contains(queueIndex) && queue[queueIndex].videoId == videoId
+    }
+
+    /// This attempt will not open a stream. Stop the canvas spinner if it still belongs to this play.
+    private func stopBufferingIfResolveAbandoned(generation: Int, videoId: String) {
+        guard generation == resolveGeneration, isCurrentResolveTarget(videoId) else { return }
+        detachPlaybackObservers()
+        isBuffering = false
+        isPlaying = false
+        syncPausedState()
     }
 
     private func resolvePlaybackWithRetry(
@@ -2517,6 +2535,13 @@ final class PlaybackController: ObservableObject {
         if end.isFinite, end - pos < 8 { return nil }
         if pos.isFinite, pos > start + 1 { return pos }
         return nil
+    }
+
+    private func detachPlaybackObservers() {
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
     }
 
     private func observePlayerTimeControl(_ player: AVPlayer, expectedVideoId: String?) {
@@ -3554,7 +3579,8 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    /// Observe-only. Filter Console with `YTLite.Handoff` and `spinner.`.
+    /// Logs a spinner that stays up, then gives up if resolve never opens an item.
+    /// Filter Console with `YTLite.Handoff` and `spinner.`.
     private func noteSpinnerFlagChanged() {
         spinnerProbe(isBuffering ? "spinner.on" : "spinner.off")
         spinnerWatchTask?.cancel()
@@ -3575,7 +3601,46 @@ final class PlaybackController: ObservableObject {
                 "spinner.stuck",
                 "afterMs=\(PlayProbe.ms(since: started)) cold=\(cold ? 1 : 0) \(self.handoffItemSummary(self.player?.currentItem))"
             )
+            // Past a full bridge wait plus one invoke. Still no item means resolve never finished.
+            try? await Task.sleep(nanoseconds: 42_000_000_000)
+            guard !Task.isCancelled else { return }
+            self.giveUpResolveThatNeverOpened(generation: generation)
         }
+    }
+
+    /// Resolve never handed the player an item. Stop the spinner and surface the failure.
+    private func giveUpResolveThatNeverOpened(generation: Int) {
+        guard isBuffering, resolveGeneration == generation else { return }
+        guard player?.currentItem == nil else { return }
+        let videoId = nowPlaying?.videoId
+        PlayProbe.log("spinner.give_up", videoId: videoId, "no item")
+        resolveGeneration += 1
+        resolveTask?.cancel()
+        detachPlaybackObservers()
+        player?.pause()
+        isBuffering = false
+        isPlaying = false
+        if lastError != nil {
+            syncPausedState()
+            refreshRemoteCommandEnabled()
+            return
+        }
+        let attempts = (resolveFailureCounts[videoId ?? ""] ?? 0) + 1
+        if let videoId {
+            resolveFailureCounts[videoId] = attempts
+        }
+        let reason = L("player.error.resolve_failed")
+        lastError = reason
+        if attempts >= 2, tryAutoSkipOnFailure(
+            failedVideoId: videoId,
+            errorKind: "timeout"
+        ) {
+            showPlaybackNotice(Lf("playback.skipped_reason", reason))
+            return
+        }
+        showPlaybackNotice(reason)
+        syncPausedState()
+        refreshRemoteCommandEnabled()
     }
 
     /// Observe-only snapshot of the flags that keep the canvas spinner up.
