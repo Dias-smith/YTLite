@@ -898,6 +898,7 @@ final class PlaybackController: ObservableObject {
 
     func removeFromQueue(videoIds: Set<String>) {
         guard !videoIds.isEmpty else { return }
+        let previousNextId = nextPrepareQueueItem()?.videoId
         let currentId = nowPlaying?.videoId
             ?? (queue.indices.contains(queueIndex) ? queue[queueIndex].videoId : nil)
         let wasPlayingCurrent = currentId.map { videoIds.contains($0) } ?? false
@@ -916,10 +917,10 @@ final class PlaybackController: ObservableObject {
             playCurrentQueueItem()
         } else if let currentId, let idx = queue.firstIndex(where: { $0.videoId == currentId }) {
             queueIndex = idx
-            refreshNextPrepareIfNeeded()
+            resolveInsertedNextTrack(previousNextId: previousNextId)
         } else {
             queueIndex = min(queueIndex, queue.count - 1)
-            refreshNextPrepareIfNeeded()
+            resolveInsertedNextTrack(previousNextId: previousNextId)
         }
         persistSession(immediate: true)
         refreshRemoteCommandEnabled()
@@ -2318,27 +2319,6 @@ final class PlaybackController: ObservableObject {
         nextPrepareScheduleTask?.cancel()
         nextPrepareScheduleTask = nil
         scheduledNextPrepareVideoId = nil
-    }
-
-    private func refreshNextPrepareIfNeeded() {
-        #if targetEnvironment(macCatalyst)
-        return
-        #endif
-        guard !isPlayingHLS else { return }
-        guard let next = nextPrepareQueueItem(), !next.isLive else { return }
-        guard !isImportedLocalTrack(next.videoId) else { return }
-        let nextId = next.videoId
-        let primeBefore = NextTrackPrimer.shared.readyVideoId
-        PlaybackPreparer.shared.refreshIfStale(videoId: nextId, preferLiveHLS: false)
-        // After a mid-song refresh, rebuild the prime item when resolve finishes.
-        if primeBefore == nextId, NextTrackPrimer.shared.readyVideoId != nextId,
-           let currentId = nowPlaying?.videoId
-        {
-            nextPrepareScheduleTask?.cancel()
-            nextPrepareScheduleTask = Task { [weak self] in
-                await self?.primeNextTrackIfPossible(videoId: nextId, currentId: currentId)
-            }
-        }
     }
 
     #if targetEnvironment(macCatalyst)
