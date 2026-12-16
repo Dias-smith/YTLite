@@ -250,11 +250,12 @@ struct TrackActionSheet: View {
         let library = store
         let connected = MacCacheLinkCenter.shared.isConnected
         MacCacheProbe.log("menu", "id=\(item.videoId) connected=\(connected ? 1 : 0) title=\(item.title)")
-        dismiss()
         if connected {
+            dismiss()
             MacSingleImportBoard.shared.start(item: item, store: library)
         } else {
-            MacCacheLinkCenter.shared.showsTransferPage = true
+            MacCacheLinkCenter.shared.armTransferPageAfterMenuDismiss()
+            dismiss()
         }
     }
     #endif

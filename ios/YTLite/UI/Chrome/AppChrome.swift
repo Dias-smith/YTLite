@@ -69,7 +69,12 @@ struct AppChrome<Content: View>: View {
         }
         #endif
         #if !targetEnvironment(macCatalyst)
-        .fullScreenCover(isPresented: $macLink.showsTransferPage) {
+        .fullScreenCover(isPresented: Binding(
+            get: { macLink.showsTransferPage && !playerPresentation.isPresented },
+            set: { presented in
+                if !presented { macLink.showsTransferPage = false }
+            }
+        )) {
             MacCacheReceiveSheet {
                 trackActions.notifyListsChanged()
             }

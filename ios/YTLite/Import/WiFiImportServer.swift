@@ -1639,6 +1639,8 @@ final class MacCacheLinkCenter: ObservableObject {
 
     @Published private(set) var isConnected = false
     @Published var showsTransferPage = false
+    /// Set while the track menu is still closing, so the transfer page opens after that sheet is gone.
+    private var transferPageArmed = false
     /// Import or sync is running, so a missed heartbeat must not drop the link.
     var transferActive = false
     private(set) var session: MacCacheTransferSession?
@@ -1646,6 +1648,19 @@ final class MacCacheLinkCenter: ObservableObject {
     private var missedPings = 0
 
     private init() {}
+
+    /// The menu sheet has to finish dismissing before another page can cover the player.
+    func armTransferPageAfterMenuDismiss() {
+        transferPageArmed = true
+    }
+
+    func openTransferPageIfArmed() {
+        guard transferPageArmed else { return }
+        transferPageArmed = false
+        Task { @MainActor in
+            showsTransferPage = true
+        }
+    }
 
     func adopt(_ session: MacCacheTransferSession) {
         self.session = session

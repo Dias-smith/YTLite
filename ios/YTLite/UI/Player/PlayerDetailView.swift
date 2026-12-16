@@ -401,6 +401,10 @@ struct PlayerDetailView: View {
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #if !targetEnvironment(macCatalyst)
+    @ObservedObject private var macLink = MacCacheLinkCenter.shared
+    @Environment(\.selectAppTab) private var selectAppTab
+    #endif
 
     @State private var showSpeedSheet = false
     @State private var showEqualizerSheet = false
@@ -458,6 +462,15 @@ struct PlayerDetailView: View {
             || showSortMenu
             || playerTrackMenu != nil
             || channelSheetItem != nil
+            || isShowingMacTransferPage
+    }
+
+    private var isShowingMacTransferPage: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        macLink.showsTransferPage
+        #endif
     }
 
     var body: some View {
@@ -689,6 +702,9 @@ struct PlayerDetailView: View {
         }
         .sheet(item: $playerTrackMenu, onDismiss: {
             trackActions.dismissAllOverlays()
+            #if !targetEnvironment(macCatalyst)
+            MacCacheLinkCenter.shared.openTransferPageIfArmed()
+            #endif
         }) { context in
             TrackActionSheet(context: context)
                 .environmentObject(trackActions)
@@ -699,6 +715,17 @@ struct PlayerDetailView: View {
                 .presentationContentInteraction(.scrolls)
                 .presentationBackground(YTLiteColor.surfaceElevated)
         }
+        #if !targetEnvironment(macCatalyst)
+        .fullScreenCover(isPresented: $macLink.showsTransferPage) {
+            MacCacheReceiveSheet {
+                trackActions.notifyListsChanged()
+            }
+            .environmentObject(appModel)
+            .environmentObject(trackActions)
+            .environment(\.libraryStore, store)
+            .environment(\.selectAppTab, selectAppTab)
+        }
+        #endif
         .sheet(item: $channelSheetItem) { channel in
             NavigationStack {
                 ChannelVideosView(channel: channel, usesAppWallpaper: false)

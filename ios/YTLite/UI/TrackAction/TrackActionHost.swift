@@ -38,6 +38,13 @@ struct TrackActionHost<Content: View>: View {
                         .presentationBackground(YTLiteColor.surfaceElevated)
                 }
             }
+            #if !targetEnvironment(macCatalyst)
+            .onChange(of: presenter.showActions) { _, showing in
+                if !showing {
+                    MacCacheLinkCenter.shared.openTransferPageIfArmed()
+                }
+            }
+            #endif
             .sheet(isPresented: $playlistPresenter.showActions) {
                 if let context = playlistPresenter.context {
                     PlaylistActionSheet(context: context)
