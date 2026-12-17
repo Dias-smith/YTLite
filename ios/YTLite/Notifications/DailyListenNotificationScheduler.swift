@@ -104,13 +104,16 @@ enum DailyListenNotificationScheduler {
             guard let fireDate = calendar.date(from: comps), fireDate > now else { continue }
             guard let song = songs.randomElement() else { continue }
 
+            let songTitle = song.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = songTitle.isEmpty ? song.videoId : songTitle
             let content = UNMutableNotificationContent()
-            content.title = L("notification.daily_listen.title")
-            content.body = Lf("notification.daily_listen.body", song.title)
+            // Imported songs should be named by their own title, not the app name.
+            content.title = song.isLocalImport ? displayTitle : L("notification.daily_listen.title")
+            content.body = Lf("notification.daily_listen.body", displayTitle)
             content.sound = .default
             content.userInfo = [
                 "videoId": song.videoId,
-                "title": song.title,
+                "title": displayTitle,
                 "channelName": song.channelName,
             ]
 

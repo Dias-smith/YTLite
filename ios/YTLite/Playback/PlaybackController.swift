@@ -1769,12 +1769,47 @@ final class PlaybackController: ObservableObject {
             )
         }
         let avItem = AVPlayerItem(asset: asset)
+        if isLocalFile {
+            applyImportedSongTitle(to: avItem)
+        }
         play(
             playerItem: avItem,
             resumePlaying: resumePlaying,
             seekTo: seekTo,
             streamURL: url
         )
+    }
+
+    /// Local imports have no embedded title, so the system notification would show the file name.
+    private func applyImportedSongTitle(to item: AVPlayerItem) {
+        guard let playing = nowPlaying, isImportedLocalTrack(playing.videoId) else { return }
+        let title = TrackTitle.preferred(
+            playing.title,
+            libraryStore?.displayItem(
+                for: VideoItem(
+                    videoId: playing.videoId,
+                    title: playing.title,
+                    channelName: playing.channelName,
+                    thumbnailURL: playing.thumbnailURL
+                )
+            ).title ?? "",
+            videoId: playing.videoId
+        )
+        guard !TrackTitle.isPlaceholder(title, videoId: playing.videoId) else { return }
+        let titleItem = AVMutableMetadataItem()
+        titleItem.identifier = .commonIdentifierTitle
+        titleItem.value = title as NSString
+        titleItem.extendedLanguageTag = "und"
+        var metadata: [AVMetadataItem] = [titleItem]
+        let artist = playing.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !artist.isEmpty {
+            let artistItem = AVMutableMetadataItem()
+            artistItem.identifier = .commonIdentifierArtist
+            artistItem.value = artist as NSString
+            artistItem.extendedLanguageTag = "und"
+            metadata.append(artistItem)
+        }
+        item.externalMetadata = metadata
     }
 
     private func play(
@@ -2630,6 +2665,9 @@ final class PlaybackController: ObservableObject {
                         "unknown \(self.probeStreamDetailSuffix())"
                     )
                 case .readyToPlay:
+                    if let playing = self.nowPlaying, self.isImportedLocalTrack(playing.videoId) {
+                        self.updateNowPlayingInfo()
+                    }
                     PlayProbe.log(
                         "stream.ready",
                         videoId: videoId,

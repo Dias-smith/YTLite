@@ -682,7 +682,16 @@ final class LibraryStore {
         let tracksById = Dictionary(
             uniqueKeysWithValues: tracks(ids: ids).map { ($0.trackId, $0) }
         )
-        return rows.compactMap { tracksById[$0.trackId]?.asVideoItem }
+        let imported = tracksById.values.contains { $0.isImportedLocally }
+        let metaById: [String: UserTrackMetadata] = imported
+            ? Dictionary(uniqueKeysWithValues: allMetadata().map { ($0.trackId, $0) })
+            : [:]
+        return rows.compactMap { row in
+            guard let track = tracksById[row.trackId] else { return nil }
+            let item = track.asVideoItem
+            guard track.isImportedLocally else { return item }
+            return displayItem(for: item, metaById: metaById)
+        }
     }
 
     func successfullyPlayedSongCount() -> Int {
