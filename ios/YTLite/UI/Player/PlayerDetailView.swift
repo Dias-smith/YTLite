@@ -326,55 +326,216 @@ private struct AudioVinylTonearm: View {
             let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let radius = discSide / 2
             let pivot = CGPoint(x: center.x + radius * 1.05, y: center.y - radius * 0.78)
-            // Playing stylus stays on the vertical center, further right on the grooves.
-            let dx = radius * (0.75 - 1.05)
-            let dy = radius * (0 - (-0.78))
-            let needle = max(2, radius * 0.022)
-            let length = hypot(dx, dy) + needle / 2
+            // Playing stylus sits in the lower-right grooves, not on the midline.
+            let dx = radius * (0.52 - 1.05)
+            let dy = radius * (0.56 - (-0.78))
+            let length = hypot(dx, dy)
             // Clockwise from straight down lands on the disc. Paused swings off the right edge.
             let playDegrees = atan2(-dx, dy) * 180 / .pi
             let armDegrees = isPlaying ? playDegrees : -20.0
-            let armWidth = max(2, radius * 0.03)
-            let base = radius * 0.11
-            armBody(radius: radius, length: length, armWidth: armWidth, base: base)
-                .rotationEffect(.degrees(armDegrees), anchor: .top)
-                .position(x: pivot.x, y: pivot.y + length / 2)
+            let metrics = TonearmMetrics(radius: radius, length: length)
+            armBody(metrics: metrics)
+                .rotationEffect(
+                    .degrees(armDegrees),
+                    anchor: UnitPoint(x: 0.5, y: metrics.overhang / metrics.totalHeight)
+                )
+                .position(
+                    x: pivot.x,
+                    y: pivot.y + metrics.totalHeight / 2 - metrics.overhang
+                )
                 .animation(.spring(response: 0.62, dampingFraction: 0.78), value: isPlaying)
         }
         .allowsHitTesting(false)
     }
 
-    /// Arm and stylus follow the theme while playing, and turn white when paused.
-    private var toneColor: Color {
-        isPlaying ? YTLiteColor.accent : Color.white
-    }
+    private func armBody(metrics: TonearmMetrics) -> some View {
+        Canvas { context, size in
+            let mid = size.width / 2
+            let pivotY = metrics.overhang
+            let tipY = size.height - metrics.tipClearance
+            let base = metrics.base
+            let headH = metrics.headHeight
+            let headW = metrics.headWidth
+            let stroke = metrics.armWidth
+            let edge = max(0.9, metrics.radius * 0.007)
 
-    private func armBody(radius: CGFloat, length: CGFloat, armWidth: CGFloat, base: CGFloat) -> some View {
-        let headWidth = max(armWidth * 2.1, radius * 0.07)
-        let headHeight = max(armWidth * 1.35, radius * 0.045)
-        let needle = max(2, radius * 0.022)
-        return ZStack(alignment: .top) {
-            Capsule()
-                .fill(toneColor)
-                .frame(width: armWidth, height: length - headHeight)
-            Circle()
-                .fill(Color(white: 0.58))
-                .frame(width: base, height: base)
-                .overlay {
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6)
+            // Elbow bows outward, then the headshell follows that angle back to the stylus.
+            let bend = CGFloat(36) * .pi / 180
+            let armStart = pivotY + base * 0.46
+            let along = headH * 0.78
+            let armEnd = CGPoint(
+                x: mid + sin(bend) * along,
+                y: tipY - cos(bend) * along
+            )
+            let span = armEnd.y - armStart
+            let handle = span * 0.40
+            var arm = Path()
+            arm.move(to: CGPoint(x: mid, y: armStart))
+            arm.addCurve(
+                to: armEnd,
+                control1: CGPoint(x: mid + metrics.radius * 0.05, y: armStart + span * 0.30),
+                control2: CGPoint(
+                    x: armEnd.x + sin(bend) * handle,
+                    y: armEnd.y - cos(bend) * handle
+                )
+            )
+            context.stroke(
+                arm,
+                with: .color(Color(white: 0.58)),
+                style: StrokeStyle(lineWidth: stroke + edge, lineCap: .round)
+            )
+            context.stroke(
+                arm,
+                with: .color(Color(white: 0.10)),
+                style: StrokeStyle(lineWidth: stroke, lineCap: .round)
+            )
+
+            context.drawLayer { layer in
+                layer.translateBy(x: mid, y: tipY)
+                layer.rotate(by: .radians(bend))
+                let body = CGRect(x: -headW / 2, y: -headH, width: headW, height: headH * 0.90)
+                let bodyRadius = headH * 0.16
+                layer.fill(
+                    Path(roundedRect: body, cornerRadius: bodyRadius),
+                    with: .color(Color(white: 0.10))
+                )
+                let lip = CGRect(
+                    x: -headW / 2 + headW * 0.10,
+                    y: -headH + headH * 0.12,
+                    width: max(1.2, headW * 0.16),
+                    height: headH * 0.52
+                )
+                layer.fill(
+                    Path(roundedRect: lip, cornerRadius: lip.width / 2),
+                    with: .color(Color(white: 0.30))
+                )
+                let shade = CGRect(
+                    x: headW / 2 - headW * 0.22,
+                    y: -headH + headH * 0.16,
+                    width: max(1, headW * 0.09),
+                    height: headH * 0.46
+                )
+                layer.fill(
+                    Path(roundedRect: shade, cornerRadius: shade.width / 2),
+                    with: .color(Color(white: 0.03))
+                )
+                layer.stroke(
+                    Path(roundedRect: body, cornerRadius: bodyRadius),
+                    with: .color(Color(white: 0.50)),
+                    lineWidth: max(1, edge * 0.85)
+                )
+                let seam = CGRect(
+                    x: -headW * 0.36,
+                    y: -headH * 0.74,
+                    width: headW * 0.72,
+                    height: max(1, headH * 0.04)
+                )
+                layer.fill(
+                    Path(roundedRect: seam, cornerRadius: seam.height / 2),
+                    with: .color(Color(white: 0.42))
+                )
+                let stripeW = headW * 0.72
+                let stripeH = max(1.5, headH * 0.05)
+                for index in 0..<2 {
+                    let stripe = CGRect(
+                        x: -stripeW / 2,
+                        y: -headH * 0.28 - CGFloat(index) * stripeH * 2.6,
+                        width: stripeW,
+                        height: stripeH
+                    )
+                    layer.fill(
+                        Path(roundedRect: stripe, cornerRadius: stripeH / 2),
+                        with: .color(Color(white: index == 0 ? 0.92 : 0.70))
+                    )
                 }
-                .offset(y: -base / 2)
-            Capsule()
-                .fill(toneColor)
-                .frame(width: headWidth, height: headHeight)
-                .offset(y: length - headHeight - needle * 0.35)
-            Circle()
-                .fill(toneColor)
-                .frame(width: needle, height: needle)
-                .offset(y: length - needle)
+                var needle = Path()
+                needle.move(to: CGPoint(x: 0, y: 0))
+                needle.addLine(to: CGPoint(x: -headW * 0.16, y: -headH * 0.11))
+                needle.addLine(to: CGPoint(x: headW * 0.16, y: -headH * 0.11))
+                needle.closeSubpath()
+                layer.fill(needle, with: .color(Color(white: 0.82)))
+            }
+
+            let baseRect = CGRect(x: mid - base / 2, y: pivotY - base / 2, width: base, height: base)
+            context.fill(Path(ellipseIn: baseRect), with: .color(Color(white: 0.16)))
+
+            let weight = CGRect(
+                x: mid - metrics.weightWidth / 2,
+                y: pivotY - base * 0.86,
+                width: metrics.weightWidth,
+                height: metrics.weightHeight
+            )
+            context.fill(
+                Path(roundedRect: weight, cornerRadius: metrics.weightWidth * 0.22),
+                with: .color(Color(white: 0.68))
+            )
+
+            let ringInset = base * 0.18
+            let ring = baseRect.insetBy(dx: ringInset, dy: ringInset)
+            context.stroke(
+                Path(ellipseIn: ring),
+                with: .color(Color(white: 0.82)),
+                lineWidth: max(1.6, metrics.radius * 0.014)
+            )
+            let hubInset = base * 0.33
+            context.fill(
+                Path(ellipseIn: baseRect.insetBy(dx: hubInset, dy: hubInset)),
+                with: .color(Color(white: 0.38))
+            )
+            let screw = base * 0.08
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: mid + base * 0.22,
+                    y: pivotY + base * 0.10,
+                    width: screw,
+                    height: screw
+                )),
+                with: .color(Color(white: 0.62))
+            )
+
+            let collarW = stroke * 1.45
+            let collarH = stroke * 1.65
+            let collar = CGRect(
+                x: mid - collarW / 2,
+                y: pivotY + base * 0.40,
+                width: collarW,
+                height: collarH
+            )
+            context.fill(
+                Path(roundedRect: collar, cornerRadius: collarW * 0.28),
+                with: .color(Color(red: 0.93, green: 0.86, blue: 0.74))
+            )
         }
-        .frame(width: max(base, headWidth), height: length, alignment: .top)
+        .frame(width: metrics.width, height: metrics.totalHeight)
+    }
+}
+
+private struct TonearmMetrics {
+    let radius: CGFloat
+    let length: CGFloat
+    let base: CGFloat
+    let overhang: CGFloat
+    let width: CGFloat
+    let armWidth: CGFloat
+    let headWidth: CGFloat
+    let headHeight: CGFloat
+    let weightWidth: CGFloat
+    let weightHeight: CGFloat
+
+    var tipClearance: CGFloat { max(8, headWidth * 0.75) }
+    var totalHeight: CGFloat { length + overhang + tipClearance }
+
+    init(radius: CGFloat, length: CGFloat) {
+        self.radius = radius
+        self.length = length
+        base = radius * 0.38
+        overhang = base * 1.02
+        armWidth = max(3.6, radius * 0.044)
+        headWidth = max(armWidth * 2.25, radius * 0.09)
+        headHeight = max(armWidth * 4.6, radius * 0.17)
+        weightWidth = base * 0.40
+        weightHeight = base * 0.50
+        width = max(base, headWidth) + radius * 0.78
     }
 }
 
