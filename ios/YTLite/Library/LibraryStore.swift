@@ -1879,10 +1879,11 @@ final class LibraryStore {
                 )
             )
         }
+        // Keep the video id so a later lookup can replace it. A display label would stick.
         return upsertTrack(
             from: VideoItem(
                 videoId: videoId,
-                title: L("import.mac.unknown_song"),
+                title: videoId,
                 channelName: "",
                 thumbnailURL: PlaybackCachedCover.resolveURL(videoId: videoId)
             )
@@ -2181,7 +2182,7 @@ final class LibraryStore {
 
     /// One pass over existing rows so later launches can query the flag alone.
     func backfillPlaceholderTitleFlagsIfNeeded() {
-        let key = "ytlite.library.titlePlaceholderBackfill.v1"
+        let key = "ytlite.library.titlePlaceholderBackfill.v2"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         let all = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
         var changed = false

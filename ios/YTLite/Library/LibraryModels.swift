@@ -345,11 +345,22 @@ struct HistoryDisplayItem: Identifiable, Equatable, Hashable, Sendable {
 
 /// Guards against resolve/sync fallbacks that use the YouTube video id as the title.
 enum TrackTitle {
-    /// True when `title` is blank or literally the video id (common stream-resolve fallback).
+    /// True when `title` is blank, the video id, or the send-list stand-in written before a real name was known.
     static func isPlaceholder(_ title: String, videoId: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || trimmed == videoId
+        return trimmed.isEmpty || trimmed == videoId || unknownSongLabels.contains(trimmed)
     }
+
+    /// Every translation of `import.mac.unknown_song`. A saved copy must stay replaceable.
+    private static let unknownSongLabels: Set<String> = [
+        "Unknown song",
+        "أغنية غير معروفة",
+        "Canción desconocida",
+        "Morceau inconnu",
+        "अज्ञात गाना",
+        "Música desconhecida",
+        "未知歌曲",
+    ]
 
     /// First non-placeholder candidate, else first non-empty, else `videoId`.
     static func preferred(_ candidates: String..., videoId: String) -> String {
