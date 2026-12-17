@@ -1387,6 +1387,26 @@ final class LibraryStore {
         save()
     }
 
+    /// Same artwork rule as the playlist detail header: a chosen cover, otherwise
+    /// up to four track pictures in playlist order (a collage once there are four).
+    func playlistArtworkURLs(_ playlist: LibraryPlaylist) -> [URL] {
+        if let url = PlaylistCoverStorage.resolveURL(playlist.coverUrlOrPath) {
+            return [url]
+        }
+        guard playlist.systemType == nil else { return [] }
+        let live = liveTracksByIdentifier()
+        let metaById = Dictionary(uniqueKeysWithValues: allMetadata().map { ($0.trackId, $0) })
+        return Array(
+            playlist.entries
+                .sorted { $0.position < $1.position }
+                .compactMap { entry -> URL? in
+                    guard let track = storedTrack(for: entry, live: live) else { return nil }
+                    return displayItem(for: track.asVideoItem, metaById: metaById).thumbnailURL
+                }
+                .prefix(4)
+        )
+    }
+
     func updatePlaylistCover(_ playlist: LibraryPlaylist, coverUrlOrPath: String?) {
         guard playlist.systemType == nil else { return }
         let previous = playlist.coverUrlOrPath

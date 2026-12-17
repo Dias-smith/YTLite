@@ -1057,7 +1057,7 @@ struct LibraryView: View {
         List {
             ForEach(reorderItems) { item in
                 HStack(spacing: 14) {
-                    SystemCoverView(cover: item.cover, url: item.coverURL)
+                    SystemCoverView(cover: item.cover, urls: item.coverURLs)
                         .frame(width: 48, height: 48)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
@@ -1113,7 +1113,7 @@ struct LibraryView: View {
                 title: item.title,
                 subtitle: item.subtitle,
                 cover: item.cover,
-                coverURL: item.coverURL,
+                coverURLs: item.coverURLs,
                 showsMore: showsMore && !isSelectionMode
             )
         }
@@ -1180,7 +1180,7 @@ struct LibraryView: View {
             ZStack(alignment: .topLeading) {
                 // GeometryReader keeps custom covers square so grid rows stay aligned.
                 GeometryReader { geo in
-                    SystemCoverView(cover: item.cover, url: item.coverURL, fillsContainer: true)
+                    SystemCoverView(cover: item.cover, urls: item.coverURLs, fillsContainer: true)
                         .frame(width: geo.size.width, height: geo.size.width)
                 }
                 .aspectRatio(1, contentMode: .fit)
@@ -1209,11 +1209,11 @@ struct LibraryView: View {
         title: String,
         subtitle: String,
         cover: SystemCover,
-        coverURL: URL? = nil,
+        coverURLs: [URL] = [],
         showsMore: Bool = false
     ) -> some View {
         HStack(spacing: 14) {
-            SystemCoverView(cover: cover, url: coverURL)
+            SystemCoverView(cover: cover, urls: coverURLs)
             VStack(alignment: .leading, spacing: YTLiteLayout.stackTight) {
                 Text(title)
                     .font(YTLiteType.rowTitle)
@@ -1473,7 +1473,12 @@ struct LibraryView: View {
     }
 
     private func orderedPlaylistItems() -> [PlaylistDisplayItem] {
-        let mapped = playlists.map { PlaylistDisplayItem.playlist($0) }
+        let mapped = playlists.map { playlist in
+            PlaylistDisplayItem.playlist(
+                playlist,
+                coverURLs: store?.playlistArtworkURLs(playlist) ?? []
+            )
+        }
         let importedCount = store?.offlineSongCount() ?? 0
         let importedItem = PlaylistDisplayItem.imported(songCount: importedCount)
         let historyItem = PlaylistDisplayItem.history(songCount: store?.historySongCount() ?? 0)
@@ -1670,7 +1675,7 @@ private struct PlaylistDisplayItem: Identifiable {
     let title: String
     let subtitle: String
     let cover: SystemCover
-    let coverURL: URL?
+    let coverURLs: [URL]
     let systemType: String?
 
     var isSelectable: Bool {
@@ -1679,7 +1684,7 @@ private struct PlaylistDisplayItem: Identifiable {
         return playlist.systemType == nil
     }
 
-    static func playlist(_ playlist: LibraryPlaylist) -> PlaylistDisplayItem {
+    static func playlist(_ playlist: LibraryPlaylist, coverURLs: [URL] = []) -> PlaylistDisplayItem {
         let cover: SystemCover = {
             switch playlist.systemType {
             case SystemPlaylistType.favorites: return .liked
@@ -1706,7 +1711,7 @@ private struct PlaylistDisplayItem: Identifiable {
             title: title,
             subtitle: subtitle,
             cover: cover,
-            coverURL: PlaylistCoverStorage.resolveURL(playlist.coverUrlOrPath),
+            coverURLs: coverURLs,
             systemType: playlist.systemType
         )
     }
@@ -1718,7 +1723,7 @@ private struct PlaylistDisplayItem: Identifiable {
             title: L("library.history"),
             subtitle: Lf("common.system_n_songs", songCount),
             cover: .history,
-            coverURL: nil,
+            coverURLs: [],
             systemType: "history"
         )
     }
@@ -1730,7 +1735,7 @@ private struct PlaylistDisplayItem: Identifiable {
             title: L("import.list.title"),
             subtitle: Lf("common.system_n_songs", songCount),
             cover: .imported,
-            coverURL: nil,
+            coverURLs: [],
             systemType: SystemPlaylistType.imported
         )
     }
@@ -1742,7 +1747,7 @@ private enum SystemCover {
 
 private struct SystemCoverView: View {
     let cover: SystemCover
-    var url: URL?
+    var urls: [URL] = []
     var fillsContainer: Bool = false
 
     var body: some View {
@@ -1788,7 +1793,18 @@ private struct SystemCoverView: View {
                 Image(systemName: "music.note.list")
                     .foregroundStyle(YTLiteColor.onSurfaceVariant)
             case .custom:
-                if let url {
+                if urls.count >= 4 {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            collageCell(urls[0])
+                            collageCell(urls[1])
+                        }
+                        HStack(spacing: 0) {
+                            collageCell(urls[2])
+                            collageCell(urls[3])
+                        }
+                    }
+                } else if let url = urls.first {
                     RemoteImage(url: url, contentMode: .fill)
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 } else {
@@ -1798,6 +1814,12 @@ private struct SystemCoverView: View {
                 }
             }
         }
+    }
+
+    private func collageCell(_ url: URL) -> some View {
+        RemoteImage(url: url, contentMode: .fill, maxPointSize: 160)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
     }
 }
 

@@ -35,6 +35,7 @@ struct PlaylistDetailView: View {
     @State private var showDeleteConfirm = false
     /// Long-press arms drag handles. They stay off while the list is just scrolling.
     @State private var isReorderArmed = false
+    @State private var reorderEditMode: EditMode = .inactive
     @State private var scrollBridge = PlaylistDetailScrollBridge()
     @State private var showsPause = false
     @State private var playlistPlaybackActive = false
@@ -140,6 +141,7 @@ struct PlaylistDetailView: View {
                         PlaylistDetailTrackRow(
                             row: row,
                             isSelectionMode: isSelectionMode,
+                            isReordering: isReorderArmed,
                             isSelected: selectedIds.contains(row.trackId),
                             onPlay: {
                                 if isSelectionMode {
@@ -158,10 +160,6 @@ struct PlaylistDetailView: View {
                             }
                         )
                         .equatable()
-                        .onLongPressGesture(minimumDuration: 0.45) {
-                            guard !isSelectionMode, cachedTracks.count > 1 else { return }
-                            isReorderArmed = true
-                        }
                         .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
                         .listRowBackground(YTLiteColor.background)
                         .id("\(tracksVersion)-\(row.trackId)")
@@ -180,7 +178,10 @@ struct PlaylistDetailView: View {
             }
         )
         .ytLiteMiniPlayerScrollInset()
-        .environment(\.editMode, .constant(canReorder && !isSelectionMode && !cachedTracks.isEmpty ? .active : .inactive))
+        .environment(\.editMode, $reorderEditMode)
+        .onChange(of: canReorder) { _, enabled in
+            reorderEditMode = enabled ? .active : .inactive
+        }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("")
         .toolbar(.visible, for: .navigationBar)
@@ -363,6 +364,11 @@ struct PlaylistDetailView: View {
                             .foregroundStyle(YTLiteColor.accent)
                     }
                     .buttonStyle(.plain)
+                } else if cachedTracks.count > 1 {
+                    selectionIconButton("line.3.horizontal") {
+                        isReorderArmed = true
+                    }
+                    .accessibilityLabel(L("library.reorder_songs"))
                 }
                 if !cachedTracks.isEmpty {
                     selectionIconButton("checkmark.circle") {
@@ -597,7 +603,6 @@ struct PlaylistDetailView: View {
         store?.reorderPlaylistTracks(live, orderedTrackIds: ids)
         let byId = Dictionary(uniqueKeysWithValues: cachedTracks.map { ($0.trackId, $0) })
         cachedTracks = ids.compactMap { byId[$0] }
-        isReorderArmed = false
         onChange()
     }
 
@@ -663,6 +668,7 @@ struct PlaylistDetailView: View {
 private struct PlaylistDetailTrackRow: View, Equatable {
     let row: PlaylistDetailTrack
     var isSelectionMode: Bool = false
+    var isReordering: Bool = false
     var isSelected: Bool = false
     let onPlay: () -> Void
     let onMore: () -> Void
@@ -674,6 +680,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             && lhs.row.item.durationText == rhs.row.item.durationText
             && lhs.row.item.thumbnailURL == rhs.row.item.thumbnailURL
             && lhs.isSelectionMode == rhs.isSelectionMode
+            && lhs.isReordering == rhs.isReordering
             && lhs.isSelected == rhs.isSelected
     }
 
@@ -715,21 +722,23 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             }
             .buttonStyle(.plain)
 
-            #if targetEnvironment(macCatalyst)
-            if isSelectionMode {
-                MacSongCacheButton(
-                    videoId: row.trackId,
-                    thumbnailURL: row.item.thumbnailURL,
-                    isLive: row.item.isLive
-                )
-            } else {
-                trackMenu
+            if !isReordering {
+                #if targetEnvironment(macCatalyst)
+                if isSelectionMode {
+                    MacSongCacheButton(
+                        videoId: row.trackId,
+                        thumbnailURL: row.item.thumbnailURL,
+                        isLive: row.item.isLive
+                    )
+                } else {
+                    trackMenu
+                }
+                #else
+                if !isSelectionMode {
+                    trackMenu
+                }
+                #endif
             }
-            #else
-            if !isSelectionMode {
-                trackMenu
-            }
-            #endif
         }
         .padding(.vertical, 2)
     }
