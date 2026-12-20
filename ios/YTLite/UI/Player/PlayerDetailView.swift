@@ -51,31 +51,375 @@ struct AudioVinylStage: View {
     let coverURL: URL?
     let isPlaying: Bool
     var showsTonearm = true
+    /// Player detail passes the track id so a song change can swap the record.
+    var trackID: String? = nil
+    var animatesTrackChange = false
+
+    @State private var shownTrackID: String?
+    @State private var shownCover: URL?
+    @State private var armLifted = false
+    @State private var swapTask: Task<Void, Never>?
+    /// Cover for the track that is about to land. The URL can arrive after the id.
+    @State private var incomingTrackID: String?
+    @State private var incomingCover: URL?
+    /// Bumped when the prepared disc should slide in. The slide itself runs on the layer.
+    @State private var swapID = 0
 
     var body: some View {
         GeometryReader { geo in
             let widthFactor: CGFloat = showsTonearm ? 0.62 : 0.92
             let side = min(geo.size.width * widthFactor, geo.size.height * 0.86)
+            let discPlaying = isPlaying && !armLifted
             ZStack {
-                AudioVinylDisc(coverURL: coverURL, isPlaying: isPlaying)
+                if animatesTrackChange {
+                    AudioVinylSwapHostView(
+                        coverURL: shownTrackID == nil ? coverURL : shownCover,
+                        preparedCoverURL: incomingCover,
+                        preparing: incomingTrackID != nil,
+                        isPlaying: discPlaying,
+                        swapID: swapID,
+                        discSide: side
+                    )
+                } else {
+                    AudioVinylDisc(
+                        coverURL: shownTrackID == nil ? coverURL : shownCover,
+                        isPlaying: discPlaying
+                    )
                     .frame(width: side, height: side)
+                }
                 if showsTonearm {
-                    AudioVinylTonearm(isPlaying: isPlaying, discSide: side)
+                    AudioVinylTonearm(isPlaying: discPlaying, discSide: side)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear {
+                shownTrackID = trackID
+                shownCover = coverURL
+                incomingTrackID = nil
+                incomingCover = nil
+                armLifted = false
+                prefetchCover(coverURL)
+            }
+            .onChange(of: trackID) { _, newID in
+                handleTrackChange(newID)
+            }
+            .onChange(of: coverURL) { _, url in
+                // The new cover can arrive after the track id. Same song, no second swap.
+                if !animatesTrackChange || shownTrackID == nil || trackID == shownTrackID {
+                    shownCover = url
+                }
+                if trackID == incomingTrackID {
+                    incomingCover = url
+                    prefetchCover(url)
+                }
+            }
+            .onDisappear {
+                swapTask?.cancel()
+                swapTask = nil
+                armLifted = false
+            }
+        }
+    }
+
+    private func handleTrackChange(_ newID: String?) {
+        guard animatesTrackChange else {
+            shownTrackID = newID
+            shownCover = coverURL
+            return
+        }
+        guard let newID, newID != shownTrackID else { return }
+        guard shownTrackID != nil else {
+            shownTrackID = newID
+            shownCover = coverURL
+            prefetchCover(coverURL)
+            return
+        }
+        incomingTrackID = newID
+        incomingCover = coverURL
+        prefetchCover(coverURL)
+        beginSwap(to: newID)
+    }
+
+    private func prefetchCover(_ url: URL?) {
+        guard let url else { return }
+        Task {
+            _ = await ImageStore.shared.image(for: url, maxPixelSize: 640)
+        }
+    }
+
+    private func beginSwap(to newID: String) {
+        swapTask?.cancel()
+        swapTask = Task { @MainActor in
+            armLifted = true
+            // The spare disc is drawn while the arm lifts, so the slide does not start on a blank frame.
+            try? await Task.sleep(nanoseconds: 340_000_000)
+            guard !Task.isCancelled else { return }
+            // Use the cover that arrived during the lift, not the URL captured at skip time.
+            shownCover = incomingCover ?? coverURL
+            shownTrackID = newID
+            swapID += 1
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            incomingTrackID = nil
+            armLifted = false
         }
     }
 }
 
-private struct AudioVinylDisc: View {
+/// Two records stay mounted. The next cover is drawn during the arm lift, then Core Animation slides them.
+private struct AudioVinylSwapHostView: UIViewRepresentable {
     let coverURL: URL?
+    let preparedCoverURL: URL?
+    let preparing: Bool
     let isPlaying: Bool
+    let swapID: Int
+    let discSide: CGFloat
 
-    var body: some View {
-        AudioVinylSpinHostView(coverURL: coverURL, isPlaying: isPlaying)
-        .overlay {
-            Circle()
+    func makeUIView(context: Context) -> AudioVinylSwapHost {
+        let host = AudioVinylSwapHost()
+        host.discSide = discSide
+        host.sync(
+            cover: coverURL,
+            prepared: preparedCoverURL,
+            preparing: preparing,
+            isPlaying: isPlaying,
+            swapID: swapID
+        )
+        return host
+    }
+
+    func updateUIView(_ uiView: AudioVinylSwapHost, context: Context) {
+        uiView.discSide = discSide
+        uiView.sync(
+            cover: coverURL,
+            prepared: preparedCoverURL,
+            preparing: preparing,
+            isPlaying: isPlaying,
+            swapID: swapID
+        )
+    }
+}
+
+private final class AudioVinylSwapHost: UIView {
+    var discSide: CGFloat = 0 {
+        didSet {
+            guard discSide != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+
+    private let slotA = VinylDiscSlot()
+    private let slotB = VinylDiscSlot()
+    private var frontIsA = true
+    private var animating = false
+    private var preparing = false
+    private var primed = false
+    private var lastSwapID = 0
+    private var slideGeneration = 0
+    private var frontCover: URL?
+    private var parkedCover: URL?
+    private var playing = false
+
+    private var front: VinylDiscSlot { frontIsA ? slotA : slotB }
+    private var parked: VinylDiscSlot { frontIsA ? slotB : slotA }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = false
+        isUserInteractionEnabled = false
+        addSubview(slotA)
+        addSubview(slotB)
+        parked.alpha = 0
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func sync(cover: URL?, prepared: URL?, preparing: Bool, isPlaying: Bool, swapID: Int) {
+        self.preparing = preparing
+        playing = isPlaying
+        if !primed {
+            primed = true
+            lastSwapID = swapID
+            frontCover = cover
+            front.setCover(cover)
+        } else if swapID != lastSwapID {
+            lastSwapID = swapID
+            if animating { finishSlide() }
+            let next = prepared ?? cover
+            parkedCover = next
+            parked.setCover(next)
+            parked.setPlaying(false)
+            startSlide()
+            return
+        }
+        if animating {
+            // A late cover belongs on the disc that is sliding in.
+            if parkedCover != cover {
+                parkedCover = cover
+                parked.setCover(cover)
+            }
+            front.setPlaying(false)
+            return
+        }
+        if frontCover != cover {
+            frontCover = cover
+            front.setCover(cover)
+        }
+        front.setPlaying(isPlaying)
+        if preparing {
+            if parkedCover != prepared {
+                parkedCover = prepared
+                parked.setCover(prepared)
+            }
+            parked.setPlaying(false)
+            parked.alpha = 0
+        } else {
+            parked.alpha = 0
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !animating else { return }
+        let side = discSide > 1 ? discSide : min(bounds.width, bounds.height)
+        let frame = CGRect(
+            x: (bounds.width - side) / 2,
+            y: (bounds.height - side) / 2,
+            width: side,
+            height: side
+        )
+        front.bounds = CGRect(origin: .zero, size: frame.size)
+        front.center = CGPoint(x: frame.midX, y: frame.midY)
+        front.transform = .identity
+        front.alpha = 1
+        parked.bounds = front.bounds
+        parked.center = front.center
+        parked.transform = CGAffineTransform(translationX: side * 1.15, y: 0)
+        parked.alpha = 0
+    }
+
+    private func startSlide() {
+        layoutIfNeeded()
+        slideGeneration += 1
+        let generation = slideGeneration
+        animating = true
+        front.setPlaying(false)
+        let travel = (discSide > 1 ? discSide : front.bounds.width) * 1.15
+        parked.transform = CGAffineTransform(translationX: travel, y: 0)
+        parked.alpha = 0
+        front.transform = .identity
+        front.alpha = 1
+
+        let duration: CFTimeInterval = 0.48
+        let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.slideGeneration == generation else { return }
+            self.finishSlide()
+        }
+        animate(front, translation: -travel, opacity: 0, duration: duration, timing: timing)
+        animate(parked, translation: 0, opacity: 1, duration: duration, timing: timing)
+        CATransaction.commit()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        front.transform = CGAffineTransform(translationX: -travel, y: 0)
+        front.alpha = 0
+        parked.transform = .identity
+        parked.alpha = 1
+        CATransaction.commit()
+    }
+
+    private func animate(
+        _ slot: VinylDiscSlot,
+        translation: CGFloat,
+        opacity: Float,
+        duration: CFTimeInterval,
+        timing: CAMediaTimingFunction
+    ) {
+        let move = CABasicAnimation(keyPath: "transform.translation.x")
+        move.fromValue = slot.layer.presentation()?.value(forKeyPath: "transform.translation.x") ?? slot.transform.tx
+        move.toValue = translation
+        move.duration = duration
+        move.timingFunction = timing
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = slot.layer.presentation()?.opacity ?? Float(slot.alpha)
+        fade.toValue = opacity
+        fade.duration = duration
+        fade.timingFunction = timing
+
+        slot.layer.add(move, forKey: "swapMove")
+        slot.layer.add(fade, forKey: "swapFade")
+    }
+
+    private func finishSlide() {
+        guard animating else { return }
+        front.layer.removeAnimation(forKey: "swapMove")
+        front.layer.removeAnimation(forKey: "swapFade")
+        parked.layer.removeAnimation(forKey: "swapMove")
+        parked.layer.removeAnimation(forKey: "swapFade")
+        frontIsA.toggle()
+        frontCover = parkedCover
+        animating = false
+        front.setPlaying(playing)
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+}
+
+/// One record: the face spins, the gloss stays still, and the shadow is a layer path.
+private final class VinylDiscSlot: UIView {
+    private let spin = AudioVinylSpinHost()
+    private let gloss = CALayer()
+    private var cover: URL?
+    private var coverSet = false
+    private var glossSide: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        clipsToBounds = false
+        addSubview(spin)
+        // Screen blend has to sit above the spinning face, not inside its own hosting view.
+        gloss.compositingFilter = "screenBlendMode"
+        layer.addSublayer(gloss)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.45
+        layer.shadowRadius = 18
+        layer.shadowOffset = CGSize(width: 0, height: 8)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setCover(_ url: URL?) {
+        guard !coverSet || cover != url else { return }
+        coverSet = true
+        cover = url
+        spin.setCover(url)
+    }
+
+    func setPlaying(_ playing: Bool) {
+        spin.setPlaying(playing)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        spin.frame = bounds
+        gloss.frame = bounds
+        layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
+        let side = min(bounds.width, bounds.height)
+        guard side > 1, abs(side - glossSide) > 0.5 else { return }
+        glossSide = side
+        gloss.contents = Self.glossImage(side: side, scale: traitCollection.displayScale)?.cgImage
+    }
+
+    private static func glossImage(side: CGFloat, scale: CGFloat) -> UIImage? {
+        let renderer = ImageRenderer(
+            content: Circle()
                 .fill(
                     AngularGradient(
                         colors: [
@@ -88,9 +432,40 @@ private struct AudioVinylDisc: View {
                         center: .center
                     )
                 )
-                .blendMode(.screen)
-                .allowsHitTesting(false)
-        }
+                .frame(width: side, height: side)
+        )
+        renderer.scale = scale
+        return renderer.uiImage
+    }
+}
+
+private struct AudioVinylGloss: View {
+    var body: some View {
+        Circle()
+            .fill(
+                AngularGradient(
+                    colors: [
+                        Color.white.opacity(0.16),
+                        Color.white.opacity(0.02),
+                        Color.clear,
+                        Color.white.opacity(0.08),
+                        Color.clear,
+                    ],
+                    center: .center
+                )
+            )
+            .blendMode(.screen)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct AudioVinylDisc: View {
+    let coverURL: URL?
+    let isPlaying: Bool
+
+    var body: some View {
+        AudioVinylSpinHostView(coverURL: coverURL, isPlaying: isPlaying)
+        .overlay { AudioVinylGloss() }
         .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
     }
 }
@@ -189,9 +564,14 @@ private struct AudioVinylFace: View {
 
     var body: some View {
         ZStack {
-            Circle()
-                .fill(Color.black)
-            AudioVinylGrooves()
+            // Grooves stay rasterized. The cover is loaded after the first frame,
+            // so it stays outside the raster or a cached photo never replaces the blank label.
+            ZStack {
+                Circle()
+                    .fill(Color.black)
+                AudioVinylGrooves()
+            }
+            .drawingGroup(opaque: false)
             coverLabel
             Circle()
                 .fill(Color.black)
@@ -199,7 +579,6 @@ private struct AudioVinylFace: View {
             Circle()
                 .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
         }
-        .drawingGroup(opaque: false)
     }
 
     private var coverLabel: some View {
@@ -219,11 +598,12 @@ private struct VinylCenterCover: View {
 
     @Environment(\.displayScale) private var displayScale
     @State private var circle: UIImage?
+    @State private var circleKey = ""
 
     var body: some View {
         Group {
-            if let circle {
-                Image(uiImage: circle)
+            if let image = labelImage {
+                Image(uiImage: image)
                     .resizable()
                     .interpolation(.high)
             } else {
@@ -236,28 +616,85 @@ private struct VinylCenterCover: View {
             Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
         }
         .task(id: taskId) {
+            guard diameter > 1 else { return }
             await load()
         }
     }
 
+    /// Paint a cover that is already in memory on the first frame, instead of a gray label.
+    private var labelImage: UIImage? {
+        if circleKey == taskId, let circle { return circle }
+        return Self.cachedCircle(url: url, pixels: pixelBudget)
+    }
+
+    private var pixelBudget: Int {
+        max(1, Int(diameter * displayScale))
+    }
+
     private var taskId: String {
-        "\(url?.absoluteString ?? "")|\(Int(diameter * displayScale))"
+        "\(url?.absoluteString ?? "")|\(pixelBudget)"
     }
 
     private func load() async {
         guard let url else {
             circle = nil
+            circleKey = taskId
             return
         }
-        let pixels = max(1, Int(diameter * displayScale))
-        let loaded: UIImage?
-        if let cached = ImageStore.shared.memoryHit(url, maxPixelSize: pixels) {
-            loaded = cached
-        } else {
-            loaded = await ImageStore.shared.image(for: url, maxPixelSize: pixels)
+        let pixels = pixelBudget
+        if let ready = Self.cachedCircle(url: url, pixels: pixels) {
+            circle = ready
+            circleKey = taskId
         }
-        guard !Task.isCancelled else { return }
-        circle = loaded.map(Self.centerCircle)
+        // 640 matches Now Playing and the prefetch, so a weak network downloads the cover once.
+        let fetchPixels = 640
+        if ImageStore.shared.memoryHit(url, maxPixelSize: fetchPixels) != nil,
+           let ready = Self.cachedCircle(url: url, pixels: pixels) {
+            circle = ready
+            circleKey = taskId
+            return
+        }
+        for attempt in 0..<5 {
+            let loaded = await ImageStore.shared.image(for: url, maxPixelSize: fetchPixels)
+            guard !Task.isCancelled else { return }
+            if let loaded {
+                let cropped = Self.centerCircle(loaded)
+                Self.storeCircle(cropped, url: url, pixels: pixels)
+                circle = cropped
+                circleKey = taskId
+                return
+            }
+            if attempt < 4 {
+                try? await Task.sleep(nanoseconds: UInt64(800_000_000 * (attempt + 1)))
+            }
+        }
+    }
+
+    private static let circleCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
+        return cache
+    }()
+
+    private static func circleCacheKey(url: URL, pixels: Int) -> NSString {
+        "\(url.absoluteString)|\(pixels)" as NSString
+    }
+
+    private static func cachedCircle(url: URL?, pixels: Int) -> UIImage? {
+        guard let url, pixels > 1 else { return nil }
+        let key = circleCacheKey(url: url, pixels: pixels)
+        if let hit = circleCache.object(forKey: key) { return hit }
+        // Local cover files are already on disk. Decode them now so the label is not blank.
+        let raw = ImageStore.shared.memoryImage(for: url, maxPixelSize: pixels)
+            ?? (url.isFileURL ? ImageStore.shared.syncImage(for: url, maxPixelSize: pixels) : nil)
+        guard let raw else { return nil }
+        let cropped = centerCircle(raw)
+        circleCache.setObject(cropped, forKey: key)
+        return cropped
+    }
+
+    private static func storeCircle(_ image: UIImage, url: URL, pixels: Int) {
+        circleCache.setObject(image, forKey: circleCacheKey(url: url, pixels: pixels))
     }
 
     /// Center-crop to a square, then clear everything outside the circle.
@@ -978,7 +1415,9 @@ struct PlayerDetailView: View {
             if playback.playsAudioOnly {
                 AudioVinylStage(
                     coverURL: playback.nowPlaying?.thumbnailURL,
-                    isPlaying: playback.isPlaying
+                    isPlaying: playback.isPlaying,
+                    trackID: playback.nowPlaying?.videoId,
+                    animatesTrackChange: true
                 )
                 .accessibilityHidden(true)
             } else if let player = playback.player {

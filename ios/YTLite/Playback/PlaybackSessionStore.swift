@@ -102,7 +102,10 @@ struct PersistedQueueItem: Codable, Equatable, Sendable {
             videoId: videoId,
             title: title,
             channelName: channelName,
-            thumbnailURL: thumbnailURL.flatMap(URL.init(string:)),
+            thumbnailURL: PlaybackCachedCover.resolvedThumbnail(
+                videoId: videoId,
+                remote: thumbnailURL.flatMap(URL.init(string:))
+            ),
             durationText: durationText
         )
     }

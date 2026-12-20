@@ -750,20 +750,9 @@ actor PlaybackMediaStore {
         stamp: (epoch: UInt, generation: UInt)
     ) async -> Bool {
         do {
-            var request = URLRequest(url: url)
-            request.setValue(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                forHTTPHeaderField: "User-Agent"
-            )
-            if let host = url.host,
-               host.contains("ggpht.com") || host.contains("googleusercontent.com") || host.contains("ytimg.com")
-            {
-                request.setValue(SaltedLiteral.refererSlash, forHTTPHeaderField: "Referer")
-            }
-            let (data, response) = try await URLSession.shared.data(for: request)
+            // ImageStore returns disk or URL-cache bytes and only downloads when neither has the cover.
+            guard let data = await ImageStore.shared.data(for: url), !data.isEmpty else { return false }
             try Task.checkCancellation()
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard (200..<300).contains(status), !data.isEmpty else { return false }
             guard let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9), !jpeg.isEmpty else {
                 return false
             }

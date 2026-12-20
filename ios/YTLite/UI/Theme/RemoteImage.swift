@@ -15,6 +15,9 @@ final class ImageStore: @unchecked Sendable {
     /// Waiters for an in-flight load of the same store key.
     private var inFlight: [String: [CheckedContinuation<UIImage?, Never>]] = [:]
     private var leaders: Set<String> = []
+    /// One download per URL. Different pixel sizes decode from the same bytes.
+    private var rawInFlight: [String: [CheckedContinuation<Data?, Never>]] = [:]
+    private var rawLeaders: Set<String> = []
 
     private init() {
         // Library / feeds keep many thumbnails on screen during fling.
@@ -27,6 +30,9 @@ final class ImageStore: @unchecked Sendable {
 
         let config = URLSessionConfiguration.default
         config.requestCachePolicy = .returnCacheDataElseLoad
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = 50
         config.httpMaximumConnectionsPerHost = 6
         config.urlCache = URLCache(
             memoryCapacity: 20 * 1024 * 1024,
@@ -48,7 +54,7 @@ final class ImageStore: @unchecked Sendable {
 
         var loaded: UIImage?
         defer { finishInFlight(key: key, image: loaded) }
-        loaded = await loadFromNetwork(url: url, maxPixelSize: maxPixelSize)
+        loaded = await loadImage(url: url, maxPixelSize: maxPixelSize)
         if let loaded {
             memory.setObject(loaded, forKey: key as NSString, cost: loaded.approximateCost)
         }
@@ -98,46 +104,219 @@ final class ImageStore: @unchecked Sendable {
         }
     }
 
-    private func loadFromNetwork(url: URL, maxPixelSize: Int?) async -> UIImage? {
+    /// Bytes for a cover. Local disk and URL cache win; the network is used only when neither has the image.
+    func data(for url: URL) async -> Data? {
         if url.isFileURL {
-            return await decodeFile(url: url, maxPixelSize: maxPixelSize)
+            return await readFile(url: url)
         }
-        if let disk = await loadFromDisk(url: url, maxPixelSize: maxPixelSize) {
+        return await imageData(for: url)
+    }
+
+    private func loadImage(url: URL, maxPixelSize: Int?) async -> UIImage? {
+        if url.isFileURL {
+            if let image = await decodeFile(url: url, maxPixelSize: maxPixelSize) {
+                return image
+            }
+            // A restored session can still point at an old container path. The cover file itself is keyed by video id.
+            guard let current = Self.currentCachedCoverURL(forStale: url) else { return nil }
+            return await decodeFile(url: current, maxPixelSize: maxPixelSize)
+        }
+        guard let data = await imageData(for: url) else { return nil }
+        return Self.decodeImage(data: data, maxPixelSize: maxPixelSize)
+    }
+
+    /// `.../PlaybackCovers/<videoId>/cover.jpg` from a previous install still names the song.
+    private static func currentCachedCoverURL(forStale url: URL) -> URL? {
+        let parts = url.path.split(separator: "/")
+        guard let covers = parts.firstIndex(of: "PlaybackCovers"),
+              parts.index(after: covers) < parts.endIndex
+        else { return nil }
+        let videoId = String(parts[parts.index(after: covers)])
+        guard !videoId.isEmpty else { return nil }
+        return PlaybackCachedCover.resolveURL(videoId: videoId)
+    }
+
+    /// Disk, then URL cache, then one shared download. A cached cover never goes to the network.
+    private func imageData(for url: URL) async -> Data? {
+        if let local = await localData(for: url) {
+            return local
+        }
+        let key = url.absoluteString
+        if let joined = await joinOrLeadRaw(key: key) {
+            if let joined { return joined }
+            return await localData(for: url)
+        }
+        var loaded: Data?
+        defer { finishRaw(key: key, data: loaded) }
+        // Another caller may have filled the cache while this one waited to lead.
+        if let local = await localData(for: url) {
+            loaded = local
+            return local
+        }
+        loaded = await downloadWithRetry(url: url)
+        if let loaded {
+            saveToDisk(data: loaded, url: url)
+        }
+        return loaded
+    }
+
+    private func localData(for url: URL) async -> Data? {
+        if let disk = await readDisk(url: url) {
             return disk
         }
-        do {
-            var request = URLRequest(url: url)
-            request.setValue(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                forHTTPHeaderField: "User-Agent"
-            )
-            if let host = url.host,
-               host.contains("ggpht.com") || host.contains("googleusercontent.com") || host.contains("ytimg.com")
-            {
-                request.setValue(SaltedLiteral.refererSlash, forHTTPHeaderField: "Referer")
+        guard let cached = urlCacheData(for: url) else { return nil }
+        saveToDisk(data: cached, url: url)
+        return cached
+    }
+
+    /// Cached responses are used as-is. An expired entry still counts, so the cover is not revalidated.
+    private func urlCacheData(for url: URL) -> Data? {
+        let request = imageRequest(url: url)
+        let caches = [session.configuration.urlCache, URLCache.shared]
+        for cache in caches {
+            guard let cached = cache?.cachedResponse(for: request), !cached.data.isEmpty else { continue }
+            return cached.data
+        }
+        return nil
+    }
+
+    private func imageRequest(url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.cachePolicy = .returnCacheDataDontLoad
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            forHTTPHeaderField: "User-Agent"
+        )
+        if let host = url.host,
+           host.contains("ggpht.com") || host.contains("googleusercontent.com") || host.contains("ytimg.com")
+        {
+            request.setValue(SaltedLiteral.refererSlash, forHTTPHeaderField: "Referer")
+        }
+        return request
+    }
+
+    private func joinOrLeadRaw(key: String) async -> Data?? {
+        let shouldLead: Bool = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if rawLeaders.contains(key) { return false }
+            rawLeaders.insert(key)
+            rawInFlight[key] = []
+            return true
+        }()
+        if shouldLead { return nil }
+        let data: Data? = await withCheckedContinuation { cont in
+            stateLock.lock()
+            if !rawLeaders.contains(key) {
+                stateLock.unlock()
+                cont.resume(returning: nil)
+                return
             }
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                return nil
-            }
-            saveToDisk(data: data, url: url)
-            return Self.decodeImage(data: data, maxPixelSize: maxPixelSize)
-        } catch {
-            return nil
+            rawInFlight[key, default: []].append(cont)
+            stateLock.unlock()
+        }
+        if let data { return .some(data) }
+        // The leader failed. Read disk in case another size finished first, otherwise miss.
+        return .some(nil)
+    }
+
+    private func finishRaw(key: String, data: Data?) {
+        stateLock.lock()
+        let waiters = rawInFlight.removeValue(forKey: key) ?? []
+        rawLeaders.remove(key)
+        stateLock.unlock()
+        for waiter in waiters {
+            waiter.resume(returning: data)
         }
     }
 
-    private func loadFromDisk(url: URL, maxPixelSize: Int?) async -> UIImage? {
-        let file = diskFile(for: url)
-        return await withCheckedContinuation { cont in
-            ioQueue.async {
-                guard let data = try? Data(contentsOf: file) else {
-                    cont.resume(returning: nil)
-                    return
-                }
-                cont.resume(returning: Self.decodeImage(data: data, maxPixelSize: maxPixelSize))
+    private func downloadWithRetry(url: URL) async -> Data? {
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                let pause: UInt64 = attempt == 1 ? 400_000_000 : 1_200_000_000
+                try? await Task.sleep(nanoseconds: pause)
+            }
+            switch await downloadOnce(url: url) {
+            case .data(let data):
+                return data
+            case .retry:
+                continue
+            case .fail:
+                return nil
             }
         }
+        return nil
+    }
+
+    private enum DownloadResult {
+        case data(Data)
+        case retry
+        case fail
+    }
+
+    private func downloadOnce(url: URL) async -> DownloadResult {
+        do {
+            var request = imageRequest(url: url)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .retry }
+            if (200..<300).contains(http.statusCode), !data.isEmpty {
+                return .data(data)
+            }
+            if [408, 425, 429, 500, 502, 503, 504].contains(http.statusCode) {
+                return .retry
+            }
+            return .fail
+        } catch let error as URLError {
+            switch error.code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                 .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+                 .internationalRoamingOff, .dataNotAllowed, .resourceUnavailable,
+                 .secureConnectionFailed:
+                return .retry
+            default:
+                return .fail
+            }
+        } catch {
+            return .retry
+        }
+    }
+
+    private func readDisk(url: URL) async -> Data? {
+        let file = diskFile(for: url)
+        let fallback = diskFile(for: Self.urlWithoutFragment(url))
+        return await withCheckedContinuation { cont in
+            ioQueue.async {
+                if let data = try? Data(contentsOf: file), !data.isEmpty {
+                    cont.resume(returning: data)
+                    return
+                }
+                if fallback != file, let data = try? Data(contentsOf: fallback), !data.isEmpty {
+                    cont.resume(returning: data)
+                    return
+                }
+                cont.resume(returning: nil)
+            }
+        }
+    }
+
+    private func readFile(url: URL) async -> Data? {
+        let fileURL = URL(fileURLWithPath: url.path)
+        return await withCheckedContinuation { cont in
+            ioQueue.async {
+                cont.resume(returning: try? Data(contentsOf: fileURL))
+            }
+        }
+    }
+
+    private static func urlWithoutFragment(_ url: URL) -> URL {
+        guard let stripped = url.absoluteString.split(separator: "#").first.map(String.init),
+              stripped != url.absoluteString,
+              let base = URL(string: stripped)
+        else {
+            return url
+        }
+        return base
     }
 
     private func decodeFile(url: URL, maxPixelSize: Int?) async -> UIImage? {
@@ -263,10 +442,20 @@ struct RemoteImage: View {
             image = mem
             return
         }
-        let loaded = await ImageStore.shared.image(for: url, maxPixelSize: maxPixelSize)
-        guard !Task.isCancelled else { return }
-        image = loaded
-        loadFailed = loaded == nil
+        // A miss on a weak network is retried while this view still wants the same URL.
+        for attempt in 0..<4 {
+            let loaded = await ImageStore.shared.image(for: url, maxPixelSize: maxPixelSize)
+            guard !Task.isCancelled else { return }
+            if let loaded {
+                image = loaded
+                loadFailed = false
+                return
+            }
+            if attempt < 3 {
+                try? await Task.sleep(nanoseconds: UInt64(700_000_000 * (attempt + 1)))
+            }
+        }
+        loadFailed = true
     }
 }
 
@@ -274,6 +463,28 @@ extension ImageStore {
     /// Synchronous memory peek used by `RemoteImage` to avoid flicker.
     func memoryHit(_ url: URL, maxPixelSize: Int? = nil) -> UIImage? {
         memory.object(forKey: storeKey(url: url, maxPixelSize: maxPixelSize) as NSString)
+    }
+
+    /// Memory-only lookup. List cells and Now Playing often decoded this URL
+    /// under a different pixel budget, so the vinyl label can paint immediately.
+    func memoryImage(for url: URL, maxPixelSize: Int?) -> UIImage? {
+        if let hit = memoryHit(url, maxPixelSize: maxPixelSize) {
+            return hit
+        }
+        let candidates: [Int?] = [
+            maxPixelSize,
+            1260, 880, 640, 512, 420, 256, 192, 128,
+            nil,
+        ]
+        var seen = Set<String>()
+        for px in candidates {
+            let key = storeKey(url: url, maxPixelSize: px)
+            guard seen.insert(key).inserted else { continue }
+            if let hit = memory.object(forKey: key as NSString) {
+                return hit
+            }
+        }
+        return nil
     }
 
     /// Best-effort sync decode for Now Playing / widget covers (memory, then disk).
@@ -296,8 +507,17 @@ extension ImageStore {
                 return hit
             }
         }
-        let file = diskFile(for: url)
-        guard let data = try? Data(contentsOf: file),
+        let data: Data?
+        if url.isFileURL {
+            let path = URL(fileURLWithPath: url.path)
+            data = (try? Data(contentsOf: path)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? Self.currentCachedCoverURL(forStale: url).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0.path)) }
+        } else {
+            let file = diskFile(for: url)
+            data = (try? Data(contentsOf: file)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? urlCacheData(for: url)
+        }
+        guard let data,
               let image = Self.decodeImage(data: data, maxPixelSize: maxPixelSize)
         else {
             return nil
