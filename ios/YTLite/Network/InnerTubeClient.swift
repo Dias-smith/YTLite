@@ -49,10 +49,9 @@ enum InnerTubeClient {
     }
     static let homeBrowseId = "FEwhat_to_watch"
     /// Android `NetworkConfig.HOME_SEARCH_QUERY` — browse empty fallback for All tab.
-    static let homeSearchFallbackQuery = "music"
-    /// catalog Explore → News hub channel (obsolete `FEnews` returns HTTP 400 on WEB).
-    static let newsBrowseId = "UCYfdidRxbB8Qhf0Nx7ioOYw"
-
+    static var homeSearchFallbackQuery: String {
+        HomeLocalizedQuery.resolve("music", region: CatalogConstants.gl)
+    }
     static func searchVideos(query: String) async throws -> [VideoItem] {
         try await searchVideosPage(query: query).videos
     }
@@ -98,7 +97,7 @@ enum InnerTubeClient {
         if let continuation, !continuation.isEmpty {
             body["continuation"] = continuation
         } else {
-            body["query"] = "live"
+            body["query"] = HomeLocalizedQuery.resolve("live", region: CatalogConstants.gl)
             body["params"] = "EgJAAQ%3D%3D"
         }
         let json = try await postJSON(
@@ -114,76 +113,73 @@ enum InnerTubeClient {
         }
     }
 
-    /// catalog News hub (channel browse) with search fallback.
+    /// News for the current language and region.
     static func fetchNewsVideos() async throws -> [VideoItem] {
         try await fetchNewsVideosPage().videos
     }
 
     static func fetchNewsVideosPage(continuation: String? = nil) async throws -> HomeFeedPageResult {
-        // Browse News hub when possible; never surface HTTP 400 from obsolete browseIds.
-        do {
-            var body: [String: Any] = ["context": clientContext()]
-            if let continuation, !continuation.isEmpty {
-                body["continuation"] = continuation
-            } else {
-                body["browseId"] = newsBrowseId
-            }
-            let json = try await postJSON(
-                url: browseURL,
-                body: body,
-                label: continuation == nil ? "news" : "news_cont"
-            )
-            nonisolated(unsafe) let payload = json
-            let page = await parseOffMain {
-                let videos = VideoJSONParser.parseVideos(from: payload)
-                let token = VideoJSONParser.parseContinuation(from: payload)
-                return HomeFeedPageResult(videos: videos, continuation: token)
-            }
-            if !page.videos.isEmpty {
-                HomeFeedProbe.log(
-                    "net.news.browse",
-                    "cont=\(continuation != nil) videos=\(page.videos.count) nextCont=\(page.continuation != nil)"
-                )
-                return page
-            }
-            HomeFeedProbe.log("net.news.browse.empty", "cont=\(continuation != nil)")
-        } catch {
-            HomeFeedProbe.log(
-                "net.news.browse.fail",
-                "cont=\(continuation != nil) err=\(error.localizedDescription)"
-            )
-        }
-        if let continuation, !continuation.isEmpty {
-            // Browse continuation may be invalid after FEnews → hub migration; try search next page,
-            // then cold search if that also fails.
-            if let searchPage = try? await searchVideosPage(query: "news", continuation: continuation),
-               !searchPage.videos.isEmpty
-            {
-                return searchPage
-            }
-        }
-        return try await searchVideosPage(query: "news")
+        // The global News channel stays English. Search uses the current language and region.
+        let query = HomeLocalizedQuery.resolve("news", region: CatalogConstants.gl)
+        let page = try await searchVideosPage(query: query, continuation: continuation)
+        HomeFeedProbe.log(
+            "net.news.search",
+            "q=\(query) cont=\(continuation != nil) videos=\(page.videos.count) nextCont=\(page.continuation != nil)"
+        )
+        return page
     }
 
     /// Podcasts destination page (`/podcasts`). The browse id on that page is rejected by InnerTube.
-    static let podcastsPageURL = "\(SaltedLiteral.hostWWW)/podcasts"
-    /// Gaming destination page (`/gaming`).
-    static let gamingPageURL = "\(SaltedLiteral.hostWWW)/gaming"
+    static var podcastsPageURL: String { catalogDestinationURL(path: "podcasts") }
 
     static func fetchPodcastsVideosPage(continuation: String? = nil) async throws -> HomeFeedPageResult {
-        try await fetchCatalogHTMLPage(
+        try await fetchLocalizedCatalogPage(
             url: podcastsPageURL,
             label: "podcasts",
+            queryChip: "podcasts",
             continuation: continuation
         )
     }
 
     static func fetchGamingVideosPage(continuation: String? = nil) async throws -> HomeFeedPageResult {
-        try await fetchCatalogHTMLPage(
-            url: gamingPageURL,
-            label: "gaming",
-            continuation: continuation
-        )
+        // The gaming HTML shelf stays global. Search follows the current language and region.
+        let query = HomeLocalizedQuery.resolve("gaming", region: CatalogConstants.gl)
+        return try await searchVideosPage(query: query, continuation: continuation)
+    }
+
+    /// Destination HTML when it loads for this locale; otherwise a localized search page.
+    private static func fetchLocalizedCatalogPage(
+        url: String,
+        label: String,
+        queryChip: String,
+        continuation: String?
+    ) async throws -> HomeFeedPageResult {
+        let query = HomeLocalizedQuery.resolve(queryChip, region: CatalogConstants.gl)
+        if let continuation, !continuation.isEmpty {
+            if let htmlPage = try? await fetchCatalogHTMLPage(
+                url: url,
+                label: label,
+                continuation: continuation
+            ), !htmlPage.videos.isEmpty {
+                return htmlPage
+            }
+            return try await searchVideosPage(query: query, continuation: continuation)
+        }
+        if let htmlPage = try? await fetchCatalogHTMLPage(
+            url: url,
+            label: label,
+            continuation: nil
+        ), !htmlPage.videos.isEmpty {
+            return htmlPage
+        }
+        HomeFeedProbe.log("net.\(label).search", "q=\(query)")
+        return try await searchVideosPage(query: query)
+    }
+
+    private static func catalogDestinationURL(path: String) -> String {
+        let hl = CatalogConstants.hl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "en"
+        let gl = CatalogConstants.gl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "US"
+        return "\(SaltedLiteral.hostWWW)/\(path)?hl=\(hl)&gl=\(gl)"
     }
 
     /// First page comes from the public HTML document. A later page uses the continuation token.
@@ -214,6 +210,8 @@ enum InnerTubeClient {
                 "Referer": SaltedLiteral.refererSlash,
                 "Accept-Language": "\(CatalogConstants.hl),en;q=0.9",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                // URLSession is otherwise redirected to the consent page, which has no video list.
+                "Cookie": "CONSENT=YES+1",
             ],
             body: nil
         )
@@ -697,9 +695,36 @@ enum InnerTubeClient {
         }
     }
 
-    /// New-release album/EP/single cards from Music.
+    /// New-release album/EP/single cards. The Music new-releases shelf stays global, so search follows `hl` / `gl`.
     static func fetchMusicNewReleaseAlbums() async throws -> [MusicAlbumRelease] {
+        let query = HomeLocalizedQuery.resolve("new_release", region: CatalogConstants.gl)
+        if let searched = try? await searchMusicAlbums(query: query), !searched.isEmpty {
+            return searched
+        }
         let json = try await browseMusic(browseId: CatalogConstants.musicBrowseIdNewReleaseAlbums)
+        nonisolated(unsafe) let payload = json
+        return await parseOffMain {
+            VideoJSONParser.parseMusicAlbumReleases(from: payload)
+        }
+    }
+
+    /// catalog Music album search (`WEB_REMIX` + albums filter).
+    static func searchMusicAlbums(query: String) async throws -> [MusicAlbumRelease] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let body: [String: Any] = [
+            "context": musicClientContext(),
+            "query": trimmed,
+            "params": CatalogConstants.musicSearchParamsAlbums,
+        ]
+        let json = try await postJSON(
+            url: CatalogConstants.musicSearchURL,
+            body: body,
+            label: "music_search_albums",
+            clientNameHeader: CatalogConstants.musicClientNameHeader,
+            clientVersion: CatalogConstants.musicClientVersion,
+            origin: CatalogConstants.musicBaseURL
+        )
         nonisolated(unsafe) let payload = json
         return await parseOffMain {
             VideoJSONParser.parseMusicAlbumReleases(from: payload)
@@ -1101,13 +1126,16 @@ enum InnerTubeClient {
         return collected
     }
 
-    /// Songs trending now for the app language (`hl`) and content region (`gl`).
+    /// Songs trending now for the content region (`gl`). The Music explore shelf stays global.
     static func fetchTrendingMusic() async throws -> [VideoItem] {
         let songs: [VideoItem]
-        if let localized = try? await fetchLocalizedTrendingMusic(), !localized.isEmpty {
+        let regional = try await fetchMostPopularMusicVideos()
+        if !regional.isEmpty {
+            songs = regional
+        } else if let localized = try? await fetchLocalizedTrendingMusic(), !localized.isEmpty {
             songs = localized
         } else {
-            songs = try await fetchMostPopularMusicVideos()
+            songs = []
         }
         return await attachDurationAndChannelAvatars(songs)
     }
@@ -1863,6 +1891,13 @@ enum VideoJSONParser {
     }
 
     private static func extractMusicAlbumRelease(from node: [String: Any]) -> MusicAlbumRelease? {
+        if let album = extractMusicTwoRowAlbumRelease(from: node) {
+            return album
+        }
+        return extractMusicSearchAlbumRelease(from: node)
+    }
+
+    private static func extractMusicTwoRowAlbumRelease(from node: [String: Any]) -> MusicAlbumRelease? {
         guard let renderer = node["musicTwoRowItemRenderer"] as? [String: Any] else { return nil }
         guard let nav = renderer["navigationEndpoint"] as? [String: Any],
               let browse = nav["browseEndpoint"] as? [String: Any],
@@ -1871,6 +1906,32 @@ enum VideoJSONParser {
         else { return nil }
         guard let title = extractText(renderer["title"])?.nilIfEmpty else { return nil }
         let subtitle = renderer["subtitle"] as? [String: Any]
+        return MusicAlbumRelease(
+            browseId: browseId,
+            title: title,
+            artistName: extractMusicAlbumArtist(from: subtitle),
+            thumbnailURL: pickMusicThumbnail(from: renderer),
+            releaseType: extractMusicReleaseType(from: subtitle),
+            playlistId: extractMusicPlaylistId(from: renderer),
+            songCountText: extractMusicSongCountText(from: subtitle),
+            artistChannelId: artistChannelId(from: subtitle)
+        )
+    }
+
+    /// Album rows from Music search use a responsive list item, not the new-release shelf card.
+    private static func extractMusicSearchAlbumRelease(from node: [String: Any]) -> MusicAlbumRelease? {
+        guard let renderer = node["musicResponsiveListItemRenderer"] as? [String: Any] else { return nil }
+        guard let nav = renderer["navigationEndpoint"] as? [String: Any],
+              let browse = nav["browseEndpoint"] as? [String: Any],
+              let browseId = (browse["browseId"] as? String)?.nilIfEmpty,
+              browseId.hasPrefix("MPRE")
+        else { return nil }
+        let flex = renderer["flexColumns"] as? [[String: Any]] ?? []
+        let titleNode = (flex.first?["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])?["text"]
+        guard let title = extractText(titleNode)?.nilIfEmpty else { return nil }
+        let subtitle = flex.count > 1
+            ? (flex[1]["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])?["text"] as? [String: Any]
+            : nil
         return MusicAlbumRelease(
             browseId: browseId,
             title: title,
@@ -1916,18 +1977,35 @@ enum VideoJSONParser {
         guard let runs = subtitle?["runs"] as? [[String: Any]] else {
             return extractText(subtitle) ?? ""
         }
+        var linked: [String] = []
         var artists: [String] = []
         for run in runs {
             let text = ((run["text"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let lower = text.lowercased()
-            if text.isEmpty || text == "•" || lower == "album" || lower == "ep" || lower == "single" {
+            if text.isEmpty || text == "•" || isMusicReleaseTypeToken(text) || isMusicReleaseYearToken(text) {
                 continue
             }
-            artists.append(text.trimmingCharacters(in: CharacterSet(charactersIn: " •")))
+            let cleaned = text.trimmingCharacters(in: CharacterSet(charactersIn: " •"))
+            guard !cleaned.isEmpty, !isMusicArtistJoiner(cleaned) else { continue }
+            artists.append(cleaned)
+            if let nav = run["navigationEndpoint"] as? [String: Any],
+               let browse = nav["browseEndpoint"] as? [String: Any],
+               let id = (browse["browseId"] as? String)?.nilIfEmpty,
+               id.hasPrefix("UC")
+            {
+                linked.append(cleaned)
+            }
         }
+        if !linked.isEmpty { return linked.joined(separator: ", ") }
         if artists.isEmpty { return extractText(subtitle) ?? "" }
         return artists.joined(separator: ", ")
+    }
+
+    private static func isMusicArtistJoiner(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower == "e" || lower == "and" || lower == "y" || lower == "&"
+            || lower == "feat" || lower == "ft" || lower == "feat." || lower == "ft."
+            || text == "和" || text == "与"
     }
 
     private static func extractMusicReleaseType(from subtitle: [String: Any]?) -> String {
@@ -1939,16 +2017,37 @@ enum VideoJSONParser {
         return trimmed
     }
 
+    private static func isMusicReleaseTypeToken(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let tokens: Set<String> = [
+            "album", "ep", "single",
+            "álbum",
+            "专辑", "專輯", "单曲", "單曲", "迷你专辑", "迷你專輯",
+            "アルバム", "シングル",
+            "앨범", "싱글",
+            "ألبوم", "أغنية منفردة",
+            "एल्बम", "एल्‍बम", "ईपी",
+        ]
+        return tokens.contains(lower) || tokens.contains(text)
+    }
+
+    private static func isMusicReleaseYearToken(_ text: String) -> Bool {
+        let digits = text.filter(\.isNumber)
+        return digits.count == 4 && text.count <= 6
+    }
+
     private static func extractMusicPlaylistId(from renderer: [String: Any]) -> String? {
-        if let overlay = renderer["thumbnailOverlay"] as? [String: Any],
-           let thumb = overlay["musicItemThumbnailOverlayRenderer"] as? [String: Any],
-           let content = thumb["content"] as? [String: Any],
-           let play = content["musicPlayButtonRenderer"] as? [String: Any],
-           let endpoint = play["playNavigationEndpoint"] as? [String: Any],
-           let watch = endpoint["watchPlaylistEndpoint"] as? [String: Any],
-           let playlistId = (watch["playlistId"] as? String)?.nilIfEmpty
-        {
-            return playlistId
+        let overlays = [renderer["thumbnailOverlay"], renderer["overlay"]].compactMap { $0 as? [String: Any] }
+        for overlay in overlays {
+            if let thumb = overlay["musicItemThumbnailOverlayRenderer"] as? [String: Any],
+               let content = thumb["content"] as? [String: Any],
+               let play = content["musicPlayButtonRenderer"] as? [String: Any],
+               let endpoint = play["playNavigationEndpoint"] as? [String: Any],
+               let watch = endpoint["watchPlaylistEndpoint"] as? [String: Any],
+               let playlistId = (watch["playlistId"] as? String)?.nilIfEmpty
+            {
+                return playlistId
+            }
         }
         guard let menu = renderer["menu"] as? [String: Any],
               let menuRenderer = menu["menuRenderer"] as? [String: Any],

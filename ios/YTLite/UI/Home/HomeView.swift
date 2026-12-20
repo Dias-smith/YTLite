@@ -25,92 +25,326 @@ enum HomeCategorySource: Hashable {
     case gaming
 }
 
-/// Region-aware search queries for static Home chips (Content Region `gl`).
+/// Search queries for static Home chips. Content language follows the region's official language.
 enum HomeLocalizedQuery {
-    static func resolve(_ chipId: String, region gl: String) -> String {
+    static func resolve(_ chipId: String, region gl: String, language hl: String = CatalogConstants.hl) -> String {
         let code = gl.uppercased()
-        let sinosphere: Set<String> = ["CN", "TW", "HK", "SG", "MY"]
-        let japanese: Set<String> = ["JP"]
-        let korean: Set<String> = ["KR"]
+        let lang = hl.lowercased()
 
-        if sinosphere.contains(code) {
-            switch chipId {
-            case "music": return "华语流行"
-            case "mixes": return "华语歌单"
-            case "albums": return "华语专辑"
-            case "rnb": return "R&B 中文"
-            case "mandopop": return "华语流行"
-            case "electropop": return "电子流行"
-            case "energize": return "动感音乐"
-            case "feel_good": return "轻松音乐"
-            case "workout": return "健身音乐"
-            case "chill": return "轻音乐"
-            case "party": return "派对音乐"
-            case "romance": return "情歌"
-            case "commute": return "通勤音乐"
-            case "focus": return "专注音乐"
-            case "sad": return "伤感歌曲"
-            case "sleep": return "助眠音乐"
-            default: break
+        if lang.hasPrefix("zh") {
+            if let query = localizedQuery(chipId, table: chineseQueries) {
+                return regionQuery(chipId, region: code, language: "zh") ?? query
             }
-        } else if japanese.contains(code) {
-            switch chipId {
-            case "music": return "J-POP"
-            case "mixes": return "プレイリスト"
-            case "albums": return "アルバム"
-            case "mandopop": return "C-POP"
-            case "energize": return "元気が出る曲"
-            case "feel_good": return "気分が上がる曲"
-            case "workout": return "ワークアウトミュージック"
-            case "chill": return "チルミュージック"
-            case "party": return "パーティーミュージック"
-            case "romance": return "ラブソング"
-            case "commute": return "通勤 BGM"
-            case "focus": return "集中ミュージック"
-            case "sad": return "悲しい曲"
-            case "sleep": return "睡眠ミュージック"
-            default: break
+        } else if lang.hasPrefix("ja") {
+            if let query = localizedQuery(chipId, table: japaneseQueries) {
+                return regionQuery(chipId, region: code, language: "ja") ?? query
             }
-        } else if korean.contains(code) {
-            switch chipId {
-            case "music": return "K-POP"
-            case "mixes": return "플레이리스트"
-            case "albums": return "앨범"
-            case "mandopop": return "C-POP"
-            case "energize": return "신나는 음악"
-            case "feel_good": return "기분 좋은 음악"
-            case "workout": return "운동 음악"
-            case "chill": return "힐링 음악"
-            case "party": return "파티 음악"
-            case "romance": return "사랑 노래"
-            case "commute": return "출퇴근 음악"
-            case "focus": return "집중 음악"
-            case "sad": return "슬픈 노래"
-            case "sleep": return "수면 음악"
-            default: break
+        } else if lang.hasPrefix("ko") {
+            if let query = localizedQuery(chipId, table: koreanQueries) {
+                return regionQuery(chipId, region: code, language: "ko") ?? query
+            }
+        } else if lang.hasPrefix("pt") {
+            if let query = localizedQuery(chipId, table: portugueseQueries) {
+                return regionQuery(chipId, region: code, language: "pt") ?? query
+            }
+        } else if lang.hasPrefix("es") {
+            if let query = localizedQuery(chipId, table: spanishQueries) {
+                return regionQuery(chipId, region: code, language: "es") ?? query
+            }
+        } else if lang.hasPrefix("fr") {
+            if let query = localizedQuery(chipId, table: frenchQueries) {
+                return query
+            }
+        } else if lang.hasPrefix("hi") {
+            if let query = localizedQuery(chipId, table: hindiQueries) {
+                return query
+            }
+        } else if lang.hasPrefix("ar") {
+            if let query = localizedQuery(chipId, table: arabicQueries) {
+                return query
             }
         }
 
-        switch chipId {
-        case "music": return "music"
-        case "mixes": return "music mixes"
-        case "albums": return "music albums"
-        case "rnb": return "contemporary r&b"
-        case "mandopop": return "mandopop"
-        case "electropop": return "electropop"
-        case "energize": return "energize music"
-        case "feel_good": return "feel good music"
-        case "workout": return "workout music"
-        case "chill": return "chill music"
-        case "party": return "party music"
-        case "romance": return "romance music"
-        case "commute": return "commute music"
-        case "focus": return "focus music"
-        case "sad": return "sad music"
-        case "sleep": return "sleep music"
-        default: return chipId
+        let english = englishQueries[chipId] ?? chipId
+        return regionQuery(chipId, region: code, language: "en") ?? english
+    }
+
+    /// Live, news, gaming, and podcasts need the region in the query. `gl` alone still returns global English results.
+    private static func regionQuery(_ chipId: String, region: String, language: String) -> String? {
+        switch (language, region, chipId) {
+        case ("zh", "HK", "live"): return "香港 直播"
+        case ("zh", "HK", "news"): return "香港新聞"
+        case ("zh", "HK", "gaming"): return "香港遊戲"
+        case ("zh", "HK", "podcasts"): return "香港 podcast"
+        case ("zh", "HK", "new_release"): return "最新專輯"
+        case ("zh", "HK", "albums"): return "最新專輯"
+        case ("zh", "TW", "live"): return "台灣 直播"
+        case ("zh", "TW", "news"): return "台灣新聞"
+        case ("zh", "TW", "gaming"): return "台灣 遊戲"
+        case ("zh", "TW", "podcasts"): return "台灣 podcast"
+        case ("zh", "TW", "new_release"): return "最新專輯"
+        case ("zh", "TW", "albums"): return "最新專輯"
+        case ("zh", "CN", "live"): return "直播"
+        case ("zh", "CN", "news"): return "新闻"
+        case ("zh", "CN", "gaming"): return "游戏"
+        case ("zh", "CN", "podcasts"): return "播客"
+        case ("ja", "JP", "live"): return "ライブ配信"
+        case ("ja", "JP", "news"): return "日本 ニュース"
+        case ("ja", "JP", "gaming"): return "ゲーム実況"
+        case ("ja", "JP", "podcasts"): return "ポッドキャスト"
+        case ("ko", "KR", "live"): return "실시간 방송"
+        case ("ko", "KR", "news"): return "한국 뉴스"
+        case ("ko", "KR", "gaming"): return "게임"
+        case ("ko", "KR", "podcasts"): return "팟캐스트"
+        case ("en", "HK", "live"): return "Hong Kong live"
+        case ("en", "HK", "news"): return "Hong Kong news"
+        case ("en", "HK", "gaming"): return "Hong Kong gaming"
+        case ("en", "HK", "podcasts"): return "Hong Kong podcast"
+        case ("en", "TW", "live"): return "Taiwan live"
+        case ("en", "TW", "news"): return "Taiwan news"
+        case ("en", "JP", "live"): return "Japan live"
+        case ("en", "JP", "news"): return "Japan news"
+        case ("en", "KR", "live"): return "Korea live"
+        case ("en", "KR", "news"): return "Korea news"
+        case ("en", "GB", "news"): return "UK news"
+        case ("en", "US", "news"): return "US news"
+        case ("pt", "BR", "music"): return "música brasileira"
+        case ("pt", "BR", "live"): return "ao vivo"
+        case ("pt", "BR", "news"): return "notícias Brasil"
+        case ("pt", "BR", "gaming"): return "jogos de videogame"
+        case ("pt", "BR", "podcasts"): return "podcast Brasil"
+        case ("pt", "BR", "new_release"): return "novo álbum"
+        case ("pt", "BR", "albums"): return "novo álbum"
+        case ("pt", "PT", "music"): return "música portuguesa"
+        case ("pt", "PT", "live"): return "em direto"
+        case ("pt", "PT", "news"): return "notícias Portugal"
+        case ("pt", "PT", "gaming"): return "jogos de vídeo"
+        case ("pt", "PT", "podcasts"): return "podcast Portugal"
+        case ("pt", "PT", "new_release"): return "novo álbum"
+        case ("pt", "PT", "albums"): return "novo álbum"
+        case ("es", "MX", "news"): return "noticias México"
+        case ("es", "MX", "live"): return "en vivo México"
+        case ("es", "ES", "news"): return "noticias España"
+        case ("es", "ES", "live"): return "en directo"
+        default: return nil
         }
     }
+
+    private static func localizedQuery(_ chipId: String, table: [String: String]) -> String? {
+        table[chipId]
+    }
+
+    private static let chineseQueries: [String: String] = [
+        "music": "华语流行",
+        "mixes": "华语歌单",
+        "albums": "华语专辑",
+        "rnb": "R&B 中文",
+        "mandopop": "华语流行",
+        "electropop": "电子流行",
+        "energize": "动感音乐",
+        "feel_good": "轻松音乐",
+        "workout": "健身音乐",
+        "chill": "轻音乐",
+        "party": "派对音乐",
+        "romance": "情歌",
+        "commute": "通勤音乐",
+        "focus": "专注音乐",
+        "sad": "伤感歌曲",
+        "sleep": "助眠音乐",
+        "live": "直播",
+        "news": "新闻",
+        "gaming": "游戏",
+        "podcasts": "播客",
+        "new_release": "最新专辑",
+    ]
+
+    private static let japaneseQueries: [String: String] = [
+        "music": "J-POP",
+        "mixes": "プレイリスト",
+        "albums": "アルバム",
+        "mandopop": "C-POP",
+        "energize": "元気が出る曲",
+        "feel_good": "気分が上がる曲",
+        "workout": "ワークアウトミュージック",
+        "chill": "チルミュージック",
+        "party": "パーティーミュージック",
+        "romance": "ラブソング",
+        "commute": "通勤 BGM",
+        "focus": "集中ミュージック",
+        "sad": "悲しい曲",
+        "sleep": "睡眠ミュージック",
+        "live": "ライブ配信",
+        "news": "ニュース",
+        "gaming": "ゲーム実況",
+        "podcasts": "ポッドキャスト",
+        "new_release": "最新アルバム",
+    ]
+
+    private static let koreanQueries: [String: String] = [
+        "music": "K-POP",
+        "mixes": "플레이리스트",
+        "albums": "앨범",
+        "mandopop": "C-POP",
+        "energize": "신나는 음악",
+        "feel_good": "기분 좋은 음악",
+        "workout": "운동 음악",
+        "chill": "힐링 음악",
+        "party": "파티 음악",
+        "romance": "사랑 노래",
+        "commute": "출퇴근 음악",
+        "focus": "집중 음악",
+        "sad": "슬픈 노래",
+        "sleep": "수면 음악",
+        "live": "실시간 방송",
+        "news": "뉴스",
+        "gaming": "게임",
+        "podcasts": "팟캐스트",
+        "new_release": "최신 앨범",
+    ]
+
+    private static let englishQueries: [String: String] = [
+        "music": "music",
+        "mixes": "music mixes",
+        "albums": "music albums",
+        "rnb": "contemporary r&b",
+        "mandopop": "mandopop",
+        "electropop": "electropop",
+        "energize": "energize music",
+        "feel_good": "feel good music",
+        "workout": "workout music",
+        "chill": "chill music",
+        "party": "party music",
+        "romance": "romance music",
+        "commute": "commute music",
+        "focus": "focus music",
+        "sad": "sad music",
+        "sleep": "sleep music",
+        "live": "live",
+        "news": "news",
+        "gaming": "gaming",
+        "podcasts": "podcasts",
+        "new_release": "new albums",
+    ]
+
+    private static let portugueseQueries: [String: String] = [
+        "music": "música",
+        "mixes": "playlist de música",
+        "albums": "álbum de música",
+        "rnb": "r&b",
+        "mandopop": "mandopop",
+        "electropop": "electropop",
+        "energize": "música animada",
+        "feel_good": "música alegre",
+        "workout": "música para treino",
+        "chill": "música relaxante",
+        "party": "música para festa",
+        "romance": "música romântica",
+        "commute": "música para viagem",
+        "focus": "música para concentrar",
+        "sad": "música triste",
+        "sleep": "música para dormir",
+        "live": "ao vivo",
+        "news": "notícias",
+        "gaming": "jogos de videogame",
+        "podcasts": "podcast",
+        "new_release": "novo álbum",
+    ]
+
+    private static let spanishQueries: [String: String] = [
+        "music": "música",
+        "mixes": "playlist de música",
+        "albums": "álbum de música",
+        "rnb": "r&b",
+        "mandopop": "mandopop",
+        "electropop": "electropop",
+        "energize": "música energética",
+        "feel_good": "música alegre",
+        "workout": "música para entrenar",
+        "chill": "música relajante",
+        "party": "música para fiesta",
+        "romance": "música romántica",
+        "commute": "música para el camino",
+        "focus": "música para concentrarse",
+        "sad": "música triste",
+        "sleep": "música para dormir",
+        "live": "en vivo",
+        "news": "noticias",
+        "gaming": "videojuegos",
+        "podcasts": "podcast",
+        "new_release": "nuevos álbumes",
+    ]
+
+    private static let frenchQueries: [String: String] = [
+        "music": "musique",
+        "mixes": "playlist musique",
+        "albums": "album musique",
+        "rnb": "r&b",
+        "mandopop": "mandopop",
+        "electropop": "electropop",
+        "energize": "musique énergie",
+        "feel_good": "musique joyeuse",
+        "workout": "musique sport",
+        "chill": "musique détente",
+        "party": "musique fête",
+        "romance": "musique romantique",
+        "commute": "musique trajet",
+        "focus": "musique concentration",
+        "sad": "musique triste",
+        "sleep": "musique pour dormir",
+        "live": "en direct",
+        "news": "actualités",
+        "gaming": "jeux vidéo",
+        "podcasts": "podcast",
+        "new_release": "nouveaux albums",
+    ]
+
+    private static let hindiQueries: [String: String] = [
+        "music": "हिंदी गाने",
+        "mixes": "हिंदी प्लेलिस्ट",
+        "albums": "हिंदी एल्बम",
+        "rnb": "r&b",
+        "mandopop": "mandopop",
+        "electropop": "electropop",
+        "energize": "एनर्जेटिक गाने",
+        "feel_good": "खुश करने वाले गाने",
+        "workout": "वर्कआउट गाने",
+        "chill": "आराम के गाने",
+        "party": "पार्टी गाने",
+        "romance": "रोमांटिक गाने",
+        "commute": "सफर के गाने",
+        "focus": "पढ़ाई के गाने",
+        "sad": "दर्द भरे गाने",
+        "sleep": "सोने के गाने",
+        "live": "लाइव",
+        "news": "समाचार",
+        "gaming": "गेमिंग",
+        "podcasts": "पॉडकास्ट",
+        "new_release": "नए एल्बम",
+    ]
+
+    private static let arabicQueries: [String: String] = [
+        "music": "أغاني",
+        "mixes": "قائمة أغاني",
+        "albums": "ألبوم",
+        "rnb": "r&b",
+        "mandopop": "mandopop",
+        "electropop": "electropop",
+        "energize": "أغاني حماسية",
+        "feel_good": "أغاني مبهجة",
+        "workout": "أغاني رياضة",
+        "chill": "أغاني هادئة",
+        "party": "أغاني حفلات",
+        "romance": "أغاني رومانسية",
+        "commute": "أغاني الطريق",
+        "focus": "أغاني تركيز",
+        "sad": "أغاني حزينة",
+        "sleep": "أغاني للنوم",
+        "live": "بث مباشر",
+        "news": "أخبار",
+        "gaming": "ألعاب",
+        "podcasts": "بودكاست",
+        "new_release": "ألبومات جديدة",
+    ]
 }
 
 struct HomeCategory: Identifiable, Hashable {
@@ -362,7 +596,11 @@ final class HomeViewModel: ObservableObject {
         if categoryId == "charts" {
             return "charts_\(chartCountryCode)"
         }
-        return categoryId
+        // Drop feeds saved before chip queries followed the selected language.
+        if categoryId == "new_release" || categoryId == "albums" {
+            return "\(categoryId)_q4"
+        }
+        return "\(categoryId)_q2"
     }
 
     var chartCountryName: String {
@@ -868,6 +1106,49 @@ final class HomeViewModel: ObservableObject {
         for category: HomeCategory,
         continuation token: String?
     ) async throws -> FeedPage {
+        let page = try await fetchPageOnce(for: category, continuation: token)
+        guard token == nil else { return page }
+        return await appendingSecondaryOfficialLanguages(page, category: category)
+    }
+
+    /// Other official languages follow the preferred language. Charts and trending stay regional charts.
+    private func appendingSecondaryOfficialLanguages(
+        _ page: FeedPage,
+        category: HomeCategory
+    ) async -> FeedPage {
+        switch category.source {
+        case .musicCharts, .trendingMusic:
+            return page
+        default:
+            break
+        }
+        let secondary = CatalogContentLocale.secondaryHLs
+        guard !secondary.isEmpty else { return page }
+
+        var entries = page.entries
+        var seen = Set(entries.map(\.id))
+        for hl in secondary {
+            let extra = try? await CatalogContentLocale.withHL(hl) {
+                try await fetchPageOnce(for: category, continuation: nil)
+            }
+            guard let extra else { continue }
+            for entry in extra.entries where seen.insert(entry.id).inserted {
+                entries.append(entry)
+            }
+        }
+        return FeedPage(
+            entries: entries,
+            continuation: page.continuation,
+            chips: page.chips,
+            allFeedUsesSearchPagination: page.allFeedUsesSearchPagination,
+            chartCountries: page.chartCountries
+        )
+    }
+
+    private func fetchPageOnce(
+        for category: HomeCategory,
+        continuation token: String?
+    ) async throws -> FeedPage {
         switch category.source {
         case .homeBrowse:
             if allFeedUsesSearchPagination {
@@ -888,9 +1169,9 @@ final class HomeViewModel: ObservableObject {
                 chips: token == nil ? page.chips : nil,
                 allFeedUsesSearchPagination: page.paginationUsesSearchFallback
             )
-        case .search(let query):
+        case .search:
             let page = try await InnerTubeClient.searchVideosPage(
-                query: query,
+                query: HomeLocalizedQuery.resolve(category.id, region: CatalogConstants.gl),
                 continuation: token
             )
             return FeedPage(

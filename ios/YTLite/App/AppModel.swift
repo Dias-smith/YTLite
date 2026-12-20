@@ -23,7 +23,10 @@ final class AppModel: ObservableObject {
 
     @Published var contentRegionCode: String {
         didSet {
+            guard !isHydratingStoredPreferences else { return }
+            guard contentRegionCode != oldValue else { return }
             UserDefaults.standard.set(contentRegionCode, forKey: AppContentLocale.contentRegionKey)
+            AppContentLocale.markRegionChosen()
             applyCatalogContentLocaleIfNeeded()
         }
     }
@@ -90,11 +93,7 @@ final class AppModel: ObservableObject {
         }
         AppLocalization.apply(AppLanguage.fromStored(migrated))
 
-        let storedRegion = UserDefaults.standard.string(forKey: AppContentLocale.contentRegionKey)
-        contentRegionCode = AppContentRegion.fromStored(storedRegion).rawValue
-        if storedRegion == nil {
-            UserDefaults.standard.set(contentRegionCode, forKey: AppContentLocale.contentRegionKey)
-        }
+        contentRegionCode = AppContentLocale.resolvedRegionCode()
         #if !targetEnvironment(macCatalyst)
         if UserDefaults.standard.object(forKey: Self.pictureInPictureKey) != nil {
             pictureInPictureEnabled = UserDefaults.standard.bool(forKey: Self.pictureInPictureKey)
@@ -159,6 +158,9 @@ final class AppModel: ObservableObject {
         self.languageCode = migrated
         contentRegionCode = regionCode.uppercased()
         isHydratingStoredPreferences = false
+        UserDefaults.standard.set(languageCode, forKey: "app_language")
+        UserDefaults.standard.set(contentRegionCode, forKey: AppContentLocale.contentRegionKey)
+        AppContentLocale.markRegionChosen()
         #if !DEBUG
         UserDefaults.standard.set(true, forKey: AppContentLocale.localeSetupCompletedKey)
         #endif

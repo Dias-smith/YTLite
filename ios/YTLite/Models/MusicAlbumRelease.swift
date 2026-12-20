@@ -19,7 +19,9 @@ struct MusicAlbumRelease: Identifiable, Hashable, Sendable {
         let lower = releaseType.lowercased()
         return lower == "single"
             || releaseType == "单曲"
+            || releaseType == "單曲"
             || releaseType == "シングル"
+            || releaseType == "싱글"
     }
 }
 

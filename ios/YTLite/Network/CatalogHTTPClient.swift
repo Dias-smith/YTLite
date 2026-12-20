@@ -102,6 +102,8 @@ enum CatalogConstants {
     static let musicClientNameHeader = "67"
     /// InnerTube songs filter for catalog Music search.
     static let musicSearchParamsSongs = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
+    /// InnerTube albums filter for catalog Music search.
+    static let musicSearchParamsAlbums = "EgWKAQIYAWoKEAMQBBAJEAoQBQ%3D%3D"
     /// Playback preference: progressive 360p muxed first (AVPlayer-friendly), then higher muxed.
     /// Overridden at runtime by remote resolver manifest `config.preferItags` when available.
     private static let lock = NSLock()
