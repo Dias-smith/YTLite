@@ -100,9 +100,15 @@ enum PlaybackCachedCover {
     }
 
     /// On-disk cover when the file is still there. A missing `file://` row falls back to the remote poster.
+    /// Imported songs keep their JPEG under `ImportMedia/<trackId>/cover.jpg`. A restored queue
+    /// often has no thumbnail URL, and those tracks have no YouTube poster to fall back to.
     static func resolvedThumbnail(videoId: String, remote: URL?) -> URL? {
+        if let custom = TrackThumbnailStorage.resolveURL(TrackThumbnailStorage.token(for: videoId)) {
+            return custom
+        }
         if let local = resolveURL(videoId: videoId) { return local }
-        if let remote, !isMissingLocalFile(remote) { return remote }
+        if let imported = ImportCoverStorage.existingURL(trackId: videoId) { return imported }
+        if let remote, isLoadableThumbnail(remote) { return remote }
         return youtubePosterURL(videoId: videoId)
     }
 
@@ -125,6 +131,13 @@ enum PlaybackCachedCover {
     private static func isMissingLocalFile(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }
         return !FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// `importcover:` / `localthumb:` tokens parse as URLs, but nothing can load them.
+    private static func isLoadableThumbnail(_ url: URL) -> Bool {
+        if url.isFileURL { return !isMissingLocalFile(url) }
+        let scheme = url.scheme?.lowercased() ?? ""
+        return scheme == "http" || scheme == "https"
     }
 
     private static func youtubePosterURL(videoId: String) -> URL? {

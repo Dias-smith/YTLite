@@ -104,7 +104,7 @@ final class LibraryTrack {
                 remote: ImportCoverStorage.resolveURL(
                     trackId: trackId,
                     stored: thumbnailURLString
-                ) ?? thumbnailURLString.flatMap(URL.init(string:))
+                )
             ),
             durationText: durationText ?? DurationFormat.text(seconds: durationSeconds)
         )

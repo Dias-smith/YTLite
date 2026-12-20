@@ -4288,13 +4288,17 @@ final class PlaybackController: ObservableObject {
                 if !fromItem.isEmpty { return fromItem }
                 return track.primaryArtistName ?? ""
             }()
-            guard title != item.title || channel != item.channelName else { return item }
+            let thumbnail = PlaybackCachedCover.resolvedThumbnail(
+                videoId: item.videoId,
+                remote: item.thumbnailURL ?? track.asVideoItem.thumbnailURL
+            )
+            guard title != item.title || channel != item.channelName || thumbnail != item.thumbnailURL else { return item }
             return VideoItem(
                 videoId: item.videoId,
                 title: title,
                 channelName: channel,
                 subtitle: item.subtitle,
-                thumbnailURL: item.thumbnailURL,
+                thumbnailURL: thumbnail,
                 channelAvatarURL: item.channelAvatarURL,
                 durationText: item.durationText ?? track.durationText,
                 viewCountText: item.viewCountText,
@@ -4307,12 +4311,16 @@ final class PlaybackController: ObservableObject {
             guard item.videoId == playing.videoId else { return }
             let title = TrackTitle.preferred(playing.title, item.title, videoId: playing.videoId)
             let channel = playing.channelName.isEmpty ? item.channelName : playing.channelName
-            if title != playing.title || channel != playing.channelName {
+            let thumbnail = PlaybackCachedCover.resolvedThumbnail(
+                videoId: playing.videoId,
+                remote: playing.thumbnailURL ?? item.thumbnailURL
+            )
+            if title != playing.title || channel != playing.channelName || thumbnail != playing.thumbnailURL {
                 nowPlaying = NowPlayingItem(
                     videoId: playing.videoId,
                     title: title,
                     channelName: channel,
-                    thumbnailURL: playing.thumbnailURL ?? item.thumbnailURL,
+                    thumbnailURL: thumbnail,
                     durationText: playing.durationText ?? item.durationText,
                     channelId: playing.channelId,
                     channelAvatarURL: playing.channelAvatarURL
@@ -4378,6 +4386,7 @@ final class PlaybackController: ObservableObject {
 
     private struct SessionSnapshotSignature: Equatable {
         var queueIds: [String]
+        var queueThumbs: [String]
         var originalIds: [String]
         var sourcePlaylistId: String?
         var repeatMode: QueueRepeatMode
@@ -4398,6 +4407,7 @@ final class PlaybackController: ObservableObject {
         }
         let signature = SessionSnapshotSignature(
             queueIds: queue.map(\.videoId),
+            queueThumbs: queue.map { $0.thumbnailURL?.absoluteString ?? "" },
             originalIds: originalOrder?.map(\.videoId) ?? [],
             sourcePlaylistId: sourcePlaylistId,
             repeatMode: repeatMode,
@@ -4423,12 +4433,11 @@ final class PlaybackController: ObservableObject {
     }
 
     private func persistedItems(for items: [VideoItem]) -> [PersistedQueueItem] {
-        let ids = items.map(\.videoId)
-        if ids == cachedPersistedQueueIds {
+        let mapped = items.map(PersistedQueueItem.from)
+        if mapped == cachedPersistedItems {
             return cachedPersistedItems
         }
-        let mapped = items.map(PersistedQueueItem.from)
-        cachedPersistedQueueIds = ids
+        cachedPersistedQueueIds = items.map(\.videoId)
         cachedPersistedItems = mapped
         return mapped
     }
@@ -4439,12 +4448,11 @@ final class PlaybackController: ObservableObject {
             cachedPersistedOriginal = nil
             return nil
         }
-        let ids = originalOrder.map(\.videoId)
-        if ids == cachedPersistedOriginalIds, let cached = cachedPersistedOriginal {
-            return cached
-        }
         let mapped = originalOrder.map(PersistedQueueItem.from)
-        cachedPersistedOriginalIds = ids
+        if mapped == cachedPersistedOriginal {
+            return mapped
+        }
+        cachedPersistedOriginalIds = originalOrder.map(\.videoId)
         cachedPersistedOriginal = mapped
         return mapped
     }

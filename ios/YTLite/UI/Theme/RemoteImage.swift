@@ -125,15 +125,26 @@ final class ImageStore: @unchecked Sendable {
         return Self.decodeImage(data: data, maxPixelSize: maxPixelSize)
     }
 
-    /// `.../PlaybackCovers/<videoId>/cover.jpg` from a previous install still names the song.
+    /// A previous install path still names the song. Covers live under the track id.
     private static func currentCachedCoverURL(forStale url: URL) -> URL? {
         let parts = url.path.split(separator: "/")
-        guard let covers = parts.firstIndex(of: "PlaybackCovers"),
-              parts.index(after: covers) < parts.endIndex
-        else { return nil }
-        let videoId = String(parts[parts.index(after: covers)])
-        guard !videoId.isEmpty else { return nil }
-        return PlaybackCachedCover.resolveURL(videoId: videoId)
+        if let covers = parts.firstIndex(of: "PlaybackCovers"),
+           parts.index(after: covers) < parts.endIndex
+        {
+            let videoId = String(parts[parts.index(after: covers)])
+            if !videoId.isEmpty, let current = PlaybackCachedCover.resolveURL(videoId: videoId) {
+                return current
+            }
+        }
+        if let media = parts.firstIndex(of: "ImportMedia"),
+           parts.index(after: media) < parts.endIndex
+        {
+            let trackId = String(parts[parts.index(after: media)])
+            if !trackId.isEmpty {
+                return ImportCoverStorage.existingURL(trackId: trackId)
+            }
+        }
+        return nil
     }
 
     /// Disk, then URL cache, then one shared download. A cached cover never goes to the network.
