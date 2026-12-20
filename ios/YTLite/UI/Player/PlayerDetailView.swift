@@ -1974,6 +1974,7 @@ struct PlayerDetailView: View {
             ) {
                 playback.toggleFavorite()
                 showPlayerToast(playback.isFavorite ? L("toast.liked") : L("toast.unliked"))
+                trackActions.notifyListsChanged()
             }
             actionItem(
                 title: L("player.dislike"),
@@ -1984,6 +1985,7 @@ struct PlayerDetailView: View {
                 showPlayerToast(
                     playback.isDisliked ? L("toast.not_interested") : L("toast.remove_not_interested")
                 )
+                trackActions.notifyListsChanged()
             }
             actionItem(title: L("common.share"), icon: "arrowshape.turn.up.right") {
                 if let item = playback.nowPlaying {

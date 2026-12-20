@@ -2654,7 +2654,7 @@ private struct HistoryPlayingPane: View {
             filterText: filterText,
             isSelectionMode: isSelectionMode,
             selectedIds: selectedIds,
-            playingVideoId: playback.isPlaying ? playback.nowPlaying?.videoId : nil,
+            playingVideoId: playback.nowPlaying?.videoId,
             onPlay: onPlay,
             onToggleSelection: onToggleSelection,
             onMore: onMore,
@@ -2782,7 +2782,7 @@ private struct HistorySongRow: View, Equatable {
             VStack(alignment: .leading, spacing: YTLiteLayout.stackTight) {
                 Text(entry.item.title)
                     .font(YTLiteType.rowTitle)
-                    .foregroundStyle(YTLiteColor.onSurface)
+                    .foregroundStyle(isCurrent ? YTLiteColor.accent : YTLiteColor.onSurface)
                     .lineLimit(1)
                 SongSubtitleLine(
                     videoId: entry.item.videoId,

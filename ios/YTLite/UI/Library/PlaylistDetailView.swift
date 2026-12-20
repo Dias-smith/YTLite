@@ -39,6 +39,8 @@ struct PlaylistDetailView: View {
     @State private var scrollBridge = PlaylistDetailScrollBridge()
     @State private var showsPause = false
     @State private var playlistPlaybackActive = false
+    /// Current song id only. The list does not observe playback progress.
+    @State private var playingVideoId: String?
 
     init(playlist: LibraryPlaylist, onChange: @escaping () -> Void) {
         self.playlist = playlist
@@ -78,9 +80,10 @@ struct PlaylistDetailView: View {
         }
         .background(YTLiteColor.background)
         .background {
-            PlaylistPauseWatcher(playlistId: cachedPlaylistId) { active, pause in
+            PlaylistPauseWatcher(playlistId: cachedPlaylistId) { active, pause, videoId in
                 if playlistPlaybackActive != active { playlistPlaybackActive = active }
                 if showsPause != pause { showsPause = pause }
+                if playingVideoId != videoId { playingVideoId = videoId }
             }
         }
     }
@@ -143,6 +146,7 @@ struct PlaylistDetailView: View {
                             isSelectionMode: isSelectionMode,
                             isReordering: isReorderArmed,
                             isSelected: selectedIds.contains(row.trackId),
+                            isCurrent: playingVideoId == row.trackId,
                             onPlay: {
                                 if isSelectionMode {
                                     toggleSelection(row.trackId)
@@ -670,6 +674,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
     var isSelectionMode: Bool = false
     var isReordering: Bool = false
     var isSelected: Bool = false
+    var isCurrent: Bool = false
     let onPlay: () -> Void
     let onMore: () -> Void
 
@@ -682,6 +687,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             && lhs.isSelectionMode == rhs.isSelectionMode
             && lhs.isReordering == rhs.isReordering
             && lhs.isSelected == rhs.isSelected
+            && lhs.isCurrent == rhs.isCurrent
     }
 
     var body: some View {
@@ -707,7 +713,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.item.title)
                             .font(YTLiteType.rowTitleMedium)
-                            .foregroundStyle(YTLiteColor.onSurface)
+                            .foregroundStyle(isCurrent ? YTLiteColor.accent : YTLiteColor.onSurface)
                             .lineLimit(1)
                         SongSubtitleLine(
                             videoId: row.trackId,
@@ -818,54 +824,60 @@ private struct PlaylistDetailCoverArt: View {
     let systemType: String?
 
     var body: some View {
-        Group {
-            switch systemType {
-            case SystemPlaylistType.favorites:
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.31, green: 0.76, blue: 0.97),
-                            Color(red: 0.91, green: 0.12, blue: 0.39),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    Image(systemName: "hand.thumbsup.fill")
-                        .font(.system(size: 48, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-            case SystemPlaylistType.watchLater:
-                ZStack {
-                    YTLiteColor.accent
-                    Image(systemName: "clock.fill")
-                        .font(.system(size: 48, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-            default:
-                if coverURLs.count >= 4 {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 0) {
-                            collageCell(coverURLs[0])
-                            collageCell(coverURLs[1])
-                        }
-                        HStack(spacing: 0) {
-                            collageCell(coverURLs[2])
-                            collageCell(coverURLs[3])
-                        }
-                    }
-                } else if let url = coverURLs.first {
-                    RemoteImage(url: url)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-                } else {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            // Expanded covers stay near 48pt. The collapsed 44pt cover needs a smaller glyph.
+            let icon = min(48, max(16, side * 0.36))
+            Group {
+                switch systemType {
+                case SystemPlaylistType.favorites:
                     ZStack {
-                        YTLiteColor.surfaceVariant
-                        Image(systemName: "music.note.list")
-                            .font(.system(size: 40, weight: .medium))
-                            .foregroundStyle(YTLiteColor.onSurface)
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.31, green: 0.76, blue: 0.97),
+                                Color(red: 0.91, green: 0.12, blue: 0.39),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Image(systemName: "hand.thumbsup.fill")
+                            .font(.system(size: icon, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                case SystemPlaylistType.watchLater:
+                    ZStack {
+                        YTLiteColor.accent
+                        Image(systemName: "clock.fill")
+                            .font(.system(size: icon, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                default:
+                    if coverURLs.count >= 4 {
+                        VStack(spacing: 0) {
+                            HStack(spacing: 0) {
+                                collageCell(coverURLs[0])
+                                collageCell(coverURLs[1])
+                            }
+                            HStack(spacing: 0) {
+                                collageCell(coverURLs[2])
+                                collageCell(coverURLs[3])
+                            }
+                        }
+                    } else if let url = coverURLs.first {
+                        RemoteImage(url: url)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                    } else {
+                        ZStack {
+                            YTLiteColor.surfaceVariant
+                            Image(systemName: "music.note.list")
+                                .font(.system(size: min(40, max(14, side * 0.32)), weight: .medium))
+                                .foregroundStyle(YTLiteColor.onSurface)
+                        }
                     }
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
@@ -1213,7 +1225,7 @@ private final class PlaylistStickyChromeView: UIView {
 private struct PlaylistPauseWatcher: View {
     @EnvironmentObject private var playback: PlaybackController
     let playlistId: String
-    let onChange: (_ active: Bool, _ showsPause: Bool) -> Void
+    let onChange: (_ active: Bool, _ showsPause: Bool, _ playingVideoId: String?) -> Void
 
     private var isActive: Bool {
         playback.sourcePlaylistId == playlistId && !playback.queue.isEmpty
@@ -1226,11 +1238,18 @@ private struct PlaylistPauseWatcher: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .onChange(of: isActive, initial: true) { _, _ in
-                onChange(isActive, showsPause)
+                publish()
             }
             .onChange(of: showsPause) { _, _ in
-                onChange(isActive, showsPause)
+                publish()
             }
+            .onChange(of: playback.nowPlaying?.videoId, initial: true) { _, _ in
+                publish()
+            }
+    }
+
+    private func publish() {
+        onChange(isActive, showsPause, playback.nowPlaying?.videoId)
     }
 }
 

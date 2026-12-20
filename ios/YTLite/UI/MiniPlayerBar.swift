@@ -97,6 +97,7 @@ struct MiniPlayerBar: View {
         ) {
             playback.toggleFavorite()
             trackActions.showToast(playback.isFavorite ? L("toast.liked") : L("toast.unliked"))
+            trackActions.notifyListsChanged()
         }
         transportButton(
             systemName: playback.isPlaying ? "pause.fill" : "play.fill",
@@ -397,6 +398,7 @@ private struct MacShrunkMiniPlayer: View {
 
         Button {
             playback.toggleFavorite()
+            trackActions.notifyListsChanged()
         } label: {
             Image(systemName: playback.isFavorite ? "hand.thumbsup.fill" : "hand.thumbsup")
                 .foregroundStyle(playback.isFavorite ? YTLiteColor.accent : YTLiteColor.onSurface)
@@ -481,6 +483,7 @@ struct LibrarySavePromptBanner: View {
         guard playback.isFavorite else { return }
         prompt.accept()
         trackActions.showToast(L("toast.liked"))
+        trackActions.notifyListsChanged()
     }
 
     private var dismissSwipe: some Gesture {

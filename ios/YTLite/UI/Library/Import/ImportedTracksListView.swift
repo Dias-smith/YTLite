@@ -46,6 +46,8 @@ struct ImportedTracksListView: View {
     @EnvironmentObject private var appModel: AppModel
 
     @State private var entries: [ImportedDisplayEntry] = []
+    /// Current song id only. The list does not observe playback progress.
+    @State private var playingVideoId: String?
     @State private var filter: ImportedListFilter = .all
     @State private var isSelectionMode = false
     @State private var selectedIds: Set<String> = []
@@ -118,6 +120,11 @@ struct ImportedTracksListView: View {
         }
         .ytLiteAppBackground()
         .ytLiteMiniPlayerScrollInset()
+        .background {
+            ImportedNowPlayingWatcher { videoId in
+                if playingVideoId != videoId { playingVideoId = videoId }
+            }
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -336,6 +343,7 @@ struct ImportedTracksListView: View {
 
     private func importedRow(_ entry: ImportedDisplayEntry, index: Int) -> some View {
         let selected = selectedIds.contains(entry.id)
+        let isCurrent = playingVideoId == entry.item.videoId
         return HStack(spacing: 0) {
             Button {
                 if isSelectionMode {
@@ -369,7 +377,7 @@ struct ImportedTracksListView: View {
                     VStack(alignment: .leading, spacing: YTLiteLayout.stackTight) {
                         Text(entry.item.title)
                             .font(YTLiteType.rowTitle)
-                            .foregroundStyle(YTLiteColor.onSurface)
+                            .foregroundStyle(isCurrent ? YTLiteColor.accent : YTLiteColor.onSurface)
                             .lineLimit(1)
                         SongSubtitleLine(
                             videoId: entry.id,
@@ -550,5 +558,20 @@ struct ImportedDisplayEntry: Identifiable, Equatable {
         let fromTrack = track.durationText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !fromTrack.isEmpty { return fromTrack }
         return DurationFormat.text(seconds: track.durationSeconds) ?? ""
+    }
+}
+
+/// Publishes only the current song id so the offline list can highlight it without following progress.
+private struct ImportedNowPlayingWatcher: View {
+    @EnvironmentObject private var playback: PlaybackController
+    let onChange: (String?) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: playback.nowPlaying?.videoId, initial: true) { _, videoId in
+                onChange(videoId)
+            }
     }
 }
