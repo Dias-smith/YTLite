@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+</head>
+<body>
+<script>
+(function() {
+    window.__nativeCallbacks = {};
+    window.__requestResults = {};
+    window.__visitorData = '';
+    window.__pendingHttp = [];
+    window.__resolverReady = false;
+    window.__resolverError = '';
+    window.__resolveResult = null;
+    window.__cbId = 0;
+
+    window.AndroidBridge = {
+        onResolverReady: function() { window.__resolverReady = true; },
+        onExtractorReady: function() { window.__resolverReady = true; },
+        onResolverError: function(message) { window.__resolverError = String(message || ''); },
+        onExtractorError: function(message) { window.__resolverError = String(message || ''); },
+        requestWithCallback: function(callbackId, url, method, headers, body, options) {
+            window.__pendingHttp.push({
+                callbackId: String(callbackId || ''),
+                url: String(url || ''),
+                httpMethod: String(method || 'GET'),
+                headers: String(headers || '{}'),
+                body: String(body || '')
+            });
+        },
+        getRequestResult: function(callbackId) {
+            var id = String(callbackId || '');
+            var result = window.__requestResults[id] || '';
+            delete window.__requestResults[id];
+            return result;
+        },
+        getVisitorData: function() { return window.__visitorData || ''; },
+        sendMessageToNative: function(messageJson) {
+            window.__resolveResult = String(messageJson || '');
+        },
+        queryUserInfo: function(callbackId) {
+            window.__requestResults[String(callbackId || '')] = '{}';
+            window.AndroidBridge_invokeCallback(String(callbackId || ''), true, null, 0, '');
+        },
+        queryFIRRemoteConfigThen: function(key, callbackId) {
+            window.__requestResults[String(callbackId || '')] = '';
+            window.AndroidBridge_invokeCallback(String(callbackId || ''), true, null, 0, '');
+        }
+    };
+
+    window.vsplayer = {
+        requestMethodHeadersBodyOptionsThen: function(url, method, headers, body, options, callback) {
+            var id = 'cb_' + (++window.__cbId);
+            window.__nativeCallbacks[id] = callback;
+            var bodyStr = '';
+            if (body != null) {
+                bodyStr = (typeof body === 'string') ? body : JSON.stringify(body);
+            }
+            AndroidBridge.requestWithCallback(
+                id,
+                url,
+                method,
+                JSON.stringify(headers || {}),
+                bodyStr,
+                JSON.stringify(options || {})
+            );
+        },
+        sendMessageToNative: function(message) {
+            var payload = (typeof message === 'string') ? message : JSON.stringify(message);
+            AndroidBridge.sendMessageToNative(payload);
+        },
+        queryUserInfo: function(callback) {
+            var id = 'cb_' + (++window.__cbId);
+            window.__nativeCallbacks[id] = function(success, result) {
+                callback(result || '{}');
+            };
+            AndroidBridge.queryUserInfo(id);
+        },
+        queryFIRRemoteConfigThen: function(key, callback) {
+            var id = 'cb_' + (++window.__cbId);
+            window.__nativeCallbacks[id] = function(success, result) {
+                callback(result || '');
+            };
+            AndroidBridge.queryFIRRemoteConfigThen(key, id);
+        }
+    };
+
+    window.AndroidBridge_invokeCallback = function(id, success, result, errCode, errMsg) {
+        var cb = window.__nativeCallbacks[id];
+        if (!cb) return;
+        delete window.__nativeCallbacks[id];
+        if ((result == null || result === 'null') && success) {
+            try {
+                result = AndroidBridge.getRequestResult(id);
+            } catch (e) {
+                result = '';
+            }
+        }
+        cb(success, result, errCode, errMsg);
+    };
+})();
+</script>
+<script src="resolution.js"></script>
+<script>
+(function waitForResolver(attempts) {
+    if (window.resolver && typeof window.resolver.postMessageToJSBridge === 'function') {
+        AndroidBridge.onResolverReady();
+        return;
+    }
+    if (attempts > 200) {
+        AndroidBridge.onResolverError('resolution.js failed to load');
+        return;
+    }
+    setTimeout(function() { waitForResolver(attempts + 1); }, 50);
+})(0);
+</script>
+</body>
+</html>

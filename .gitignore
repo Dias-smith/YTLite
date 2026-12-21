@@ -53,3 +53,8 @@ AuthKey_*.p8
 
 # Remote stream-resolver JS — never keep in the repo; pass path when publishing
 shared/resolution/resolution.js
+
+# Desktop (Windows / Mac development host)
+windows/.gradle/
+windows/build/
+windows/secrets.properties.local
