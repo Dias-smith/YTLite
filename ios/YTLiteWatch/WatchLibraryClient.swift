@@ -190,6 +190,23 @@ final class WatchLibraryClient: ObservableObject {
         }
     }
 
+    private func applyTracksPage(_ page: WatchConnectivityProtocol.LibraryTracksPage) {
+        guard var current = snapshot, current.updatedAt == page.updatedAt else { return }
+        guard let index = current.playlists.firstIndex(where: { $0.playlistId == page.playlistId }) else { return }
+        var playlist = current.playlists[index]
+        if page.offset == playlist.tracks.count {
+            playlist.tracks.append(contentsOf: page.tracks)
+        } else if page.offset < playlist.tracks.count {
+            return
+        } else {
+            requestSnapshot()
+            return
+        }
+        current.playlists[index] = playlist
+        snapshot = current
+        WatchLibraryMirrorStore.save(current)
+    }
+
     private func handle(_ envelope: WatchConnectivityProtocol.Envelope) {
         switch envelope.kind {
         case .librarySnapshot:
@@ -197,6 +214,10 @@ final class WatchLibraryClient: ObservableObject {
                 snapshot = body
                 WatchLibraryMirrorStore.save(body)
                 lastCommandError = nil
+            }
+        case .libraryTracksPage:
+            if let page = try? envelope.decodePayload(WatchConnectivityProtocol.LibraryTracksPage.self) {
+                applyTracksPage(page)
             }
         case .shareResult:
             if let body = try? envelope.decodePayload(WatchConnectivityProtocol.ShareResultBody.self) {

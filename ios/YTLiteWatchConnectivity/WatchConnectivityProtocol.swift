@@ -72,6 +72,7 @@ enum WatchConnectivityProtocol {
         case playbackSnapshot = "playback.snapshot"
         case queueSnapshot = "queue.snapshot"
         case librarySnapshot = "library.snapshot"
+        case libraryTracksPage = "library.tracksPage"
         case libraryDelta = "library.delta"
         case authSnapshot = "auth.snapshot"
         case hostUnavailable = "host.unavailable"
@@ -202,6 +203,15 @@ enum WatchConnectivityProtocol {
         var authIsGuest: Bool
         var authDisplayName: String?
         var updatedAt: TimeInterval
+    }
+
+    /// Continuation of one playlist inside `LibrarySnapshot` with the same `updatedAt`.
+    /// `offset` is the index of `tracks.first` in the full playlist order.
+    struct LibraryTracksPage: Codable, Sendable, Equatable {
+        var updatedAt: TimeInterval
+        var playlistId: String
+        var offset: Int
+        var tracks: [LibraryTrackDTO]
     }
 
     struct PlayPlaylistBody: Codable, Sendable, Equatable {

@@ -41,6 +41,8 @@ final class WatchConnectivityBridge: NSObject, ObservableObject {
     }
 
     func transferUserInfo(_ envelope: WatchConnectivityProtocol.Envelope) {}
+
+    func transferLibraryBatch(_ envelopes: [WatchConnectivityProtocol.Envelope]) {}
 }
 #else
 import Foundation
@@ -312,9 +314,10 @@ final class WatchConnectivityBridge: NSObject, ObservableObject {
             session.transferUserInfo(message)
             return
         }
-        if session.outstandingUserInfoTransfers.count >= 8 { return }
+        let isLibraryPage = kind == WatchConnectivityProtocol.Kind.libraryTracksPage.rawValue
+        if !isLibraryPage, session.outstandingUserInfoTransfers.count >= 8 { return }
         let now = Date()
-        if let last = lastBackgroundTransferAt[kind], now.timeIntervalSince(last) < 2.0 {
+        if !isLibraryPage, let last = lastBackgroundTransferAt[kind], now.timeIntervalSince(last) < 2.0 {
             return
         }
         lastBackgroundTransferAt[kind] = now
@@ -336,10 +339,14 @@ final class WatchConnectivityBridge: NSObject, ObservableObject {
     }
 
     private func enqueuePending(_ envelope: WatchConnectivityProtocol.Envelope) {
-        pendingTransfers.removeAll { $0.kind == envelope.kind }
+        if envelope.kind == .librarySnapshot {
+            pendingTransfers.removeAll { $0.kind == .librarySnapshot || $0.kind == .libraryTracksPage }
+        } else if envelope.kind != .libraryTracksPage {
+            pendingTransfers.removeAll { $0.kind == envelope.kind }
+        }
         pendingTransfers.append(envelope)
-        if pendingTransfers.count > 32 {
-            pendingTransfers.removeFirst(pendingTransfers.count - 32)
+        if pendingTransfers.count > 64 {
+            pendingTransfers.removeFirst(pendingTransfers.count - 64)
         }
     }
 
@@ -350,15 +357,14 @@ final class WatchConnectivityBridge: NSObject, ObservableObject {
 
     /// Keep only the latest envelope per kind (order preserved by first appearance).
     private func coalescePending(_ items: [WatchConnectivityProtocol.Envelope]) -> [WatchConnectivityProtocol.Envelope] {
-        var latest: [WatchConnectivityProtocol.Kind: WatchConnectivityProtocol.Envelope] = [:]
-        var order: [WatchConnectivityProtocol.Kind] = []
-        for envelope in items {
-            if latest[envelope.kind] == nil {
-                order.append(envelope.kind)
-            }
-            latest[envelope.kind] = envelope
+        var latestIndex: [WatchConnectivityProtocol.Kind: Int] = [:]
+        for (index, envelope) in items.enumerated() where envelope.kind != .libraryTracksPage {
+            latestIndex[envelope.kind] = index
         }
-        return order.compactMap { latest[$0] }
+        return items.enumerated().compactMap { index, envelope in
+            if envelope.kind == .libraryTracksPage { return envelope }
+            return latestIndex[envelope.kind] == index ? envelope : nil
+        }
     }
 
     @discardableResult
@@ -389,6 +395,26 @@ final class WatchConnectivityBridge: NSObject, ObservableObject {
             lastErrorMessage = error.localizedDescription
             pendingApplicationContext = envelope
             return false
+        }
+        #endif
+    }
+
+    /// Sends one library generation in order. Replaces any library snapshot/page still queued.
+    func transferLibraryBatch(_ envelopes: [WatchConnectivityProtocol.Envelope]) {
+        #if targetEnvironment(simulator)
+        for envelope in envelopes {
+            if !sendViaSimulatorLink(envelope) {
+                enqueuePending(envelope)
+            }
+        }
+        #else
+        guard let session, session.activationState == .activated else { return }
+        guard canAttemptWatchDelivery else { return }
+        cancelOutstandingTransfers(kind: WatchConnectivityProtocol.Kind.librarySnapshot.rawValue)
+        cancelOutstandingTransfers(kind: WatchConnectivityProtocol.Kind.libraryTracksPage.rawValue)
+        for envelope in envelopes {
+            guard let data = try? JSONEncoder().encode(envelope) else { continue }
+            session.transferUserInfo(["envelope": data])
         }
         #endif
     }

@@ -8,8 +8,10 @@ final class WatchLibraryHost {
     static let shared = WatchLibraryHost()
 
     private static let maxPlaylists = 30
-    private static let maxTracksPerPlaylist = 40
     private static let maxHistory = 40
+    /// WatchConnectivity messages are small. Extra tracks follow in `libraryTracksPage`.
+    private static let trackPageSize = 30
+    private static let maxSnapshotBytes = 32_000
 
     private weak var store: LibraryStore?
     private weak var playback: PlaybackController?
@@ -299,29 +301,77 @@ final class WatchLibraryHost {
             _ = force
             return
         }
-        lastPushed = snapshot
 
         do {
-            let envelope = try WatchConnectivityProtocol.Envelope.make(
-                kind: .librarySnapshot,
-                body: snapshot
-            )
+            let envelopes = try libraryEnvelopes(for: snapshot)
+            lastPushed = snapshot
             let bridge = WatchConnectivityBridge.shared
             if bridge.isReachable {
-                _ = bridge.send(envelope)
+                for envelope in envelopes {
+                    _ = bridge.send(envelope)
+                }
             } else {
-                bridge.transferUserInfo(envelope)
+                bridge.transferLibraryBatch(envelopes)
             }
         } catch {
-            // Best-effort.
+            // Best-effort. Leave lastPushed unchanged so the next refresh retries.
         }
+    }
+
+    /// Header carries playlist metadata and as many leading tracks as fit in one message.
+    /// Remaining tracks are sent as ordered pages so a large library is not dropped.
+    private func libraryEnvelopes(
+        for snapshot: WatchConnectivityProtocol.LibrarySnapshot
+    ) throws -> [WatchConnectivityProtocol.Envelope] {
+        var headerPlaylists = snapshot.playlists.map { playlist -> WatchConnectivityProtocol.LibraryPlaylistDTO in
+            var copy = playlist
+            copy.tracks = []
+            return copy
+        }
+        var embedded = Array(repeating: 0, count: snapshot.playlists.count)
+        for index in snapshot.playlists.indices {
+            let take = Array(snapshot.playlists[index].tracks.prefix(Self.trackPageSize))
+            guard !take.isEmpty else { continue }
+            headerPlaylists[index].tracks = take
+            var trial = snapshot
+            trial.playlists = headerPlaylists
+            let encoded = try JSONEncoder().encode(trial)
+            if encoded.count > Self.maxSnapshotBytes {
+                headerPlaylists[index].tracks = []
+                break
+            }
+            embedded[index] = take.count
+        }
+
+        var header = snapshot
+        header.playlists = headerPlaylists
+        var envelopes = [
+            try WatchConnectivityProtocol.Envelope.make(kind: .librarySnapshot, body: header)
+        ]
+        for (index, playlist) in snapshot.playlists.enumerated() {
+            var offset = embedded[index]
+            while offset < playlist.tracks.count {
+                let end = min(offset + Self.trackPageSize, playlist.tracks.count)
+                let page = WatchConnectivityProtocol.LibraryTracksPage(
+                    updatedAt: snapshot.updatedAt,
+                    playlistId: playlist.playlistId,
+                    offset: offset,
+                    tracks: Array(playlist.tracks[offset..<end])
+                )
+                envelopes.append(
+                    try WatchConnectivityProtocol.Envelope.make(kind: .libraryTracksPage, body: page)
+                )
+                offset = end
+            }
+        }
+        return envelopes
     }
 
     private func makeSnapshot(from store: LibraryStore) -> WatchConnectivityProtocol.LibrarySnapshot {
         let live = store.liveTracksByIdentifier()
         let playlists = Array(store.playlistsInLibraryOrder().prefix(Self.maxPlaylists)).map { playlist in
             let sortedEntries = playlist.entries.sorted { $0.position < $1.position }
-            let tracks = Array(sortedEntries.prefix(Self.maxTracksPerPlaylist)).compactMap { entry -> WatchConnectivityProtocol.LibraryTrackDTO? in
+            let tracks = sortedEntries.compactMap { entry -> WatchConnectivityProtocol.LibraryTrackDTO? in
                 guard let track = store.storedTrack(for: entry, live: live) else { return nil }
                 let displayed = store.displayItem(for: track.asVideoItem)
                 return WatchConnectivityProtocol.LibraryTrackDTO(
