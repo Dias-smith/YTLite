@@ -22,10 +22,6 @@ struct YouView: View {
                         subsSignInEmpty
                     } else if auth.googleAccessToken == nil {
                         appleSignedInYouPlaceholder
-                    } else if !viewModel.hasLoadedOnce {
-                        ProgressView()
-                            .tint(YTLiteColor.accent)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         signedInContent
                     }
@@ -34,14 +30,17 @@ struct YouView: View {
             .ytLiteContentWidth(enabled: YTLiteAdaptive.isRegularWidth(horizontalSizeClass))
             .ytLiteAppBackground()
             .navigationBarHidden(true)
+            .onAppear {
+                viewModel.restoreCacheIfNeeded(userId: auth.userId)
+            }
             .task(id: "\(auth.userId ?? "nil")-\(auth.googleAccessToken != nil)") {
-                guard auth.isAuthenticated, auth.googleAccessToken != nil else {
-                    if auth.googleAccessToken == nil {
-                        viewModel.clear()
-                    }
+                guard auth.isAuthenticated else {
+                    viewModel.clear()
                     return
                 }
-                // Re-entering the tab keeps the last shelves. Pull-to-refresh is the reload.
+                viewModel.restoreCacheIfNeeded(userId: auth.userId)
+                guard auth.googleAccessToken != nil else { return }
+                // Show the last shelves. Network reload waits for pull-to-refresh.
                 guard viewModel.needsInitialLoad(userId: auth.userId) else { return }
                 let token = await auth.ensureFreshGoogleAccessToken()
                 await viewModel.loadCatalogShelves(
@@ -484,8 +483,36 @@ final class YouViewModel: ObservableObject {
     private var loadedUserId: String?
 
     func needsInitialLoad(userId: String?) -> Bool {
+        restoreCacheIfNeeded(userId: userId)
         guard let userId, !userId.isEmpty else { return true }
         return loadedUserId != userId || !hasLoadedOnce
+    }
+
+    /// Paint the last successful shelves immediately. Does not hit the network.
+    func restoreCacheIfNeeded(userId: String?) {
+        guard let userId, !userId.isEmpty else { return }
+        if loadedUserId == userId, hasLoadedOnce { return }
+        guard let cache = YouPageCacheStore.load(userId: userId) else {
+            if loadedUserId != userId {
+                channels = []
+                playlists = []
+                liked = []
+                likedPlaylistId = nil
+                needsCatalogReauth = false
+                errorMessage = nil
+                hasLoadedOnce = false
+                loadedUserId = nil
+            }
+            return
+        }
+        channels = cache.channels.map(\.asChannel)
+        playlists = cache.playlists.map(\.asPlaylist)
+        liked = cache.liked.map(\.asVideoItem)
+        likedPlaylistId = cache.likedPlaylistId
+        needsCatalogReauth = cache.needsCatalogReauth
+        errorMessage = nil
+        hasLoadedOnce = true
+        loadedUserId = userId
     }
 
     func clear() {
@@ -495,7 +522,7 @@ final class YouViewModel: ObservableObject {
         likedPlaylistId = nil
         needsCatalogReauth = false
         errorMessage = nil
-        hasLoadedOnce = true
+        hasLoadedOnce = false
         loadedUserId = nil
     }
 
@@ -541,6 +568,7 @@ final class YouViewModel: ObservableObject {
                 liked = snap.liked
                 likedPlaylistId = snap.likedPlaylistId
             }
+            persistCacheIfPossible()
             return
         }
 
@@ -555,6 +583,158 @@ final class YouViewModel: ObservableObject {
             || !snap.playlists.isEmpty
             || !snap.liked.isEmpty
         ReviewPromptCoordinator.shared.recordYouShelfSuccess(hasContent: hasContent)
+        persistCacheIfPossible()
+    }
+
+    private func persistCacheIfPossible() {
+        guard let loadedUserId else { return }
+        YouPageCacheStore.save(
+            userId: loadedUserId,
+            channels: channels,
+            playlists: playlists,
+            liked: liked,
+            likedPlaylistId: likedPlaylistId,
+            needsCatalogReauth: needsCatalogReauth
+        )
+    }
+}
+
+/// Last You-tab shelves, shown immediately the next time the tab opens.
+private enum YouPageCacheStore {
+    struct Cache: Codable {
+        var channels: [Channel]
+        var playlists: [Playlist]
+        var liked: [Liked]
+        var likedPlaylistId: String?
+        var needsCatalogReauth: Bool
+    }
+
+    struct Channel: Codable {
+        var channelId: String
+        var title: String
+        var avatarUrl: String?
+        var description: String?
+
+        var asChannel: CatalogDataApiClient.SubscriptionChannel {
+            CatalogDataApiClient.SubscriptionChannel(
+                channelId: channelId,
+                title: title,
+                avatarUrl: avatarUrl,
+                description: description
+            )
+        }
+
+        init(_ channel: CatalogDataApiClient.SubscriptionChannel) {
+            channelId = channel.channelId
+            title = channel.title
+            avatarUrl = channel.avatarUrl
+            description = channel.description
+        }
+    }
+
+    struct Playlist: Codable {
+        var playlistId: String
+        var title: String
+        var thumbnailUrl: String?
+        var itemCount: Int?
+
+        var asPlaylist: CatalogDataApiClient.PlaylistPreview {
+            CatalogDataApiClient.PlaylistPreview(
+                playlistId: playlistId,
+                title: title,
+                thumbnailUrl: thumbnailUrl,
+                itemCount: itemCount
+            )
+        }
+
+        init(_ playlist: CatalogDataApiClient.PlaylistPreview) {
+            playlistId = playlist.playlistId
+            title = playlist.title
+            thumbnailUrl = playlist.thumbnailUrl
+            itemCount = playlist.itemCount
+        }
+    }
+
+    struct Liked: Codable {
+        var videoId: String
+        var title: String
+        var channelName: String
+        var subtitle: String
+        var thumbnailURL: String?
+        var channelAvatarURL: String?
+        var durationText: String?
+        var viewCountText: String?
+        var publishedTimeText: String?
+        var isLive: Bool
+
+        var asVideoItem: VideoItem {
+            VideoItem(
+                videoId: videoId,
+                title: title,
+                channelName: channelName,
+                subtitle: subtitle,
+                thumbnailURL: thumbnailURL.flatMap(URL.init(string:)),
+                channelAvatarURL: channelAvatarURL.flatMap(URL.init(string:)),
+                durationText: durationText,
+                viewCountText: viewCountText,
+                publishedTimeText: publishedTimeText,
+                isLive: isLive
+            )
+        }
+
+        init(_ item: VideoItem) {
+            videoId = item.videoId
+            title = item.title
+            channelName = item.channelName
+            subtitle = item.subtitle
+            thumbnailURL = item.thumbnailURL?.absoluteString
+            channelAvatarURL = item.channelAvatarURL?.absoluteString
+            durationText = item.durationText
+            viewCountText = item.viewCountText
+            publishedTimeText = item.publishedTimeText
+            isLive = item.isLive
+        }
+    }
+
+    static func save(
+        userId: String,
+        channels: [CatalogDataApiClient.SubscriptionChannel],
+        playlists: [CatalogDataApiClient.PlaylistPreview],
+        liked: [VideoItem],
+        likedPlaylistId: String?,
+        needsCatalogReauth: Bool
+    ) {
+        guard let url = fileURL(userId: userId) else { return }
+        let cache = Cache(
+            channels: channels.map(Channel.init),
+            playlists: playlists.map(Playlist.init),
+            liked: liked.map(Liked.init),
+            likedPlaylistId: likedPlaylistId,
+            needsCatalogReauth: needsCatalogReauth
+        )
+        guard let data = try? JSONEncoder().encode(cache) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func load(userId: String) -> Cache? {
+        guard let url = fileURL(userId: userId),
+              let data = try? Data(contentsOf: url)
+        else { return nil }
+        return try? JSONDecoder().decode(Cache.self, from: data)
+    }
+
+    private static func fileURL(userId: String) -> URL? {
+        let safe = userId.lowercased()
+        guard !safe.isEmpty, safe.allSatisfy({ $0.isHexDigit || $0 == "-" }) else { return nil }
+        let directory = cacheDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("\(safe).json")
+    }
+
+    private static func cacheDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL.applicationSupportDirectory
+        return base.appendingPathComponent("MixtubeLibrary/you-page-cache", isDirectory: true)
     }
 }
 

@@ -44,7 +44,7 @@ struct RootView: View {
                         case .search:
                             Color.clear
                         case .you:
-                            YouView(viewModel: youModel)
+                            Color.clear
                         case .library:
                             LibraryView()
                         case .importMusic:
@@ -61,7 +61,7 @@ struct RootView: View {
                                 SettingsView()
                             }
                             #else
-                            YouView(viewModel: youModel)
+                            Color.clear
                             #endif
                         }
                     }
@@ -70,6 +70,11 @@ struct RootView: View {
                         .allowsHitTesting(selectedTab == .search)
                         .accessibilityHidden(selectedTab != .search)
                         .zIndex(selectedTab == .search ? 1 : 0)
+                    YouView(viewModel: youModel)
+                        .opacity(isYouTabVisible ? 1 : 0)
+                        .allowsHitTesting(isYouTabVisible)
+                        .accessibilityHidden(!isYouTabVisible)
+                        .zIndex(isYouTabVisible ? 1 : 0)
                 }
             }
             .environment(\.selectAppTab) { tab in
@@ -109,6 +114,7 @@ struct RootView: View {
             }
             .onChange(of: auth.hasResolvedSession) { _, resolved in
                 guard resolved, let libraryStore else { return }
+                youModel.restoreCacheIfNeeded(userId: auth.userId)
                 ColdStartVipOffer.shared.updateLibrary(
                     count: libraryStore.savedLibrarySongCount(),
                     sessionResolved: true,
@@ -117,6 +123,7 @@ struct RootView: View {
             }
             .onChange(of: auth.session?.user.id) { previous, next in
                 appModel.syncAuth(auth)
+                youModel.restoreCacheIfNeeded(userId: auth.userId)
                 guard let libraryStore else { return }
 
                 Task {
@@ -218,6 +225,18 @@ struct RootView: View {
         }
         // Must wrap TrackActionHost so AppChrome itself (not only its children) receives it.
         .environmentObject(playerPresentation)
+        .onAppear {
+            youModel.restoreCacheIfNeeded(userId: auth.userId)
+        }
+    }
+
+    private var isYouTabVisible: Bool {
+        if selectedTab == .you { return true }
+        #if !targetEnvironment(macCatalyst)
+        return selectedTab == .settings
+        #else
+        return false
+        #endif
     }
 }
 
