@@ -5,7 +5,19 @@ import StoreKit
 enum VipProductID {
     static let monthly = "youlite.premium.month"
     static let yearly = "youlite.premium.year"
-    static let all: [String] = [monthly, yearly]
+    static let lifetime = "Mixtube.lifetime.vip"
+    static let all: [String] = [monthly, yearly, lifetime]
+    /// Shown when StoreKit has not returned the lifetime product yet.
+    static let lifetimePriceUSD: Decimal = Decimal(string: "19.99") ?? Decimal(1999) / Decimal(100)
+
+    static func rank(_ id: String) -> Int {
+        switch id {
+        case yearly: return 0
+        case monthly: return 1
+        case lifetime: return 2
+        default: return 99
+        }
+    }
 }
 
 /// StoreKit 2 VIP entitlement. Primary benefit today: ad-free.
@@ -27,8 +39,13 @@ final class VipStore: ObservableObject {
     @Published private(set) var introEligibleByProductID: [String: Bool] = [:]
 
     private var transactionListener: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var loadProductsTask: Task<Void, Never>?
     private let debugForceKey = "debug_force_vip"
     private var lastLoggedStatusKey: String?
+    private static let cachedActiveKey = "vip.cached.active"
+    private static let cachedProductKey = "vip.cached.product"
+    private static let cachedExpiryKey = "vip.cached.expiry"
 
     private init() {
         VipProbe.log("init")
@@ -38,8 +55,12 @@ final class VipStore: ObservableObject {
         hasResolvedEntitlement = true
         VipProbe.log("init.mac", "vip_forced=1 ads=off")
         #else
+        restoreCachedEntitlement()
         transactionListener = Task { await listenForTransactions() }
-        Task { await refresh() }
+        Task {
+            await refresh()
+            await loadProducts()
+        }
         #endif
     }
 
@@ -63,58 +84,38 @@ final class VipStore: ObservableObject {
         products = []
         return
         #endif
-        isLoadingProducts = true
-        defer { isLoadingProducts = false }
-        VipProbe.log("products.load.start", "ids=\(VipProductID.all.joined(separator: ","))")
-        do {
-            let loaded = try await Product.products(for: VipProductID.all)
-            products = loaded.sorted { lhs, rhs in
-                rank(lhs.id) < rank(rhs.id)
-            }
-            var eligibility: [String: Bool] = [:]
-            for product in products {
-                guard let subscription = product.subscription else {
-                    eligibility[product.id] = false
-                    VipProbe.log(
-                        "products.item",
-                        "id=\(product.id) price=\(product.displayPrice) subscription=nil"
-                    )
-                    continue
-                }
-                // Prefer group-level eligibility (more reliable than the instance property).
-                let eligible = await Product.SubscriptionInfo.isEligibleForIntroOffer(
-                    for: subscription.subscriptionGroupID
-                )
-                eligibility[product.id] = eligible
-                let intro = subscription.introductoryOffer
-                VipProbe.log(
-                    "products.item",
-                    "id=\(product.id) price=\(product.displayPrice) " +
-                        "intro=\(intro.map { "\($0.displayPrice)/\($0.paymentMode)" } ?? "nil") " +
-                        "eligible=\(eligible)"
-                )
-            }
-            introEligibleByProductID = eligibility
-            lastErrorMessage = nil
-            revision += 1
-            let missing = VipProductID.all.filter { id in !products.contains(where: { $0.id == id }) }
-            VipProbe.log(
-                "products.load.ok",
-                "count=\(products.count)" +
-                    (missing.isEmpty ? "" : " missing=\(missing.joined(separator: ","))")
-            )
-        } catch {
-            lastErrorMessage = error.localizedDescription
-            VipProbe.log("products.load.fail", error.localizedDescription)
+        if let loadProductsTask {
+            await loadProductsTask.value
+            return
         }
+        let task = Task { await self.performLoadProducts() }
+        loadProductsTask = task
+        await task.value
+        loadProductsTask = nil
     }
 
     /// Re-fetch App Store prices / offers whenever the VIP paywall is shown.
+    /// Cached entitlement and any preloaded products stay on screen while this runs.
     func reloadPricing() async {
         VipProbe.log("paywall.open")
         AppAnalytics.vipPaywallOpen()
+        async let productsLoad: Void = loadProducts()
+        async let entitlement: Void = refresh()
+        _ = await (productsLoad, entitlement)
+    }
+
+    func purchase(productID: String) async {
+        if let product = products.first(where: { $0.id == productID }) {
+            await purchase(product)
+            return
+        }
         await loadProducts()
-        await refresh()
+        if let product = products.first(where: { $0.id == productID }) {
+            await purchase(product)
+            return
+        }
+        lastErrorMessage = L("vip.products_unavailable")
+        VipProbe.log("purchase.miss", "product=\(productID)")
     }
 
     func purchase(_ product: Product) async {
@@ -191,6 +192,40 @@ final class VipStore: ObservableObject {
         VipProbe.log("entitlement.refresh.ok", "mac_forced_vip=1")
         return
         #endif
+        if let refreshTask {
+            await refreshTask.value
+            return
+        }
+        let task = Task { await self.performRefresh() }
+        refreshTask = task
+        await task.value
+        refreshTask = nil
+    }
+
+    private func performLoadProducts() async {
+        isLoadingProducts = products.isEmpty
+        defer { isLoadingProducts = false }
+        VipProbe.log("products.load.start", "ids=\(VipProductID.all.joined(separator: ","))")
+        do {
+            let loaded = try await Product.products(for: VipProductID.all)
+            products = loaded.sorted { VipProductID.rank($0.id) < VipProductID.rank($1.id) }
+            revision += 1
+            lastErrorMessage = nil
+            introEligibleByProductID = await Self.introEligibility(for: products)
+            revision += 1
+            let missing = VipProductID.all.filter { id in !products.contains(where: { $0.id == id }) }
+            VipProbe.log(
+                "products.load.ok",
+                "count=\(products.count)" +
+                    (missing.isEmpty ? "" : " missing=\(missing.joined(separator: ","))")
+            )
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            VipProbe.log("products.load.fail", error.localizedDescription)
+        }
+    }
+
+    private func performRefresh() async {
         VipProbe.log("entitlement.refresh.start")
         var activeID: String?
         var expiry: Date?
@@ -202,6 +237,14 @@ final class VipStore: ObservableObject {
                 continue
             }
             guard VipProductID.all.contains(transaction.productID) else { continue }
+            if transaction.productID == VipProductID.lifetime || transaction.expirationDate == nil {
+                // Lifetime is a non-consumable. Keep it even if a subscription is also active.
+                active = true
+                activeID = transaction.productID
+                expiry = nil
+                continue
+            }
+            if activeID == VipProductID.lifetime { continue }
             if let expiration = transaction.expirationDate {
                 if expiration > Date() {
                     active = true
@@ -214,11 +257,6 @@ final class VipStore: ObservableObject {
                             "at=\(ISO8601DateFormatter().string(from: expiration))"
                     )
                 }
-            } else {
-                // Non-expiring entitlement (e.g. non-consumable) if configured later.
-                active = true
-                activeID = transaction.productID
-                expiry = nil
             }
         }
 
@@ -247,12 +285,69 @@ final class VipStore: ObservableObject {
             VipProbe.log("entitlement.refresh.ok", "unchanged active=\(isVipActive)")
         }
         hasResolvedEntitlement = true
+        persistCachedEntitlement(active: active, productID: activeID, expiry: expiry)
         AdEligibility.refreshInventoryIfEligible()
         // VIP → free: start ads SDK if it was skipped at launch.
         if !isVipActive {
             Task { await AdBootstrap.startIfNeeded() }
         }
         ColdStartVipOffer.shared.consider()
+    }
+
+    /// Show the last StoreKit result immediately. Expiry is checked locally.
+    private func restoreCachedEntitlement() {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: Self.cachedActiveKey) != nil else { return }
+        let expiryInterval = defaults.double(forKey: Self.cachedExpiryKey)
+        let expiry = expiryInterval > 0 ? Date(timeIntervalSince1970: expiryInterval) : nil
+        let cachedActive = defaults.bool(forKey: Self.cachedActiveKey)
+        let stillActive = cachedActive && (expiry == nil || expiry! > Date())
+        isVipActive = stillActive
+        activeProductID = stillActive ? defaults.string(forKey: Self.cachedProductKey) : nil
+        expirationDate = stillActive ? expiry : nil
+        #if DEBUG
+        if debugForceVip { isVipActive = true }
+        #endif
+        hasResolvedEntitlement = true
+        revision += 1
+        VipProbe.log(
+            "entitlement.cache",
+            "active=\(isVipActive) product=\(activeProductID ?? "nil")"
+        )
+    }
+
+    private func persistCachedEntitlement(active: Bool, productID: String?, expiry: Date?) {
+        let defaults = UserDefaults.standard
+        defaults.set(active, forKey: Self.cachedActiveKey)
+        defaults.set(productID, forKey: Self.cachedProductKey)
+        defaults.set(expiry?.timeIntervalSince1970 ?? 0, forKey: Self.cachedExpiryKey)
+    }
+
+    private static func introEligibility(for products: [Product]) async -> [String: Bool] {
+        await withTaskGroup(of: (String, Bool, String).self) { group in
+            for product in products {
+                group.addTask {
+                    guard let subscription = product.subscription else {
+                        return (product.id, false, "id=\(product.id) price=\(product.displayPrice) subscription=nil")
+                    }
+                    let eligible = await Product.SubscriptionInfo.isEligibleForIntroOffer(
+                        for: subscription.subscriptionGroupID
+                    )
+                    let intro = subscription.introductoryOffer
+                    let detail =
+                        "id=\(product.id) price=\(product.displayPrice) " +
+                        "intro=\(intro.map { "\($0.displayPrice)/\($0.paymentMode)" } ?? "nil") " +
+                        "eligible=\(eligible)"
+                    return (product.id, eligible, detail)
+                }
+            }
+            var eligibility: [String: Bool] = [:]
+            for await (id, eligible, detail) in group {
+                eligibility[id] = eligible
+                VipProbe.log("products.item", detail)
+            }
+            return eligibility
+        }
     }
 
     private func applyEntitlementState() {
@@ -283,14 +378,6 @@ final class VipStore: ObservableObject {
             throw StoreError.failedVerification
         case .verified(let safe):
             return safe
-        }
-    }
-
-    private func rank(_ id: String) -> Int {
-        switch id {
-        case VipProductID.yearly: return 0
-        case VipProductID.monthly: return 1
-        default: return 99
         }
     }
 

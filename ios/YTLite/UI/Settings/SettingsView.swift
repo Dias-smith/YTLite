@@ -507,14 +507,14 @@ struct VipView: View {
         .onAppear {
             Task {
                 await vip.reloadPricing()
-                if selectedProductID == nil {
-                    selectedProductID = vip.products.first?.id ?? VipProductID.yearly
+                if selectedProductID == nil || !offerIDs.contains(selectedProductID ?? "") {
+                    selectedProductID = offerIDs.first
                 }
             }
         }
-        .onChange(of: vip.products.map(\.id)) { _, ids in
-            if selectedProductID == nil || !(ids.contains(selectedProductID ?? "")) {
-                selectedProductID = ids.first
+        .onChange(of: vip.products.map(\.id)) { _, _ in
+            if selectedProductID == nil || !offerIDs.contains(selectedProductID ?? "") {
+                selectedProductID = offerIDs.first
             }
         }
     }
@@ -579,45 +579,56 @@ struct VipView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
             .background(YTLiteColor.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else if vip.isLoadingProducts && vip.products.isEmpty {
+        }
+        if ownsLifetime {
+            EmptyView()
+        } else if vip.isLoadingProducts && vip.products.isEmpty && !vip.isVipActive {
             ProgressView()
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 24)
-        } else if vip.products.isEmpty {
-            Text(L("vip.products_unavailable"))
-                .font(YTLiteType.meta)
-                .foregroundStyle(YTLiteColor.onSurfaceVariant)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 12) {
-                ForEach(vip.products, id: \.id) { product in
-                    planCard(for: product)
+                ForEach(offerIDs, id: \.self) { id in
+                    planCard(id: id, product: vip.products.first { $0.id == id })
                 }
             }
         }
     }
 
-    private func planCard(for product: Product) -> some View {
-        let selected = selectedProductID == product.id
-        let pricing = VipPlanPricing(
-            product: product,
-            eligibleForIntro: vip.introEligibleByProductID[product.id] ?? false
-        )
+    private var ownsLifetime: Bool {
+        vip.isVipActive && vip.activeProductID == VipProductID.lifetime
+    }
+
+    private var offerIDs: [String] {
+        var ids = vip.products.map(\.id)
+        if !ids.contains(VipProductID.lifetime) {
+            ids.append(VipProductID.lifetime)
+        }
+        return ids.sorted { VipProductID.rank($0) < VipProductID.rank($1) }
+    }
+
+    private func planCard(id: String, product: Product?) -> some View {
+        let selected = selectedProductID == id
+        let pricing = product.map {
+            VipPlanPricing(
+                product: $0,
+                eligibleForIntro: vip.introEligibleByProductID[$0.id] ?? false
+            )
+        }
         return Button {
-            selectedProductID = product.id
+            selectedProductID = id
         } label: {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(displayName(for: product.id))
+                    Text(displayName(for: id))
                         .font(YTLiteType.rowTitle)
                         .foregroundStyle(YTLiteColor.onSurface)
 
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(pricing.priceLine)
+                        Text(pricing?.priceLine ?? Self.lifetimeFallbackPrice)
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(YTLiteColor.onSurface)
-                        if let strike = pricing.strikethroughPrice {
+                        if let strike = pricing?.strikethroughPrice {
                             Text(strike)
                                 .font(YTLiteType.meta)
                                 .foregroundStyle(YTLiteColor.onSurfaceVariant)
@@ -625,7 +636,7 @@ struct VipView: View {
                         }
                     }
 
-                    if let thenLine = pricing.thenLine {
+                    if let thenLine = pricing?.thenLine {
                         Text(thenLine)
                             .font(YTLiteType.meta)
                             .foregroundStyle(YTLiteColor.onSurfaceVariant)
@@ -634,7 +645,7 @@ struct VipView: View {
 
                 Spacer(minLength: 8)
 
-                if let save = pricing.savePercent {
+                if let save = pricing?.savePercent {
                     Text(Lf("vip.save_percent", save))
                         .font(YTLiteType.badge)
                         .foregroundStyle(YTLiteColor.onAccent)
@@ -659,14 +670,12 @@ struct VipView: View {
 
     @ViewBuilder
     private var subscribeButton: some View {
-        if vip.isVipActive {
+        if ownsLifetime {
             EmptyView()
         } else {
             Button {
-                guard let id = selectedProductID,
-                      let product = vip.products.first(where: { $0.id == id })
-                else { return }
-                Task { await vip.purchase(product) }
+                guard let id = selectedProductID else { return }
+                Task { await vip.purchase(productID: id) }
             } label: {
                 Group {
                     if vip.isPurchasing {
@@ -682,7 +691,7 @@ struct VipView: View {
                 .foregroundStyle(YTLiteColor.onAccent)
                 .background(YTLiteColor.accent, in: Capsule())
             }
-            .disabled(vip.isPurchasing || selectedProductID == nil || vip.products.isEmpty)
+            .disabled(vip.isPurchasing || selectedProductID == nil)
         }
     }
 
@@ -715,10 +724,19 @@ struct VipView: View {
         .buttonStyle(.plain)
     }
 
+    private static var lifetimeFallbackPrice: String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
+        formatter.locale = Locale(identifier: "en_US")
+        return formatter.string(from: VipProductID.lifetimePriceUSD as NSDecimalNumber) ?? "$19.99"
+    }
+
     private func displayName(for productID: String) -> String {
         switch productID {
         case VipProductID.monthly: return L("vip.plan_monthly")
         case VipProductID.yearly: return L("vip.plan_yearly")
+        case VipProductID.lifetime: return L("vip.plan_lifetime")
         default: return productID
         }
     }
@@ -780,6 +798,9 @@ private struct VipPlanPricing {
         productID: String
     ) -> String {
         guard let period else {
+            if productID == VipProductID.lifetime {
+                return amount
+            }
             return productID == VipProductID.yearly
                 ? Lf("vip.price_year", amount)
                 : Lf("vip.price_month", amount)
