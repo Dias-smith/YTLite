@@ -31,6 +31,13 @@ final class PlaybackController: ObservableObject {
             UserDefaults.standard.set(autoSkipOnFailure, forKey: Self.autoSkipOnFailureKey)
         }
     }
+    /// When true, the restored last song starts at 0. Default on.
+    @Published var startLastSongFromBeginning: Bool = true {
+        didSet {
+            UserDefaults.standard.set(startLastSongFromBeginning, forKey: Self.startLastSongFromBeginningKey)
+            applyRestoredStartPreference()
+        }
+    }
     /// Progress clock lives here so list tabs observing `PlaybackController` are not
     /// invalidated every 0.5s. Inject `progress` as its own `environmentObject`.
     let progress = PlaybackProgressModel()
@@ -69,6 +76,7 @@ final class PlaybackController: ObservableObject {
     private static let speedKey = "playback_speed"
     private static let playerVolumeKey = "playback_player_volume"
     private static let autoSkipOnFailureKey = "playback_auto_skip_on_failure"
+    private static let startLastSongFromBeginningKey = "playback_start_last_song_from_beginning"
     private static let prefersAudioKey = "playback_prefers_audio"
 
     /// App-relative AVPlayer volume 0…1 (Watch remote + local). Multiplies with system output volume.
@@ -159,6 +167,9 @@ final class PlaybackController: ObservableObject {
     private var lastSnapshotSignature: SessionSnapshotSignature?
     /// Seek target after cold-start restore + resolve.
     private var pendingSeekSeconds: Double = 0
+    /// Restored queue is waiting for the first play. Position writes keep the saved resume point.
+    private var restoredSessionPendingFirstPlay = false
+    private var restoredSessionPositionSeconds: Double = 0
     #if !targetEnvironment(macCatalyst)
     /// Restored session has no player. The next play drops prepare/prime and resolves again.
     private var coldStartNeedsFreshResolve = false
@@ -344,6 +355,9 @@ final class PlaybackController: ObservableObject {
         }
         if UserDefaults.standard.object(forKey: Self.autoSkipOnFailureKey) != nil {
             autoSkipOnFailure = UserDefaults.standard.bool(forKey: Self.autoSkipOnFailureKey)
+        }
+        if UserDefaults.standard.object(forKey: Self.startLastSongFromBeginningKey) != nil {
+            startLastSongFromBeginning = UserDefaults.standard.bool(forKey: Self.startLastSongFromBeginningKey)
         }
         if UserDefaults.standard.object(forKey: Self.prefersAudioKey) != nil {
             prefersAudio = UserDefaults.standard.bool(forKey: Self.prefersAudioKey)
@@ -1023,6 +1037,7 @@ final class PlaybackController: ObservableObject {
             successfulPlaybackRecordedVideoId = nil
             pendingResolvedDurationSeconds = 0
         }
+        restoredSessionPendingFirstPlay = false
         noteIntentionalPlay()
         lastError = nil
         needsLoginForPlayback = false
@@ -3140,6 +3155,8 @@ final class PlaybackController: ObservableObject {
         durationSeconds = 0
         pendingSeekSeconds = 0
         pendingStartSeek = nil
+        restoredSessionPendingFirstPlay = false
+        restoredSessionPositionSeconds = 0
         syncPausedState()
         PlaybackSessionStore.clear()
     }
@@ -3186,6 +3203,8 @@ final class PlaybackController: ObservableObject {
         durationSeconds = 0
         pendingSeekSeconds = 0
         pendingStartSeek = nil
+        restoredSessionPendingFirstPlay = false
+        restoredSessionPositionSeconds = 0
         syncPausedState()
         PlaybackSessionStore.clear()
     }
@@ -3201,6 +3220,10 @@ final class PlaybackController: ObservableObject {
 
         guard let player else {
             isSeekInProgress = false
+            if restoredSessionPendingFirstPlay {
+                pendingSeekSeconds = clamped
+                restoredSessionPositionSeconds = clamped
+            }
             return
         }
 
@@ -4285,9 +4308,10 @@ final class PlaybackController: ObservableObject {
         if let playing = nowPlaying {
             patchCurrentQueueItem(from: playing)
         }
-        positionSeconds = max(0, snapshot.positionSeconds)
+        restoredSessionPositionSeconds = max(0, snapshot.positionSeconds)
+        restoredSessionPendingFirstPlay = true
         durationSeconds = max(0, snapshot.durationSeconds)
-        pendingSeekSeconds = positionSeconds
+        applyRestoredStartPreference()
         isPlaying = false
         isBuffering = false
         #if !targetEnvironment(macCatalyst)
@@ -4295,7 +4319,7 @@ final class PlaybackController: ObservableObject {
         #endif
         handoffProbe(
             "spinner.restore",
-            "index=\(queueIndex)/\(queue.count) pos=\(Int(positionSeconds)) dur=\(Int(durationSeconds)) pendingSeek=\(Int(pendingSeekSeconds))"
+            "index=\(queueIndex)/\(queue.count) pos=\(Int(positionSeconds)) dur=\(Int(durationSeconds)) pendingSeek=\(Int(pendingSeekSeconds)) fromStart=\(startLastSongFromBeginning ? 1 : 0)"
         )
         refreshFavoriteState()
         refreshSubscribeState()
@@ -4453,7 +4477,7 @@ final class PlaybackController: ObservableObject {
         guard now.timeIntervalSince(lastPositionPersistAt) >= 5 else { return }
         lastPositionPersistAt = now
         PlaybackSessionStore.savePosition(
-            positionSeconds: positionSeconds,
+            positionSeconds: persistedPositionSeconds,
             durationSeconds: durationSeconds,
             currentIndex: queueIndex
         )
@@ -4464,10 +4488,27 @@ final class PlaybackController: ObservableObject {
         writeSessionSnapshot()
         lastPositionPersistAt = Date()
         PlaybackSessionStore.savePosition(
-            positionSeconds: positionSeconds,
+            positionSeconds: persistedPositionSeconds,
             durationSeconds: durationSeconds,
             currentIndex: queueIndex
         )
+    }
+
+    /// Keep the saved resume point until the restored song is actually played.
+    private var persistedPositionSeconds: Double {
+        restoredSessionPendingFirstPlay ? restoredSessionPositionSeconds : positionSeconds
+    }
+
+    /// Restored last song: start at 0, or keep the saved resume point.
+    private func applyRestoredStartPreference() {
+        guard restoredSessionPendingFirstPlay else { return }
+        if startLastSongFromBeginning {
+            positionSeconds = 0
+            pendingSeekSeconds = 0
+        } else {
+            positionSeconds = restoredSessionPositionSeconds
+            pendingSeekSeconds = restoredSessionPositionSeconds
+        }
     }
 
     private struct SessionSnapshotSignature: Equatable {
@@ -4507,7 +4548,7 @@ final class PlaybackController: ObservableObject {
             items: persistedItems(for: queue),
             currentIndex: queueIndex.clamped(to: 0...(queue.count - 1)),
             sourcePlaylistId: sourcePlaylistId,
-            positionSeconds: positionSeconds,
+            positionSeconds: persistedPositionSeconds,
             durationSeconds: durationSeconds,
             channelId: nowPlaying?.channelId,
             channelAvatarURL: nowPlaying?.channelAvatarURL?.absoluteString,

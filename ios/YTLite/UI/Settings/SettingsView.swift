@@ -370,6 +370,22 @@ private struct SettingsPlaybackSection: View {
                 }
             }
             .tint(YTLiteColor.accent)
+
+            Toggle(isOn: $playback.startLastSongFromBeginning) {
+                HStack(spacing: 12) {
+                    SettingsLeadingIcon(systemName: "backward.end.fill")
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("settings.start_last_song_from_beginning"))
+                            .font(YTLiteType.rowTitle)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                        Text(L("settings.start_last_song_from_beginning_subtitle"))
+                            .font(YTLiteType.meta)
+                            .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    }
+                }
+            }
+            .tint(YTLiteColor.accent)
         } header: {
             Text(L("settings.playback"))
         } footer: {
