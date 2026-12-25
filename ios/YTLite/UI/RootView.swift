@@ -443,6 +443,9 @@ private struct RootPlaybackBridge: View {
                 playback.reenrichTitlesFromLibrary()
                 appModel.bumpLibraryRevision()
             }
+            if store.pruneMissingImportedTracks() > 0 {
+                appModel.bumpLibraryRevision()
+            }
         }
         guard auth.isAuthenticated else { return }
         Task {
@@ -467,6 +470,9 @@ private struct RootPlaybackBridge: View {
             }
             if await store.repairPlaceholderTitlesFromNetwork() > 0 {
                 playback.reenrichTitlesFromLibrary()
+            }
+            if store.pruneMissingImportedTracks() > 0 {
+                appModel.bumpLibraryRevision()
             }
             AdEligibility.refreshInventoryIfEligible()
             await DailyListenNotificationScheduler.refresh(using: store)

@@ -154,7 +154,6 @@ enum PlaybackCachedCover {
     }
 }
 
-#if targetEnvironment(macCatalyst)
 /// Downloads a stream to disk and reports byte progress. The temp file must be moved
 /// before `didFinishDownloadingTo` returns.
 private final class PlaybackFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
@@ -271,7 +270,6 @@ private final class PlaybackFileDownloader: NSObject, URLSessionDownloadDelegate
         continuation.resume(returning: Result(fileURL: file, statusCode: http.statusCode))
     }
 }
-#endif
 
 /// ***
 actor PlaybackMediaStore {
@@ -279,6 +277,13 @@ actor PlaybackMediaStore {
 
     private let fileManager = FileManager.default
     private var index: [String: PlaybackStoreEntry] = [:]
+    #if !targetEnvironment(macCatalyst)
+    /// Phone replay copies. Kept out of `index` so Offline and the airplane badge stay unchanged.
+    private var phoneOnlineIndex: [String: PlaybackStoreEntry] = [:]
+    private var phoneOnlineLoaded = false
+    /// Songs saved in Liked, Watch Later, or a custom playlist. Budget eviction leaves these files.
+    private var phoneOnlinePlaylistProtected: Set<String> = []
+    #endif
     private var inflightVideoIds: Set<String> = []
     private var inflightTokens: [String: InflightToken] = [:]
     private var persistTasks: [String: Task<Bool, Never>] = [:]
@@ -329,6 +334,107 @@ actor PlaybackMediaStore {
     func localCoverURL(videoId: String) -> URL? {
         PlaybackCachedCover.resolveURL(videoId: videoId)
     }
+
+    #if !targetEnvironment(macCatalyst)
+    /// Replay file for a song already cached on this phone. Callers must require a live network.
+    func phoneOnlineCacheFileURL(videoId: String) -> URL? {
+        loadPhoneOnlineIndexIfNeeded()
+        guard let entry = phoneOnlineIndex[videoId] else { return nil }
+        let url = phoneOnlineRoot.appendingPathComponent(entry.relativePath)
+        guard fileManager.fileExists(atPath: url.path) else {
+            phoneOnlineIndex.removeValue(forKey: videoId)
+            persistPhoneOnlineIndex()
+            return nil
+        }
+        return url
+    }
+
+    func touchPhoneOnlineCache(videoId: String) {
+        loadPhoneOnlineIndexIfNeeded()
+        guard var entry = phoneOnlineIndex[videoId] else { return }
+        entry.lastPlayedAt = Date()
+        phoneOnlineIndex[videoId] = entry
+        persistPhoneOnlineIndex()
+    }
+
+    /// Drop replay copies for history songs older than the keep window, unless a playlist still holds them.
+    /// Songs that are not in history stay until the size budget removes them.
+    func applyPhoneOnlineCacheRetention(
+        playlistProtected: Set<String>,
+        recentHistory: Set<String>,
+        staleHistory: Set<String>
+    ) {
+        loadPhoneOnlineIndexIfNeeded()
+        phoneOnlinePlaylistProtected = playlistProtected
+        let victims = phoneOnlineIndex.keys.filter { videoId in
+            guard !playlistProtected.contains(videoId) else { return false }
+            guard !recentHistory.contains(videoId) else { return false }
+            return staleHistory.contains(videoId)
+        }
+        for videoId in victims {
+            removePhoneOnlineCache(videoId: videoId)
+        }
+    }
+
+    @discardableResult
+    func schedulePhoneOnlineCachePersist(
+        videoId: String,
+        sourceURL: URL,
+        itag: Int,
+        mimeType: String,
+        thumbnailURL: URL? = nil
+    ) async -> Bool {
+        loadPhoneOnlineIndexIfNeeded()
+        if phoneOnlineCacheFileURL(videoId: videoId) != nil {
+            await persistCoverIfNeeded(videoId: videoId, thumbnailURL: thumbnailURL)
+            return true
+        }
+        if inflightVideoIds.contains(videoId) {
+            await persistTasks[videoId]?.value
+            return phoneOnlineCacheFileURL(videoId: videoId) != nil
+        }
+
+        inflightVideoIds.insert(videoId)
+        let token = InflightToken()
+        inflightTokens[videoId] = token
+        persistTasks[videoId]?.cancel()
+        let task = Task { () -> Bool in
+            var saved = false
+            defer {
+                Task { await self.clearInflight(videoId: videoId, token: token) }
+            }
+            do {
+                try await self.fetchRemoteBytes(
+                    videoId: videoId,
+                    sourceURL: sourceURL,
+                    itag: itag,
+                    mimeType: mimeType,
+                    destinationRoot: self.phoneOnlineRoot,
+                    recordsPhoneOnlineCache: true
+                )
+                saved = self.phoneOnlineCacheFileURL(videoId: videoId) != nil
+                if saved {
+                    self.evictPhoneOnlineCacheIfNeeded(keeping: videoId)
+                    PlayProbe.log(SaltedLiteral.probeSaved, videoId: videoId, "itag=\(itag) online-cache")
+                    await self.persistCoverIfNeeded(videoId: videoId, thumbnailURL: thumbnailURL)
+                }
+            } catch is CancellationError {
+                PlayProbe.log(SaltedLiteral.probeCancelled, videoId: videoId)
+            } catch let error as URLError where error.code == .cancelled {
+                PlayProbe.log(SaltedLiteral.probeCancelled, videoId: videoId)
+            } catch {
+                PlayProbe.log(
+                    SaltedLiteral.probeFail,
+                    videoId: videoId,
+                    error.localizedDescription
+                )
+            }
+            return saved
+        }
+        persistTasks[videoId] = task
+        return await task.value
+    }
+    #endif
 
     #if targetEnvironment(macCatalyst)
     @discardableResult
@@ -428,6 +534,13 @@ actor PlaybackMediaStore {
             try? fileManager.removeItem(at: rootDirectory)
         }
         loadedIndex = false
+        #if !targetEnvironment(macCatalyst)
+        phoneOnlineIndex.removeAll()
+        phoneOnlineLoaded = false
+        if fileManager.fileExists(atPath: phoneOnlineRoot.path) {
+            try? fileManager.removeItem(at: phoneOnlineRoot)
+        }
+        #endif
         #if targetEnvironment(macCatalyst)
         publishCachedIdsToUI(clearProgress: true)
         #endif
@@ -448,6 +561,9 @@ actor PlaybackMediaStore {
             try? fileManager.removeItem(at: videoDir)
         }
         persistIndex()
+        #if !targetEnvironment(macCatalyst)
+        removePhoneOnlineCache(videoId: videoId)
+        #endif
         #if targetEnvironment(macCatalyst)
         publishCachedIdsToUI()
         #endif
@@ -550,7 +666,6 @@ actor PlaybackMediaStore {
         if changed { persistIndex() }
     }
 
-    #if targetEnvironment(macCatalyst)
     private func destinationRelativePath(videoId: String, itag: Int, mimeType: String) -> String {
         let ext = PlaybackStorePolicy.fileExtension(for: mimeType)
         return "\(videoId)/\(itag).\(ext)"
@@ -561,10 +676,12 @@ actor PlaybackMediaStore {
         sourceURL: URL,
         itag: Int,
         mimeType: String,
-        generation: UInt? = nil
+        generation: UInt? = nil,
+        destinationRoot: URL? = nil,
+        recordsPhoneOnlineCache: Bool = false
     ) async throws {
         let relativePath = destinationRelativePath(videoId: videoId, itag: itag, mimeType: mimeType)
-        let destination = rootDirectory.appendingPathComponent(relativePath)
+        let destination = (destinationRoot ?? rootDirectory).appendingPathComponent(relativePath)
         let partial = destination.appendingPathExtension("partial")
         try fileManager.createDirectory(
             at: destination.deletingLastPathComponent(),
@@ -593,6 +710,9 @@ actor PlaybackMediaStore {
             Task { @MainActor in
                 MacCachedMediaIndex.shared.setFraction(videoId: id, fraction, generation: gen)
             }
+            #else
+            _ = fraction
+            _ = generation
             #endif
         }
         let result = try await withTaskCancellationHandler {
@@ -624,11 +744,12 @@ actor PlaybackMediaStore {
         } else {
             try? fileManager.removeItem(at: partial)
             try moveReplacingItem(at: result.fileURL, to: destination)
-            registerEntry(
+            registerStoredFile(
                 videoId: videoId,
                 itag: itag,
                 relativePath: relativePath,
-                fileURL: destination
+                fileURL: destination,
+                recordsPhoneOnlineCache: recordsPhoneOnlineCache
             )
             return
         }
@@ -637,11 +758,12 @@ actor PlaybackMediaStore {
             try fileManager.removeItem(at: destination)
         }
         try moveReplacingItem(at: partial, to: destination)
-        registerEntry(
+        registerStoredFile(
             videoId: videoId,
             itag: itag,
             relativePath: relativePath,
-            fileURL: destination
+            fileURL: destination,
+            recordsPhoneOnlineCache: recordsPhoneOnlineCache
         )
     }
 
@@ -656,7 +778,6 @@ actor PlaybackMediaStore {
             try? fileManager.removeItem(at: source)
         }
     }
-    #endif
 
     /// Let a new save store covers again after those songs were deleted.
     func allowCovers(videoIds: [String]) {
@@ -815,12 +936,12 @@ actor PlaybackMediaStore {
         }
     }
 
-    #if targetEnvironment(macCatalyst)
-    private func registerEntry(
+    private func registerStoredFile(
         videoId: String,
         itag: Int,
         relativePath: String,
-        fileURL: URL
+        fileURL: URL,
+        recordsPhoneOnlineCache: Bool
     ) {
         let attrs = try? fileManager.attributesOfItem(atPath: fileURL.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
@@ -834,8 +955,83 @@ actor PlaybackMediaStore {
             storedAt: now,
             lastPlayedAt: now
         )
+        #if !targetEnvironment(macCatalyst)
+        if recordsPhoneOnlineCache {
+            phoneOnlineIndex[videoId] = entry
+            persistPhoneOnlineIndex()
+            return
+        }
+        #endif
+        #if targetEnvironment(macCatalyst)
         index[videoId] = entry
         persistIndex()
+        #else
+        _ = recordsPhoneOnlineCache
+        #endif
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    private var phoneOnlineRoot: URL {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL.applicationSupportDirectory
+        return base.appendingPathComponent("PlaybackOnlineCache", isDirectory: true)
+    }
+
+    private var phoneOnlineIndexURL: URL {
+        phoneOnlineRoot.appendingPathComponent("index.json")
+    }
+
+    private func loadPhoneOnlineIndexIfNeeded() {
+        guard !phoneOnlineLoaded else { return }
+        phoneOnlineLoaded = true
+        try? fileManager.createDirectory(at: phoneOnlineRoot, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: phoneOnlineIndexURL),
+           let decoded = try? JSONDecoder().decode([PlaybackStoreEntry].self, from: data) {
+            phoneOnlineIndex = Dictionary(uniqueKeysWithValues: decoded.map { ($0.videoId, $0) })
+        }
+        var changed = false
+        for (videoId, entry) in phoneOnlineIndex {
+            let url = phoneOnlineRoot.appendingPathComponent(entry.relativePath)
+            if !fileManager.fileExists(atPath: url.path) {
+                phoneOnlineIndex.removeValue(forKey: videoId)
+                changed = true
+            }
+        }
+        if changed { persistPhoneOnlineIndex() }
+    }
+
+    private func persistPhoneOnlineIndex() {
+        let entries = phoneOnlineIndex.values.sorted { $0.videoId < $1.videoId }
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        try? data.write(to: phoneOnlineIndexURL, options: .atomic)
+    }
+
+    private func removePhoneOnlineCache(videoId: String) {
+        loadPhoneOnlineIndexIfNeeded()
+        if let entry = phoneOnlineIndex.removeValue(forKey: videoId) {
+            let fileURL = phoneOnlineRoot.appendingPathComponent(entry.relativePath)
+            try? fileManager.removeItem(at: fileURL)
+            try? fileManager.removeItem(at: fileURL.appendingPathExtension("partial"))
+        }
+        let videoDir = phoneOnlineRoot.appendingPathComponent(videoId, isDirectory: true)
+        if fileManager.fileExists(atPath: videoDir.path) {
+            try? fileManager.removeItem(at: videoDir)
+        }
+        persistPhoneOnlineIndex()
+    }
+
+    private func evictPhoneOnlineCacheIfNeeded(keeping videoId: String) {
+        let budget = ImportCachePolicy.budgetBytes
+        var total = phoneOnlineIndex.values.reduce(Int64(0)) { $0 + $1.fileSize }
+        guard total > budget else { return }
+        let victims = phoneOnlineIndex.values
+            .filter { $0.videoId != videoId && !phoneOnlinePlaylistProtected.contains($0.videoId) }
+            .sorted { $0.lastPlayedAt < $1.lastPlayedAt }
+        for entry in victims {
+            guard total > budget else { break }
+            total -= entry.fileSize
+            removePhoneOnlineCache(videoId: entry.videoId)
+        }
     }
     #endif
 }

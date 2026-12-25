@@ -225,8 +225,7 @@ final class PlaybackController: ObservableObject {
     /// Throttle History progress writes (Android ticks every 1s; SwiftData is coarser).
     private var lastHistoryProgressPersistAt: Date = .distantPast
     private var lastHistoryProgressVideoId: String?
-    #if targetEnvironment(macCatalyst)
-    /// Progressive URL open for the song that is playing, so a Mac download can reuse it.
+    /// Progressive URL open for the song that is playing, so a local save can reuse it.
     private struct PlaybackStoreContext {
         let videoId: String
         let streamURL: URL
@@ -234,9 +233,8 @@ final class PlaybackController: ObservableObject {
         let mimeType: String
     }
     private var playbackStoreContext: PlaybackStoreContext?
-    /// Set once the current song has passed the Mac save threshold, or is already a local file.
+    /// Set once the current song has passed the save threshold, or is already a local file.
     private var playbackStoreThresholdMet = false
-    #endif
     /// How many songs in a row failed with `consecutiveAutoSkipError`.
     private var consecutiveAutoSkipFailures = 0
     /// Error kind of the current auto-skip streak. A different kind starts over.
@@ -536,6 +534,7 @@ final class PlaybackController: ObservableObject {
             if reason != "auto_fail" {
                 analyticsPlaySource = "queue"
             }
+            pendingSeekSeconds = 0
             playCurrentQueueItem()
             return
         }
@@ -547,6 +546,7 @@ final class PlaybackController: ObservableObject {
             if reason != "auto_fail" {
                 analyticsPlaySource = "queue"
             }
+            pendingSeekSeconds = 0
             playCurrentQueueItem()
         }
     }
@@ -667,6 +667,7 @@ final class PlaybackController: ObservableObject {
             let toId = queue[queueIndex].videoId
             AppAnalytics.playSkip(fromId: fromId, toId: toId, reason: "previous")
             analyticsPlaySource = "queue"
+            pendingSeekSeconds = 0
             playCurrentQueueItem()
             return
         }
@@ -675,6 +676,7 @@ final class PlaybackController: ObservableObject {
             let toId = queue[queueIndex].videoId
             AppAnalytics.playSkip(fromId: fromId, toId: toId, reason: "previous")
             analyticsPlaySource = "queue"
+            pendingSeekSeconds = 0
             playCurrentQueueItem()
         }
     }
@@ -1049,10 +1051,8 @@ final class PlaybackController: ObservableObject {
         spuriousAudioEndCount = 0
         audioResumePosition = 0
         audioFedFromMuxed = false
-        #if targetEnvironment(macCatalyst)
         playbackStoreContext = nil
         playbackStoreThresholdMet = false
-        #endif
         cancelScheduledNextPrepare()
         AdSceneLifecycle.cancelPlayStartInterstitial()
         AdSceneLifecycle.recordFirstInteraction(source: "play_request")
@@ -1155,10 +1155,8 @@ final class PlaybackController: ObservableObject {
                     }
                     lastError = nil
                     playingFromPrepare = false
-                    #if targetEnvironment(macCatalyst)
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = true
-                    #endif
                     let importSource = playsImportedCatalog ? "import" : "mac-cache"
                     PlayProbe.log("play.import", videoId: expectedVideoId, "\(importSource) \(importURL.lastPathComponent)")
                     let seekTo = pendingSeekSeconds
@@ -1225,6 +1223,63 @@ final class PlaybackController: ObservableObject {
                               isCurrentResolveTarget(expectedVideoId)
                         else { return }
                         storeResolvedFormats(playback)
+                        playsAudioOnly = prefersAudio && canToggleAudioVideo
+                        if !playsAudioOnly {
+                            syncAudioSurfaceAnchor()
+                        }
+                    }
+                    return
+                }
+                #endif
+                #if !targetEnvironment(macCatalyst)
+                if !preferLiveHLS,
+                   PlaybackStorePolicy.isPhoneOnlineCacheEnabled,
+                   await PlaybackNetworkReachability.isConnected(),
+                   let localFileURL = await PlaybackMediaStore.shared.phoneOnlineCacheFileURL(videoId: expectedVideoId)
+                {
+                    guard generation == resolveGeneration,
+                          !Task.isCancelled,
+                          isCurrentResolveTarget(expectedVideoId)
+                    else {
+                        PlayProbe.log(SaltedLiteral.probeStale, videoId: expectedVideoId)
+                        stopBufferingIfResolveAbandoned(generation: generation, videoId: expectedVideoId)
+                        return
+                    }
+                    await PlaybackMediaStore.shared.touchPhoneOnlineCache(videoId: expectedVideoId)
+                    lastError = nil
+                    playingFromPrepare = false
+                    playbackStoreContext = nil
+                    playbackStoreThresholdMet = true
+                    PlayProbe.log(
+                        SaltedLiteral.probeHit,
+                        videoId: expectedVideoId,
+                        localFileURL.lastPathComponent
+                    )
+                    let seekTo = pendingSeekSeconds
+                    pendingSeekSeconds = 0
+                    play(url: localFileURL, seekTo: seekTo > 1 ? seekTo : nil)
+                    let resolveMs = analyticsResolveStartedAt.map { PlayProbe.ms(since: $0) } ?? 0
+                    AppAnalytics.playResolveOk(
+                        videoId: expectedVideoId,
+                        ms: resolveMs,
+                        source: SaltedLiteral.probeLocalSource
+                    )
+                    if let playing = nowPlaying {
+                        onPlaybackStarted?(playing)
+                    }
+                    refreshFavoriteState()
+                    persistSession(immediate: true)
+                    PlayProbe.log("play.ok", videoId: expectedVideoId, "source=\(SaltedLiteral.probeLocalSource)")
+                    if let playback = try? await resolvePlaybackWithRetry(
+                        videoId: expectedVideoId,
+                        preferLiveHLS: preferLiveHLS
+                    ) {
+                        guard generation == resolveGeneration,
+                              !Task.isCancelled,
+                              isCurrentResolveTarget(expectedVideoId)
+                        else { return }
+                        storeResolvedFormats(playback)
+                        captionTracks = playback.captionTracks
                         playsAudioOnly = prefersAudio && canToggleAudioVideo
                         if !playsAudioOnly {
                             syncAudioSurfaceAnchor()
@@ -1369,7 +1424,6 @@ final class PlaybackController: ObservableObject {
                         "muxed song-start itag=\(PlaybackFormatSelector.queryItag(url) ?? -1) \(PlayProbe.streamSummary(url: url))"
                     )
                 }
-                #if targetEnvironment(macCatalyst)
                 let progressive = PlaybackFormatSelector.select(formats: playback.formats, preferVideo: true)
                     ?? PlaybackFormatSelector.select(formats: playback.formats, preferVideo: false)
                 if let fmt = progressive, url == fmt.url {
@@ -1384,7 +1438,6 @@ final class PlaybackController: ObservableObject {
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = false
                 }
-                #endif
                 guard generation == resolveGeneration,
                       !Task.isCancelled,
                       isCurrentResolveTarget(expectedVideoId)
@@ -2392,9 +2445,9 @@ final class PlaybackController: ObservableObject {
     }
     #endif
 
-    #if targetEnvironment(macCatalyst)
-    /// Save the song that is playing once it passes the Mac progress setting.
+    /// Save the song that is playing once it passes the platform cache threshold.
     private func checkPlaybackStoreThreshold(position: Double, duration: Double?) {
+        #if targetEnvironment(macCatalyst)
         guard PlaybackStorePolicy.allowsDirectKickoffPlayback,
               !playbackStoreThresholdMet,
               !isPlayingHLS,
@@ -2407,19 +2460,34 @@ final class PlaybackController: ObservableObject {
               ctx.videoId == nowPlaying?.videoId,
               PlaybackStorePolicy.isStorableDuration(seconds: duration)
         else { return }
+        #else
+        guard PlaybackStorePolicy.isPhoneOnlineCacheEnabled,
+              !playbackStoreThresholdMet,
+              !isPlayingHLS,
+              PlaybackStorePolicy.phoneOnlineCacheThresholdMet(position: position, duration: duration),
+              let ctx = playbackStoreContext,
+              ctx.videoId == nowPlaying?.videoId,
+              PlaybackStorePolicy.isStorableDuration(seconds: duration)
+        else { return }
+        #endif
 
         playbackStoreThresholdMet = true
         let videoId = ctx.videoId
         let streamURL = ctx.streamURL
         let itag = ctx.itag
         let mimeType = ctx.mimeType
+        let progressText: String = {
+            guard let duration, duration > 0 else { return "pos=\(Int(position.rounded()))s" }
+            return "progress=\(Int((position / duration * 100).rounded()))% pos=\(Int(position.rounded()))s"
+        }()
         PlayProbe.log(
             SaltedLiteral.probeSchedule,
             videoId: videoId,
-            "itag=\(itag) progress=\(Int((position / duration * 100).rounded()))% pos=\(Int(position.rounded()))s"
+            "itag=\(itag) \(progressText)"
         )
         let thumbnailURL = nowPlaying?.thumbnailURL
         Task {
+            #if targetEnvironment(macCatalyst)
             let saved = await PlaybackMediaStore.shared.schedulePersist(
                 videoId: videoId,
                 sourceURL: streamURL,
@@ -2435,6 +2503,27 @@ final class PlaybackController: ObservableObject {
                 }
                 self.applyCachedCoverToNowPlayingIfNeeded(videoId: videoId)
             }
+            #else
+            guard await PlaybackNetworkReachability.isConnected() else {
+                await MainActor.run { self.playbackStoreThresholdMet = false }
+                return
+            }
+            await self.libraryStore?.refreshPhoneOnlineCacheRetention()
+            let saved = await PlaybackMediaStore.shared.schedulePhoneOnlineCachePersist(
+                videoId: videoId,
+                sourceURL: streamURL,
+                itag: itag,
+                mimeType: mimeType,
+                thumbnailURL: thumbnailURL
+            )
+            await MainActor.run {
+                if saved {
+                    self.applyCachedCoverToNowPlayingIfNeeded(videoId: videoId)
+                } else if self.nowPlaying?.videoId == videoId {
+                    self.playbackStoreThresholdMet = false
+                }
+            }
+            #endif
         }
     }
 
@@ -2459,7 +2548,6 @@ final class PlaybackController: ObservableObject {
         updateNowPlayingInfo()
         publishPhoneWidgetSnapshot(force: true)
     }
-    #endif
 
     /// During the final minute, ensure next resolve is fresh and its AVPlayerItem is primed.
     private func checkNextPrepareNearEnd(position: Double, duration: Double?) {
@@ -3485,9 +3573,7 @@ final class PlaybackController: ObservableObject {
                     let position = time.seconds.isFinite ? time.seconds : 0
                     self.progress.setPosition(position)
                     self.checkNextPrepareNearEnd(position: position, duration: duration)
-                    #if targetEnvironment(macCatalyst)
                     self.checkPlaybackStoreThreshold(position: position, duration: duration)
-                    #endif
                     self.persistHistoryProgressIfNeeded(force: false)
                     self.noteLibrarySavePrompt(position: position, duration: duration)
                 }

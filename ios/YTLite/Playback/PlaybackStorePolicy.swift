@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Rules for automatic local playback media persistence.
 enum PlaybackStorePolicy {
@@ -33,7 +34,7 @@ enum PlaybackStorePolicy {
         return "bin"
     }
 
-    /// iPhone never stores streams. Mac stores streams when its own switch is on.
+    /// iPhone stream files are an online replay cache. Mac stores streams when its own switch is on.
     static var isMediaCachePolicyEnabled: Bool {
         #if targetEnvironment(macCatalyst)
         return MacPlaybackCacheStore.isEnabled
@@ -42,9 +43,68 @@ enum PlaybackStorePolicy {
         #endif
     }
 
-    /// iPhone always resolves a fresh stream. Mac may play a stored file.
+    /// Mac may play a stored file while offline. iPhone online cache is gated separately.
     static var allowsDirectKickoffPlayback: Bool {
         isMediaCachePolicyEnabled
+    }
+
+    /// iPhone and iPad keep a replay copy after the song has been heard far enough.
+    static var isPhoneOnlineCacheEnabled: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    /// History songs keep a phone replay copy only while they are among the newest plays.
+    static let phoneOnlineCacheHistoryKeepCount = 50
+
+    /// Start the phone replay cache at 30 seconds, or once progress is past 10%.
+    static func phoneOnlineCacheThresholdMet(position: Double, duration: Double?) -> Bool {
+        guard position.isFinite, position >= 0 else { return false }
+        if position >= 30 { return true }
+        guard let duration, duration.isFinite, duration > 0 else { return false }
+        return position / duration > 0.10
+    }
+}
+
+/// Current network path. Phone replay-cache files are readable only while this is connected.
+enum PlaybackNetworkReachability {
+    private static let monitor = NWPathMonitor()
+    private static let lock = NSLock()
+    private static var started = false
+    private static var connected = false
+    private static var hasPath = false
+
+    static func isConnected() async -> Bool {
+        startIfNeeded()
+        for _ in 0..<20 {
+            if snapshot().hasPath { return snapshot().connected }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return snapshot().connected
+    }
+
+    private static func startIfNeeded() {
+        lock.lock()
+        let already = started
+        if !already { started = true }
+        lock.unlock()
+        guard !already else { return }
+        monitor.pathUpdateHandler = { path in
+            lock.lock()
+            connected = path.status == .satisfied
+            hasPath = true
+            lock.unlock()
+        }
+        monitor.start(queue: DispatchQueue(label: "playback.network.reachability"))
+    }
+
+    private static func snapshot() -> (connected: Bool, hasPath: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (connected, hasPath)
     }
 }
 

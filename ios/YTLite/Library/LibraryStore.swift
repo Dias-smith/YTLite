@@ -53,6 +53,8 @@ final class LibraryStore {
         migrateLegacyPlaylistCovers()
         restoreAccountLibraryCacheIfNeeded()
         trimHistoryIfNeeded()
+        pruneMissingImportedTracks()
+        Task { await refreshPhoneOnlineCacheRetention() }
     }
 
     /// Switch active bucket without deleting other owners' data.
@@ -69,6 +71,8 @@ final class LibraryStore {
         ensureSystemPlaylists()
         restoreAccountLibraryCacheIfNeeded()
         trimHistoryIfNeeded()
+        pruneMissingImportedTracks()
+        Task { await refreshPhoneOnlineCacheRetention() }
     }
 
     func ensureSystemPlaylists() {
@@ -983,6 +987,7 @@ final class LibraryStore {
         }
         noteSongListChanged()
         save()
+        Task { await refreshPhoneOnlineCacheRetention() }
         for (playlistId, removedIds) in removedByPlaylist {
             onTracksRemovedFromPlaylist?(playlistId, removedIds)
         }
@@ -1020,6 +1025,44 @@ final class LibraryStore {
             descriptor.fetchLimit = limit
         }
         return (try? modelContext.fetch(descriptor)) ?? []
+    }
+
+    /// Keep phone replay files for playlist songs. History keeps only the newest plays.
+    func refreshPhoneOnlineCacheRetention() async {
+        #if targetEnvironment(macCatalyst)
+        return
+        #else
+        let playlistProtected = phoneOnlineCachePlaylistProtectedIds()
+        let historyIds = lastPlayed().map(\.trackId)
+        let keepCount = PlaybackStorePolicy.phoneOnlineCacheHistoryKeepCount
+        let recentHistory = Set(historyIds.prefix(keepCount))
+        let staleHistory = Set(historyIds.dropFirst(keepCount))
+        await PlaybackMediaStore.shared.applyPhoneOnlineCacheRetention(
+            playlistProtected: playlistProtected,
+            recentHistory: recentHistory,
+            staleHistory: staleHistory
+        )
+        #endif
+    }
+
+    /// Liked, Watch Later, and custom playlists keep their phone replay cache.
+    private func phoneOnlineCachePlaylistProtectedIds() -> Set<String> {
+        let live = liveTracksByIdentifier()
+        var ids = Set<String>()
+        var playlists = allPlaylists()
+        if let watchLater = fetchPlaylist(systemType: SystemPlaylistType.watchLater),
+           !playlists.contains(where: { $0.playlistId == watchLater.playlistId })
+        {
+            playlists.append(watchLater)
+        }
+        for playlist in playlists {
+            if playlist.systemType == SystemPlaylistType.imported { continue }
+            for entry in playlist.entries {
+                guard let trackId = storedTrack(for: entry, live: live)?.trackId, !trackId.isEmpty else { continue }
+                ids.insert(trackId)
+            }
+        }
+        return ids
     }
 
     func allMetadata() -> [UserTrackMetadata] {
@@ -1115,6 +1158,7 @@ final class LibraryStore {
             noteSongListChanged()
         }
         save()
+        Task { await refreshPhoneOnlineCacheRetention() }
     }
 
     func createPlaylist(name: String, playlistId: String = UUID().uuidString) -> LibraryPlaylist {
@@ -1174,6 +1218,7 @@ final class LibraryStore {
             if markDirty {
                 AppAnalytics.libraryAdd(action: "save")
             }
+            Task { await refreshPhoneOnlineCacheRetention() }
         }
         return true
     }
@@ -1236,6 +1281,7 @@ final class LibraryStore {
         trimHistoryIfNeeded(persist: false)
         save()
         noteHistoryChanged()
+        Task { await refreshPhoneOnlineCacheRetention() }
     }
 
     /// Drop History songs past `historyLimit`, oldest first.
@@ -1254,6 +1300,7 @@ final class LibraryStore {
         if persist {
             save()
             noteHistoryChanged()
+            Task { await refreshPhoneOnlineCacheRetention() }
         }
     }
 
@@ -1350,6 +1397,7 @@ final class LibraryStore {
         guard playlist.systemType == nil else { return }
         modelContext.delete(playlist)
         save()
+        Task { await refreshPhoneOnlineCacheRetention() }
     }
 
     /// Delete by id within the current owner bucket (safe from sheet/action capture).
@@ -1365,6 +1413,7 @@ final class LibraryStore {
         else { return false }
         modelContext.delete(playlist)
         save()
+        Task { await refreshPhoneOnlineCacheRetention() }
         return true
     }
 
@@ -1467,6 +1516,7 @@ final class LibraryStore {
         noteSongListChanged()
         save()
         noteHistoryChanged()
+        Task { await refreshPhoneOnlineCacheRetention() }
     }
 
     func remove(trackId: String, from playlist: LibraryPlaylist) {
@@ -1484,6 +1534,7 @@ final class LibraryStore {
         save()
         AppAnalytics.libraryRemove(action: "save")
         onTracksRemovedFromPlaylist?(playlistId, [trackId])
+        Task { await refreshPhoneOnlineCacheRetention() }
     }
 
     func playlist(id playlistId: String) -> LibraryPlaylist? {
@@ -2014,10 +2065,47 @@ final class LibraryStore {
         LocalTrackID.isLocal(id) || track(id: id)?.isImportedLocally == true
     }
 
+    /// Imported songs that still have a local audio file. Catalogue stubs without a file stay out of this list.
     func importedTracks() -> [LibraryTrack] {
         liveTracksByIdentifier().values
-            .filter { $0.isImportedLocally }
+            .filter { $0.isImportedLocally && hasLocalImportFile($0) }
             .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// Drops imported catalogue rows whose audio file is gone and that cannot be fetched again.
+    /// Rows kept in another playlist, or still tied to a remote cache source, stay in the catalogue.
+    @discardableResult
+    func pruneMissingImportedTracks() -> Int {
+        let candidates = liveTracksByIdentifier().values.filter { track in
+            (track.isImportedLocally || LocalTrackID.isLocal(track.trackId)) && !hasLocalImportFile(track)
+        }
+        guard !candidates.isEmpty else { return 0 }
+
+        var removed = 0
+        for track in candidates {
+            let keptInPlaylist = playlistMemberships(of: track.trackId)
+                .contains { $0.systemType != SystemPlaylistType.imported }
+            let canRefetch = track.cacheEligible || !(track.remoteURI?.isEmpty ?? true)
+            detachFromImportedPlaylist(row: track)
+            if keptInPlaylist || canRefetch {
+                if track.localRelativePath != nil || track.contentHash != nil {
+                    track.localRelativePath = nil
+                    track.contentHash = nil
+                    track.updatedAt = .now
+                }
+                continue
+            }
+            noteTrackDeleted(track)
+            modelContext.delete(track)
+            LocalMediaStore.shared.remove(trackId: track.trackId)
+            removed += 1
+        }
+
+        discardEntriesPointingAtMissingTracks()
+        noteSongListChanged()
+        saveLocalOnly()
+        noteLocalAudioChanged()
+        return removed
     }
 
     func importedTrack(remoteURI: String) -> LibraryTrack? {
@@ -2291,7 +2379,8 @@ final class LibraryStore {
     func repairPlaceholderTitlesFromNetwork() async -> Int {
         let broken = tracksWithPlaceholderTitles()
         guard !broken.isEmpty else { return 0 }
-        let ids = broken.map(\.trackId)
+        let ids = broken.map(\.trackId).filter { !LocalTrackID.isLocal($0) }
+        guard !ids.isEmpty else { return 0 }
         let fetched = await InnerTubeClient.fetchVideoSnippets(ids: ids)
         guard !fetched.isEmpty else { return 0 }
 

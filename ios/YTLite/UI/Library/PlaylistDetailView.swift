@@ -10,6 +10,7 @@ struct PlaylistDetailView: View {
     @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var playlistActions: PlaylistActionPresenter
+    @EnvironmentObject private var playerPresentation: PlayerPresentation
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -152,6 +153,7 @@ struct PlaylistDetailView: View {
                                     toggleSelection(row.trackId)
                                 } else if let index = cachedTracks.firstIndex(where: { $0.trackId == row.trackId }) {
                                     play(at: index)
+                                    playerPresentation.present()
                                 }
                             },
                             onMore: {

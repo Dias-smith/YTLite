@@ -27,6 +27,7 @@ final class LibrarySyncService {
 
         // Pull first so Library can refresh quickly; push only dirty rows after.
         let playlistPull = await pullRemote(into: store)
+        store.pruneMissingImportedTracks()
         orphanPlaylistIds.formUnion(playlistPull.orphans)
         orphanPlaylistIds.formUnion(store.deduplicateCustomPlaylists())
 
@@ -47,6 +48,7 @@ final class LibrarySyncService {
             store.persistAccountLibraryCache(userId: userId)
         }
 
+        await store.refreshPhoneOnlineCacheRetention()
         SyncProbe.logTrace("bidirectional.end", "total_ms=\(SyncProbe.ms(since: t0))")
     }
 
@@ -410,6 +412,7 @@ final class LibrarySyncService {
         SyncProbe.logTrace("pull.last_played.begin")
         do {
             let rows = try await fetchAllLastPlayed(client: client, userId: userId)
+                .filter { !LocalTrackID.isLocal($0.track_id) }
             let trackIds = rows.map(\.track_id)
             await pullTracksByIds(client: client, store: store, trackIds: trackIds)
             for row in rows {
@@ -465,7 +468,7 @@ final class LibrarySyncService {
                 .eq("user_id", value: userId)
                 .execute()
                 .value
-            for row in rows {
+            for row in rows where !LocalTrackID.isLocal(row.track_id) {
                 store.upsertMetadata(
                     UserTrackMetadata(
                         ownerKey: store.ownerKey,
@@ -564,7 +567,7 @@ final class LibrarySyncService {
             "chunks=\(crossRefChunks) refs=\(refs.count) ms=\(SyncProbe.ms(since: tRefs))"
         )
 
-        let allTrackIds = Array(Set(refs.map(\.track_id)))
+        let allTrackIds = Array(Set(refs.map(\.track_id).filter { !LocalTrackID.isLocal($0) }))
         await pullTracksByIds(client: client, store: store, trackIds: allTrackIds)
 
         let localByRemoteId = Dictionary(uniqueKeysWithValues: targets.map { ($0.remoteId, $0.local) })
@@ -573,6 +576,7 @@ final class LibrarySyncService {
         for (remoteId, playlist) in localByRemoteId {
             let playlistRefs = (refsByPlaylist[remoteId] ?? []).sorted { $0.position < $1.position }
             for ref in playlistRefs {
+                guard !LocalTrackID.isLocal(ref.track_id) else { continue }
                 guard let track = store.track(id: ref.track_id) else { continue }
                 store.add(
                     item: track.asVideoItem,
@@ -589,6 +593,7 @@ final class LibrarySyncService {
         store: LibraryStore,
         trackIds: [String]
     ) async {
+        let trackIds = trackIds.filter { !LocalTrackID.isLocal($0) }
         guard !trackIds.isEmpty else { return }
         struct RemoteTrack: Decodable {
             let track_id: String
