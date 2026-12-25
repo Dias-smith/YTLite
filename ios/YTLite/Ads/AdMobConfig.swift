@@ -22,6 +22,8 @@ nonisolated enum AdMobConfig {
     static let interstitialCooldownMinutes: Double = 30
     static let playStartInterstitialDelay: TimeInterval = 2
     static let playStartInterstitialSessionLimit = 2
+    static let playerDetailInterstitialDelay: TimeInterval = 1
+    static let searchResultsInterstitialDelay: TimeInterval = 1
     static let hotStartMinBackground: TimeInterval = 30
     static let leavePlayerPresentationDelay: TimeInterval = 0.55
 

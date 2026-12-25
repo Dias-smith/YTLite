@@ -12,6 +12,8 @@ struct RootView: View {
     @State private var selectedTab: AppTab = .restored
     /// Survives leaving the Search tab so the query and results are still there.
     @StateObject private var searchModel = SearchViewModel()
+    /// Survives leaving the You tab so the last shelves stay on screen.
+    @StateObject private var youModel = YouViewModel()
     @State private var libraryStore: LibraryStore?
     @State private var syncService: LibrarySyncService?
     @State private var isKeyboardVisible = false
@@ -42,7 +44,7 @@ struct RootView: View {
                         case .search:
                             Color.clear
                         case .you:
-                            YouView()
+                            YouView(viewModel: youModel)
                         case .library:
                             LibraryView()
                         case .importMusic:
@@ -59,7 +61,7 @@ struct RootView: View {
                                 SettingsView()
                             }
                             #else
-                            YouView()
+                            YouView(viewModel: youModel)
                             #endif
                         }
                     }

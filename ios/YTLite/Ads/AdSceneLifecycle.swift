@@ -74,6 +74,8 @@ enum AdSceneLifecycle {
     private static var hasPresentedSinceForeground = false
     private static var hasColdStartInteraction = false
     private static var playStartInterstitialTask: Task<Void, Never>?
+    private static var playerDetailInterstitialTask: Task<Void, Never>?
+    private static var searchResultsInterstitialTask: Task<Void, Never>?
     private static var leavePlayerInterstitialTask: Task<Void, Never>?
     private static var playStartInterstitialsShownThisSession = 0
     private static var uiBlockers: Set<String> = []
@@ -94,7 +96,7 @@ enum AdSceneLifecycle {
         // Avoid ads over first-launch locale / feature intro sheets.
         if LaunchSheetGate.isBlocking { return true }
         var blockers = uiBlockers
-        if reason == "play_start" {
+        if reason == "play_start" || reason == "player_detail" {
             blockers.remove("player_detail")
         }
         return !blockers.isEmpty
@@ -261,7 +263,39 @@ enum AdSceneLifecycle {
         playStartInterstitialTask = nil
     }
 
+    /// Player detail is on screen. Show a muted interstitial after 1s.
+    static func onPlayerDetailPresented() {
+        guard AdMobConfig.adsEnabled else { return }
+        guard AdEligibility.allowsAds else {
+            AdProbe.log(
+                "player_detail.skip_ad",
+                "library_songs=\(AdEligibility.librarySongCount) need=\(AdEligibility.minimumLibrarySongCount)"
+            )
+            return
+        }
+        cancelPlayStartInterstitial()
+        playerDetailInterstitialTask?.cancel()
+        let delay = AdMobConfig.playerDetailInterstitialDelay
+        AdProbe.log("player_detail.schedule", "delay=\(Int(delay))s")
+        playerDetailInterstitialTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            guard isAppActive else {
+                AdProbe.log("player_detail.skip_ad", "app_inactive")
+                return
+            }
+            guard AdConsentManager.canRequestAds else { return }
+            _ = InterstitialAdManager.inApp.showIfAppropriate(reason: "player_detail")
+        }
+    }
+
+    static func cancelPlayerDetailInterstitial() {
+        playerDetailInterstitialTask?.cancel()
+        playerDetailInterstitialTask = nil
+    }
+
     static func onPlayerDetailClosed() {
+        cancelPlayerDetailInterstitial()
         guard AdMobConfig.adsEnabled else { return }
         guard AdEligibility.allowsAds else {
             AdProbe.log(
@@ -294,7 +328,19 @@ enum AdSceneLifecycle {
             return
         }
         AdProbe.log("search_results.presented", "queryLen=\(query.count)")
-        _ = InterstitialAdManager.inApp.showIfAppropriate(reason: "search_results")
+        searchResultsInterstitialTask?.cancel()
+        let delay = AdMobConfig.searchResultsInterstitialDelay
+        searchResultsInterstitialTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            guard isAppActive else {
+                AdProbe.log("search_results.skip_ad", "app_inactive")
+                return
+            }
+            guard AdConsentManager.canRequestAds else { return }
+            InterstitialAdManager.inApp.loadAd()
+            _ = InterstitialAdManager.inApp.showIfAppropriate(reason: "search_results")
+        }
     }
 }
 

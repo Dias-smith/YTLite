@@ -47,8 +47,11 @@ struct AppChrome<Content: View>: View {
         .onChange(of: playerPresentation.isPresented) { _, presented in
             review.setBusy("player", presented)
             AdSceneLifecycle.setUIBlocked("player_detail", blocked: presented)
-            if !presented {
+            if presented {
+                AdSceneLifecycle.onPlayerDetailPresented()
+            } else {
                 AdSceneLifecycle.cancelPlayStartInterstitial()
+                AdSceneLifecycle.cancelPlayerDetailInterstitial()
             }
         }
         .overlay { PlaybackNoticeHost() }

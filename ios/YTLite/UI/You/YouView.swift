@@ -7,7 +7,7 @@ struct YouView: View {
     @Environment(\.playbackCatalog) private var playbackCatalog
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.libraryStore) private var store
-    @StateObject private var viewModel = YouViewModel()
+    @ObservedObject var viewModel: YouViewModel
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -41,10 +41,13 @@ struct YouView: View {
                     }
                     return
                 }
+                // Re-entering the tab keeps the last shelves. Pull-to-refresh is the reload.
+                guard viewModel.needsInitialLoad(userId: auth.userId) else { return }
                 let token = await auth.ensureFreshGoogleAccessToken()
                 await viewModel.loadCatalogShelves(
                     token: token,
-                    apiKey: appModel.config.catalogDataAPIKey
+                    apiKey: appModel.config.catalogDataAPIKey,
+                    userId: auth.userId
                 )
             }
         }
@@ -92,7 +95,8 @@ struct YouView: View {
                 appModel.syncAuth(auth)
                 await viewModel.loadCatalogShelves(
                     token: auth.googleAccessToken,
-                    apiKey: appModel.config.catalogDataAPIKey
+                    apiKey: appModel.config.catalogDataAPIKey,
+                    userId: auth.userId
                 )
                 if let store {
                     let t0 = SyncProbe.now()
@@ -130,7 +134,8 @@ struct YouView: View {
                             appModel.syncAuth(auth)
                             await viewModel.loadCatalogShelves(
                                 token: auth.googleAccessToken,
-                                apiKey: appModel.config.catalogDataAPIKey
+                                apiKey: appModel.config.catalogDataAPIKey,
+                                userId: auth.userId
                             )
                         }
                     } label: {
@@ -295,7 +300,8 @@ struct YouView: View {
             let token = await auth.ensureFreshGoogleAccessToken()
             await viewModel.loadCatalogShelves(
                 token: token,
-                apiKey: appModel.config.catalogDataAPIKey
+                apiKey: appModel.config.catalogDataAPIKey,
+                userId: auth.userId
             )
         }
     }
@@ -316,7 +322,8 @@ struct YouView: View {
                     guard auth.lastError == nil else { return }
                     await viewModel.loadCatalogShelves(
                         token: auth.googleAccessToken,
-                        apiKey: appModel.config.catalogDataAPIKey
+                        apiKey: appModel.config.catalogDataAPIKey,
+                        userId: auth.userId
                     )
                 }
             } label: {
@@ -367,7 +374,8 @@ struct YouView: View {
                         appModel.syncAuth(auth)
                         await viewModel.loadCatalogShelves(
                             token: auth.googleAccessToken,
-                            apiKey: appModel.config.catalogDataAPIKey
+                            apiKey: appModel.config.catalogDataAPIKey,
+                            userId: auth.userId
                         )
                     }
                 } label: {
@@ -473,6 +481,12 @@ final class YouViewModel: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var hasLoadedOnce = false
     @Published private(set) var isLoading = false
+    private var loadedUserId: String?
+
+    func needsInitialLoad(userId: String?) -> Bool {
+        guard let userId, !userId.isEmpty else { return true }
+        return loadedUserId != userId || !hasLoadedOnce
+    }
 
     func clear() {
         channels = []
@@ -482,9 +496,10 @@ final class YouViewModel: ObservableObject {
         needsCatalogReauth = false
         errorMessage = nil
         hasLoadedOnce = true
+        loadedUserId = nil
     }
 
-    func loadCatalogShelves(token: String?, apiKey: String) async {
+    func loadCatalogShelves(token: String?, apiKey: String, userId: String?) async {
         // Run fetch outside the caller's cancellation domain (SwiftUI `.refreshable`
         // often cancels when `@Published` flips, aborting URLSession mid-flight).
         let token = token
@@ -496,16 +511,19 @@ final class YouViewModel: ObservableObject {
                     apiKey: apiKey
                 )
                 await MainActor.run {
-                    self.applySnapshot(snap)
+                    self.applySnapshot(snap, userId: userId)
                     cont.resume()
                 }
             }
         }
     }
 
-    func applySnapshot(_ snap: CatalogDataApiClient.YouPageSnapshot) {
+    func applySnapshot(_ snap: CatalogDataApiClient.YouPageSnapshot, userId: String? = nil) {
         hasLoadedOnce = true
         isLoading = false
+        if let userId, !userId.isEmpty {
+            loadedUserId = userId
+        }
 
         // Detached fetch should not surface UI-cancel noise.
         if snap.wasCancelled {
