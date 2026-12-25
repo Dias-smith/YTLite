@@ -1730,8 +1730,9 @@ final class LibraryStore {
     func historySongCount() -> Int {
         if let cachedHistorySongCount { return cachedHistorySongCount }
         let blocked = notInterestedVideoIds()
-        let count = lastPlayed(limit: Self.historyLimit).reduce(into: 0) { total, row in
-            if !blocked.contains(row.trackId) { total += 1 }
+        // Same rows the History screen shows: last-played entries whose song still exists.
+        let count = historyDisplayItems().reduce(into: 0) { total, item in
+            if !blocked.contains(item.item.videoId) { total += 1 }
         }
         cachedHistorySongCount = count
         return count
@@ -2094,11 +2095,13 @@ final class LibraryStore {
         guard !candidates.isEmpty else {
             if removed > 0 {
                 noteSongListChanged()
+                noteHistoryChanged()
                 saveLocalOnly()
             }
             return removed
         }
 
+        var deletedTrackIds: [String] = []
         for track in candidates {
             let keptInPlaylist = playlistMemberships(of: track.trackId)
                 .contains { $0.systemType != SystemPlaylistType.imported }
@@ -2112,17 +2115,44 @@ final class LibraryStore {
                 }
                 continue
             }
+            deletedTrackIds.append(track.trackId)
             noteTrackDeleted(track)
             modelContext.delete(track)
             LocalMediaStore.shared.remove(trackId: track.trackId)
             removed += 1
         }
 
+        if !deletedTrackIds.isEmpty {
+            removeLastPlayedRows(trackIds: deletedTrackIds)
+        }
         removed += discardEntriesPointingAtMissingTracks()
         noteSongListChanged()
+        noteHistoryChanged()
         saveLocalOnly()
         noteLocalAudioChanged()
         return removed
+    }
+
+    /// Drop History rows for songs that are no longer in the catalogue.
+    private func removeLastPlayedRows(trackIds: [String]) {
+        let key = ownerKey
+        let wanted = Set(trackIds)
+        for id in trackIds {
+            var descriptor = FetchDescriptor<UserTrackLastPlayed>(
+                predicate: #Predicate { $0.ownerKey == key && $0.trackId == id }
+            )
+            descriptor.fetchLimit = 1
+            if let row = try? modelContext.fetch(descriptor).first {
+                modelContext.delete(row)
+            }
+        }
+        if let events = try? modelContext.fetch(
+            FetchDescriptor<PlaybackHistoryItem>(predicate: #Predicate { $0.ownerKey == key })
+        ) {
+            for row in events where wanted.contains(row.trackId) {
+                modelContext.delete(row)
+            }
+        }
     }
 
     func importedTrack(remoteURI: String) -> LibraryTrack? {
@@ -2203,8 +2233,10 @@ final class LibraryStore {
             modelContext.delete(row)
             discardEntriesPointingAtMissingTracks()
         }
+        removeLastPlayedRows(trackIds: [trackId])
         LocalMediaStore.shared.remove(trackId: trackId)
         noteSongListChanged()
+        noteHistoryChanged()
         saveLocalOnly()
         noteLocalAudioChanged()
     }

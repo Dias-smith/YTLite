@@ -178,7 +178,8 @@ struct PlaylistActionSheet: View {
 
     private func refreshStats() {
         if context.isHistory {
-            let history = store?.historyVideos() ?? []
+            let blocked = store?.notInterestedVideoIds() ?? []
+            let history = (store?.historyVideos() ?? []).filter { !blocked.contains($0.videoId) }
             trackCount = history.count
             totalDurationSeconds = history
                 .map { DurationFormat.seconds(from: $0.durationText) }
