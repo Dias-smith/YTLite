@@ -196,10 +196,12 @@ struct PlaylistActionSheet: View {
             totalDurationSeconds = 0
             return
         }
-        trackCount = playlist.trackCount
-        totalDurationSeconds = playlist.entries
-            .compactMap(\.track?.durationSeconds)
-            .reduce(0, +)
+        let live = store?.liveTracksByIdentifier() ?? [:]
+        let tracks = playlist.entries.compactMap { entry in
+            store?.storedTrack(for: entry, live: live)
+        }
+        trackCount = tracks.count
+        totalDurationSeconds = tracks.map(\.durationSeconds).reduce(0, +)
     }
 
     private func shufflePlay() {

@@ -1476,7 +1476,8 @@ struct LibraryView: View {
         let mapped = playlists.map { playlist in
             PlaylistDisplayItem.playlist(
                 playlist,
-                coverURLs: store?.playlistArtworkURLs(playlist) ?? []
+                coverURLs: store?.playlistArtworkURLs(playlist) ?? [],
+                trackCount: store?.resolvedTrackCount(for: playlist) ?? playlist.trackCount
             )
         }
         let importedCount = store?.offlineSongCount() ?? 0
@@ -1684,7 +1685,11 @@ private struct PlaylistDisplayItem: Identifiable {
         return playlist.systemType == nil
     }
 
-    static func playlist(_ playlist: LibraryPlaylist, coverURLs: [URL] = []) -> PlaylistDisplayItem {
+    static func playlist(
+        _ playlist: LibraryPlaylist,
+        coverURLs: [URL] = [],
+        trackCount: Int? = nil
+    ) -> PlaylistDisplayItem {
         let cover: SystemCover = {
             switch playlist.systemType {
             case SystemPlaylistType.favorites: return .liked
@@ -1700,10 +1705,11 @@ private struct PlaylistDisplayItem: Identifiable {
             }
         }()
         let subtitle: String = {
+            let count = trackCount ?? playlist.trackCount
             if playlist.systemType == nil {
-                return Lf("common.kind_n_songs", L("common.playlist"), playlist.trackCount)
+                return Lf("common.kind_n_songs", L("common.playlist"), count)
             }
-            return Lf("common.system_n_songs", playlist.trackCount)
+            return Lf("common.system_n_songs", count)
         }()
         return PlaylistDisplayItem(
             id: playlist.playlistId,

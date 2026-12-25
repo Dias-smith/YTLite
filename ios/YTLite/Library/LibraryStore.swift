@@ -728,25 +728,36 @@ final class LibraryStore {
         return live[related.persistentModelID]
     }
 
+    /// Songs the playlist detail page can actually show. Dangling entries are left out.
+    func resolvedTrackCount(for playlist: LibraryPlaylist) -> Int {
+        let live = liveTracksByIdentifier()
+        return playlist.entries.reduce(0) { count, entry in
+            storedTrack(for: entry, live: live) == nil ? count : count + 1
+        }
+    }
+
     /// Drop this owner's entries whose track row is already gone, without reading the dead row.
-    func discardEntriesPointingAtMissingTracks() {
+    @discardableResult
+    func discardEntriesPointingAtMissingTracks() -> Int {
         let live = liveTracksByIdentifier()
         let key = ownerKey
         let playlists = (try? modelContext.fetch(
             FetchDescriptor<LibraryPlaylist>(predicate: #Predicate { $0.ownerKey == key })
         )) ?? []
-        var changed = false
+        var removed = 0
         for playlist in playlists {
             for entry in Array(playlist.entries) {
-                guard let related = entry.track else { continue }
-                guard live[related.persistentModelID] == nil else { continue }
+                if let related = entry.track, live[related.persistentModelID] != nil {
+                    continue
+                }
                 modelContext.delete(entry)
-                changed = true
+                removed += 1
             }
         }
-        if changed {
+        if removed > 0 {
             saveLocalOnly()
         }
+        return removed
     }
 
     /// Distinct tracks saved in this account's library playlists (liked, custom, imported, watch later).
@@ -2076,12 +2087,18 @@ final class LibraryStore {
     /// Rows kept in another playlist, or still tied to a remote cache source, stay in the catalogue.
     @discardableResult
     func pruneMissingImportedTracks() -> Int {
+        var removed = discardEntriesPointingAtMissingTracks()
         let candidates = liveTracksByIdentifier().values.filter { track in
             (track.isImportedLocally || LocalTrackID.isLocal(track.trackId)) && !hasLocalImportFile(track)
         }
-        guard !candidates.isEmpty else { return 0 }
+        guard !candidates.isEmpty else {
+            if removed > 0 {
+                noteSongListChanged()
+                saveLocalOnly()
+            }
+            return removed
+        }
 
-        var removed = 0
         for track in candidates {
             let keptInPlaylist = playlistMemberships(of: track.trackId)
                 .contains { $0.systemType != SystemPlaylistType.imported }
@@ -2101,7 +2118,7 @@ final class LibraryStore {
             removed += 1
         }
 
-        discardEntriesPointingAtMissingTracks()
+        removed += discardEntriesPointingAtMissingTracks()
         noteSongListChanged()
         saveLocalOnly()
         noteLocalAudioChanged()

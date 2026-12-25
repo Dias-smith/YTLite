@@ -387,7 +387,7 @@ final class WatchLibraryHost {
                 name: displayName(for: playlist),
                 coverURL: playlist.coverUrlOrPath,
                 systemType: playlist.systemType,
-                trackCount: playlist.trackCount,
+                trackCount: store.resolvedTrackCount(for: playlist),
                 canEdit: playlist.systemType == nil,
                 isPinned: playlist.isPinned,
                 tracks: tracks
