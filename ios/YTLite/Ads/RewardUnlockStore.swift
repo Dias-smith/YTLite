@@ -39,6 +39,7 @@ final class VipStore: ObservableObject {
     @Published private(set) var introEligibleByProductID: [String: Bool] = [:]
 
     private var transactionListener: Task<Void, Never>?
+    private var storefrontListener: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var loadProductsTask: Task<Void, Never>?
     private let debugForceKey = "debug_force_vip"
@@ -57,6 +58,7 @@ final class VipStore: ObservableObject {
         #else
         restoreCachedEntitlement()
         transactionListener = Task { await listenForTransactions() }
+        storefrontListener = Task { await listenForStorefront() }
         Task {
             await refresh()
             await loadProducts()
@@ -66,6 +68,7 @@ final class VipStore: ObservableObject {
 
     deinit {
         transactionListener?.cancel()
+        storefrontListener?.cancel()
     }
 
     #if DEBUG
@@ -80,18 +83,26 @@ final class VipStore: ObservableObject {
     #endif
 
     func loadProducts() async {
+        await loadProducts(forceRefresh: false)
+    }
+
+    /// `forceRefresh` waits out an in-flight fetch, then asks the App Store again.
+    /// Paywall opens use this so a launch preload cannot leave yesterday's prices on screen.
+    func loadProducts(forceRefresh: Bool) async {
         #if targetEnvironment(macCatalyst)
         products = []
         return
         #endif
         if let loadProductsTask {
             await loadProductsTask.value
-            return
+            if !forceRefresh { return }
         }
         let task = Task { await self.performLoadProducts() }
         loadProductsTask = task
         await task.value
-        loadProductsTask = nil
+        if loadProductsTask == task {
+            loadProductsTask = nil
+        }
     }
 
     /// Re-fetch App Store prices / offers whenever the VIP paywall is shown.
@@ -99,7 +110,7 @@ final class VipStore: ObservableObject {
     func reloadPricing() async {
         VipProbe.log("paywall.open")
         AppAnalytics.vipPaywallOpen()
-        async let productsLoad: Void = loadProducts()
+        async let productsLoad: Void = loadProducts(forceRefresh: true)
         async let entitlement: Void = refresh()
         _ = await (productsLoad, entitlement)
     }
@@ -208,6 +219,11 @@ final class VipStore: ObservableObject {
         VipProbe.log("products.load.start", "ids=\(VipProductID.all.joined(separator: ","))")
         do {
             let loaded = try await Product.products(for: VipProductID.all)
+            // An empty reply is usually a transient StoreKit miss. Keep the last prices.
+            if loaded.isEmpty, !products.isEmpty {
+                VipProbe.log("products.load.empty", "keeping=\(products.count)")
+                return
+            }
             products = loaded.sorted { VipProductID.rank($0.id) < VipProductID.rank($1.id) }
             revision += 1
             lastErrorMessage = nil
@@ -352,6 +368,16 @@ final class VipStore: ObservableObject {
 
     private func applyEntitlementState() {
         Task { await refresh() }
+    }
+
+    private func listenForStorefront() async {
+        var lastID = await Storefront.current?.id
+        for await storefront in Storefront.updates {
+            guard storefront.id != lastID else { continue }
+            lastID = storefront.id
+            VipProbe.log("storefront.change", "id=\(storefront.id)")
+            await loadProducts(forceRefresh: true)
+        }
     }
 
     private func listenForTransactions() async {

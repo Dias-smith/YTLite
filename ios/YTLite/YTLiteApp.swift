@@ -122,6 +122,9 @@ struct YTLiteApp: App {
                             await AdConsentManager.resumeDeferredPromptsIfNeeded()
                             await DailyListenNotificationScheduler.refresh(using: playback.libraryStore)
                         }
+                        #if !targetEnvironment(macCatalyst)
+                        Task { await VipStore.shared.loadProducts(forceRefresh: true) }
+                        #endif
                     }
                     if phase == .background {
                         AppAnalytics.appBackground()

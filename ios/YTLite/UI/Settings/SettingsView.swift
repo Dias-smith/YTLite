@@ -512,7 +512,7 @@ struct VipView: View {
                 }
             }
         }
-        .onChange(of: vip.products.map(\.id)) { _, _ in
+        .onChange(of: vip.products.map { "\($0.id)|\($0.displayPrice)" }) { _, _ in
             if selectedProductID == nil || !offerIDs.contains(selectedProductID ?? "") {
                 selectedProductID = offerIDs.first
             }
@@ -589,7 +589,9 @@ struct VipView: View {
         } else {
             VStack(spacing: 12) {
                 ForEach(offerIDs, id: \.self) { id in
-                    planCard(id: id, product: vip.products.first { $0.id == id })
+                    let product = vip.products.first { $0.id == id }
+                    planCard(id: id, product: product)
+                        .id("\(id)|\(product?.displayPrice ?? "")|\(vip.introEligibleByProductID[id] ?? false)")
                 }
             }
         }
