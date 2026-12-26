@@ -8,6 +8,8 @@ struct MiniPlayerBar: View {
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var appModel: AppModel
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.libraryStore) private var libraryStore
+    @State private var saveItem: VideoItem?
     @State private var swipeOffset: CGFloat = 0
     @State private var swipeWidth: CGFloat = 0
     @State private var settleTask: Task<Void, Never>?
@@ -71,6 +73,11 @@ struct MiniPlayerBar: View {
 
             transportControls
         }
+        .sheet(item: $saveItem) { item in
+            PlaylistPickerSheet(item: item)
+                .environmentObject(trackActions)
+                .environment(\.libraryStore, libraryStore)
+        }
         .frame(height: YTLiteLayout.miniBarHeight)
         .padding(.trailing, 4)
         .contentShape(Rectangle())
@@ -90,14 +97,13 @@ struct MiniPlayerBar: View {
         }
         #endif
         transportButton(
-            systemName: playback.isFavorite ? "hand.thumbsup.fill" : "hand.thumbsup",
-            label: playback.isFavorite ? L("player.unlike") : L("player.like"),
-            tint: playback.isFavorite ? YTLiteColor.accent : YTLiteColor.onSurface,
+            systemName: "plus.circle",
+            label: L("action.save_to_library"),
             disabled: false
         ) {
-            playback.toggleFavorite()
-            trackActions.showToast(playback.isFavorite ? L("toast.liked") : L("toast.unliked"))
-            trackActions.notifyListsChanged()
+            if let nowPlaying = playback.nowPlaying {
+                saveItem = Self.videoItem(from: nowPlaying)
+            }
         }
         transportButton(
             systemName: playback.isPlaying ? "pause.fill" : "play.fill",
@@ -116,6 +122,17 @@ struct MiniPlayerBar: View {
         return item.videoId == videoId && item.isLive
     }
     #endif
+
+    private static func videoItem(from item: NowPlayingItem) -> VideoItem {
+        VideoItem(
+            videoId: item.videoId,
+            title: item.title,
+            channelName: item.channelName,
+            thumbnailURL: item.thumbnailURL,
+            channelAvatarURL: item.channelAvatarURL,
+            durationText: item.durationText
+        )
+    }
 
     private func transportButton(
         systemName: String,
@@ -306,6 +323,9 @@ struct MacMiniPlayerHost<Content: View>: View {
 /// Window contents after the yellow button shrinks Mixtube to an on-screen player.
 private struct MacShrunkMiniPlayer: View {
     @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var trackActions: TrackActionPresenter
+    @Environment(\.libraryStore) private var libraryStore
+    @State private var saveItem: VideoItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -365,6 +385,11 @@ private struct MacShrunkMiniPlayer: View {
         .background(YTLiteColor.miniPlayer)
         .contentShape(Rectangle())
         .simultaneousGesture(windowDrag)
+        .sheet(item: $saveItem) { item in
+            PlaylistPickerSheet(item: item)
+                .environmentObject(trackActions)
+                .environment(\.libraryStore, libraryStore)
+        }
     }
 
     private var currentItemIsLive: Bool {
@@ -397,15 +422,23 @@ private struct MacShrunkMiniPlayer: View {
         }
 
         Button {
-            playback.toggleFavorite()
-            trackActions.notifyListsChanged()
+            if let item = playback.nowPlaying {
+                saveItem = VideoItem(
+                    videoId: item.videoId,
+                    title: item.title,
+                    channelName: item.channelName,
+                    thumbnailURL: item.thumbnailURL,
+                    channelAvatarURL: item.channelAvatarURL,
+                    durationText: item.durationText
+                )
+            }
         } label: {
-            Image(systemName: playback.isFavorite ? "hand.thumbsup.fill" : "hand.thumbsup")
-                .foregroundStyle(playback.isFavorite ? YTLiteColor.accent : YTLiteColor.onSurface)
+            Image(systemName: "plus.circle")
+                .foregroundStyle(YTLiteColor.onSurface)
                 .frame(width: 32, height: 36)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(playback.isFavorite ? L("player.unlike") : L("player.like"))
+        .accessibilityLabel(L("action.save_to_library"))
 
         Button {
             playback.togglePlayPause()

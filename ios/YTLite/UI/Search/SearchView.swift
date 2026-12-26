@@ -900,7 +900,7 @@ private struct SearchPlaylistResultRow: View {
                     .controlSize(.small)
                     .frame(width: 32, height: 32)
             } else {
-                Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
+                Image(systemName: isSaved ? "checkmark.circle.fill" : "plus.circle")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(isSaved ? YTLiteColor.accent : YTLiteColor.onSurfaceVariant)
                     .frame(width: 32, height: 32)

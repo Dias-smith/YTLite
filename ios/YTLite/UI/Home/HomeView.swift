@@ -2394,7 +2394,7 @@ struct AlbumTracksView: View {
                     Button {
                         saveAlbumToLibrary()
                     } label: {
-                        Label(L("common.save"), systemImage: "bookmark")
+                        Label(L("common.save"), systemImage: "plus.circle")
                             .font(YTLiteType.labelEmphasized)
                             .foregroundStyle(YTLiteColor.onSurface)
                             .padding(.horizontal, 18)

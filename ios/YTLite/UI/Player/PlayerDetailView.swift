@@ -2007,7 +2007,7 @@ struct PlayerDetailView: View {
                     showPlayerToast(L("toast.share_ready"))
                 }
             }
-            actionItem(title: L("common.save"), icon: "bookmark") {
+            actionItem(title: L("common.save"), icon: "plus.circle") {
                 showAddPlaylist = true
             }
             #if targetEnvironment(macCatalyst)

@@ -42,7 +42,7 @@ struct TrackActionSheet: View {
                         dismiss()
                     }
 
-                    actionRow(systemImage: "bookmark", title: L("action.save_to_library")) {
+                    actionRow(systemImage: "plus.circle", title: L("action.save_to_library")) {
                         trackActions.openPlaylistPicker()
                     }
 

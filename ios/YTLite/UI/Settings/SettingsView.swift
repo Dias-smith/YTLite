@@ -540,8 +540,11 @@ struct VipView: View {
     private var benefits: some View {
         VStack(alignment: .leading, spacing: 14) {
             benefitRow(icon: "nosign", text: L("vip.benefit_ad_free"))
-            benefitRow(icon: "play.circle", text: L("vip.benefit_playback"))
-            benefitRow(icon: "music.note", text: L("vip.benefit_music_mode"))
+            benefitRow(
+                icon: "music.note",
+                text: L("vip.benefit_music_mode"),
+                detail: L("vip.benefit_music_mode_note")
+            )
             benefitRow(icon: "paintpalette", text: L("vip.benefit_themes"))
             benefitRow(icon: "photo", text: L("vip.benefit_photo_background"))
         }
@@ -549,15 +552,22 @@ struct VipView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func benefitRow(icon: String, text: String) -> some View {
+    private func benefitRow(icon: String, text: String, detail: String? = nil) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(YTLiteColor.accent)
                 .frame(width: 24, alignment: .center)
-            Text(text)
-                .font(YTLiteType.rowTitleMedium)
-                .foregroundStyle(YTLiteColor.onSurface)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text)
+                    .font(YTLiteType.rowTitleMedium)
+                    .foregroundStyle(YTLiteColor.onSurface)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(YTLiteType.meta)
+                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                }
+            }
             Spacer(minLength: 0)
         }
     }
