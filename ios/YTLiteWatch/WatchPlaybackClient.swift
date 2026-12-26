@@ -15,6 +15,11 @@ final class WatchPlaybackClient: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var lastPlaybackUpdatedAt: TimeInterval = 0
     private var lastQueueUpdatedAt: TimeInterval = 0
+    /// Cache is only a placeholder. The first phone snapshot after launch always wins.
+    private var awaitingLaunchPhoneSync = true
+    private var hasAppliedPhonePlayback = false
+    private var hasAppliedPhoneQueue = false
+    private var didStart = false
     private var reconcileTask: Task<Void, Never>?
     private var bootstrapTask: Task<Void, Never>?
     private var playSyncTimer: AnyCancellable?
@@ -38,8 +43,11 @@ final class WatchPlaybackClient: ObservableObject {
         bridge.activate()
         bindIfNeeded()
         WatchWidgetCommandBridge.shared.start(client: self)
-        syncWithPhone(bootstrap: true)
         publishWidgetSnapshot()
+        guard !didStart else { return }
+        didStart = true
+        awaitingLaunchPhoneSync = true
+        syncWithPhone(bootstrap: true)
     }
 
     private func hydrateFromLocalCaches() {
@@ -178,7 +186,10 @@ final class WatchPlaybackClient: ObservableObject {
 
     private func requestSnapshot(force: Bool) {
         let bridge = WatchConnectivityBridge.shared
-        guard bridge.activationState == .activated else { return }
+        guard bridge.activationState == .activated else {
+            bridge.activate()
+            return
+        }
         let now = Date()
         if !force, now.timeIntervalSince(lastRequestedSyncAt) < 0.9 {
             return
@@ -467,12 +478,22 @@ final class WatchPlaybackClient: ObservableObject {
                 || body.thumbnailURL != snapshot?.thumbnailURL
             )
 
-        // Progress / transport ticks still require a fresh stamp; track + title/art always win.
-        if !trackChanged, !metadataChanged {
+        // Phone is the source of truth. A newer cache stays on screen only until the
+        // phone answers with a snapshot that is at least as fresh. After that, older
+        // ticks are ignored unless the track or title changed.
+        if !hasAppliedPhonePlayback {
+            if snapshot?.videoId != nil, incoming < lastPlaybackUpdatedAt {
+                return
+            }
+        } else if !trackChanged, !metadataChanged {
             guard incoming >= lastPlaybackUpdatedAt else { return }
         }
 
         lastPlaybackUpdatedAt = max(incoming, lastPlaybackUpdatedAt)
+        hasAppliedPhonePlayback = true
+        awaitingLaunchPhoneSync = false
+        bootstrapTask?.cancel()
+        bootstrapTask = nil
 
         var next = body
         if let hold = volumeHoldUntil, Date() < hold, !trackChanged {
@@ -517,8 +538,14 @@ final class WatchPlaybackClient: ObservableObject {
             }
         case .queueSnapshot:
             if let body = try? envelope.decodePayload(WatchConnectivityProtocol.QueueSnapshot.self) {
-                guard (body.updatedAt ?? 0) >= lastQueueUpdatedAt else { return }
-                lastQueueUpdatedAt = body.updatedAt ?? lastQueueUpdatedAt
+                let incoming = body.updatedAt ?? 0
+                if !hasAppliedPhoneQueue {
+                    if queue != nil, incoming < lastQueueUpdatedAt { return }
+                } else if incoming < lastQueueUpdatedAt {
+                    return
+                }
+                lastQueueUpdatedAt = max(incoming, lastQueueUpdatedAt)
+                hasAppliedPhoneQueue = true
                 queue = body
                 WatchQueueMirrorStore.save(body)
                 lastCommandError = nil

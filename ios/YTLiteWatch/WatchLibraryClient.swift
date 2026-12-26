@@ -11,7 +11,9 @@ final class WatchLibraryClient: ObservableObject {
     @Published private(set) var lastShareMessage: String?
 
     private var didBind = false
+    private var didStart = false
     private var cancellables = Set<AnyCancellable>()
+    private var launchSyncTask: Task<Void, Never>?
 
     private init() {}
 
@@ -22,9 +24,11 @@ final class WatchLibraryClient: ObservableObject {
         let bridge = WatchConnectivityBridge.shared
         bridge.activate()
         bindIfNeeded()
-        if bridge.activationState == .activated {
-            requestSnapshot()
-        }
+        guard !didStart else { return }
+        didStart = true
+        // Launch always asks the phone once, even when a cached library is already on screen.
+        requestSnapshot()
+        scheduleLaunchSync()
     }
 
     private func bindIfNeeded() {
@@ -55,7 +59,10 @@ final class WatchLibraryClient: ObservableObject {
 
     func requestSnapshot() {
         let bridge = WatchConnectivityBridge.shared
-        guard bridge.activationState == .activated else { return }
+        guard bridge.activationState == .activated else {
+            bridge.activate()
+            return
+        }
         do {
             let envelope = try WatchConnectivityProtocol.Envelope.make(
                 kind: .syncRequestSnapshot,
@@ -64,6 +71,18 @@ final class WatchLibraryClient: ObservableObject {
             _ = bridge.send(envelope)
         } catch {
             // Best-effort.
+        }
+    }
+
+    /// Retry the launch pull until the phone answers or the short window ends.
+    private func scheduleLaunchSync() {
+        launchSyncTask?.cancel()
+        launchSyncTask = Task { @MainActor in
+            for delayNs in [250_000_000, 800_000_000, 1_800_000_000, 3_500_000_000] as [UInt64] {
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled else { return }
+                requestSnapshot()
+            }
         }
     }
 
@@ -214,6 +233,8 @@ final class WatchLibraryClient: ObservableObject {
                 snapshot = body
                 WatchLibraryMirrorStore.save(body)
                 lastCommandError = nil
+                launchSyncTask?.cancel()
+                launchSyncTask = nil
             }
         case .libraryTracksPage:
             if let page = try? envelope.decodePayload(WatchConnectivityProtocol.LibraryTracksPage.self) {

@@ -20,8 +20,15 @@ final class WatchLibraryHost {
     private var didBindBridge = false
     private var lastPushed: WatchConnectivityProtocol.LibrarySnapshot?
     private var snapshotTask: Task<Void, Never>?
+    /// Watch asked before the library store was ready. Answer as soon as `start` binds it.
+    private var pendingSnapshotRequest = false
 
     private init() {}
+
+    /// Listen for Watch snapshot requests before the SwiftUI library store exists.
+    func prepare() {
+        bindBridgeIfNeeded()
+    }
 
     func start(store: LibraryStore, playback: PlaybackController, auth: AuthService) {
         self.store = store
@@ -35,6 +42,7 @@ final class WatchLibraryHost {
         }
 
         bindBridgeIfNeeded()
+        pendingSnapshotRequest = false
         pushSnapshot(force: true)
     }
 
@@ -78,6 +86,10 @@ final class WatchLibraryHost {
     private func handle(_ envelope: WatchConnectivityProtocol.Envelope) {
         switch envelope.kind {
         case .syncRequestSnapshot:
+            guard store != nil else {
+                pendingSnapshotRequest = true
+                return
+            }
             pushSnapshot(force: true)
 
         case .libraryPlayPlaylist:
@@ -297,8 +309,7 @@ final class WatchLibraryHost {
         guard WatchConnectivityBridge.shared.isWatchDeliveryAvailable else { return }
         guard let store else { return }
         let snapshot = makeSnapshot(from: store)
-        if snapshot == lastPushed {
-            _ = force
+        if !force, snapshot == lastPushed {
             return
         }
 

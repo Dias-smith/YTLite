@@ -27,6 +27,7 @@ struct YTLiteApp: App {
         // killed app can be handled before SwiftUI `.task` runs.
         WatchConnectivityBridge.shared.activate()
         WatchPlaybackHost.shared.start(playback: playbackController)
+        WatchLibraryHost.shared.prepare()
         #if DEBUG
         print("[AppDebugKit] YTLiteApp.init → starting debug server")
         NSLog("[AppDebugKit] YTLiteApp.init → starting debug server")

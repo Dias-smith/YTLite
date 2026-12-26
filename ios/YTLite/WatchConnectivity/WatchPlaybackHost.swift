@@ -164,7 +164,9 @@ final class WatchPlaybackHost {
     private func handle(_ envelope: WatchConnectivityProtocol.Envelope) {
         switch envelope.kind {
         case .syncRequestSnapshot:
+            // Watch launch / foreground pull. Phone state is authoritative.
             pushAll(force: true)
+            schedulePushRetry()
         case .transportPlayPause:
             playback?.togglePlayPause()
             pushAll(force: true)
