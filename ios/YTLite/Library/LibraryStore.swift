@@ -48,6 +48,7 @@ final class LibraryStore {
     ) {
         self.modelContext = modelContext
         self.ownerKey = ownerKey
+        MusicModeQuota.shared.setOwnerKey(ownerKey)
         migrateUnscopedRowsIfNeeded(to: ownerKey)
         ensureSystemPlaylists()
         migrateLegacyPlaylistCovers()
@@ -64,6 +65,7 @@ final class LibraryStore {
             return
         }
         ownerKey = key
+        MusicModeQuota.shared.setOwnerKey(key)
         invalidateLibraryCaches()
         noteSongListChanged()
         cachedHistorySongCount = nil

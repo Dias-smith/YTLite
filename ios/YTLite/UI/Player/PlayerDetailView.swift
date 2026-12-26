@@ -1003,6 +1003,8 @@ struct PlayerDetailView: View {
     @ObservedObject private var macLink = MacCacheLinkCenter.shared
     @Environment(\.selectAppTab) private var selectAppTab
     #endif
+    @ObservedObject private var musicModeQuota = MusicModeQuota.shared
+    @State private var showMusicModeVip = false
 
     @State private var showSpeedSheet = false
     @State private var showEqualizerSheet = false
@@ -1060,6 +1062,7 @@ struct PlayerDetailView: View {
             || showSortMenu
             || playerTrackMenu != nil
             || channelSheetItem != nil
+            || showMusicModeVip
             || isShowingMacTransferPage
     }
 
@@ -1324,6 +1327,16 @@ struct PlayerDetailView: View {
             .environment(\.selectAppTab, selectAppTab)
         }
         #endif
+        .fullScreenCover(isPresented: $showMusicModeVip, onDismiss: {
+            playback.applyPreferredMusicModeIfAllowed()
+        }) {
+            VipView()
+                .environmentObject(appModel)
+        }
+        .onChange(of: musicModeQuota.vipPromptToken) { _, token in
+            guard token > 0 else { return }
+            showMusicModeVip = true
+        }
         .sheet(item: $channelSheetItem) { channel in
             NavigationStack {
                 ChannelVideosView(channel: channel, usesAppWallpaper: false)
@@ -1612,7 +1625,7 @@ struct PlayerDetailView: View {
         }
         .overlay(alignment: .trailing) {
             if playback.canToggleAudioVideo {
-                let audioMode = playback.prefersAudio || playback.playsAudioOnly
+                let audioMode = playback.playsAudioOnly
                 Button {
                     playback.toggleAudioVideo()
                     bumpOverlayAutoHide()

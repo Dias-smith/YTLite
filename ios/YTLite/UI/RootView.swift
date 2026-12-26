@@ -6,6 +6,9 @@ struct RootView: View {
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var review: ReviewPromptCoordinator
+    @EnvironmentObject private var playback: PlaybackController
+    @ObservedObject private var musicModeQuota = MusicModeQuota.shared
+    @State private var showMusicModeVip = false
     @Environment(\.modelContext) private var modelContext
     @StateObject private var playerPresentation = PlayerPresentation()
     @ObservedObject private var coldStartVip = ColdStartVipOffer.shared
@@ -221,6 +224,17 @@ struct RootView: View {
             }) {
                 VipView()
                     .environmentObject(appModel)
+            }
+            .fullScreenCover(isPresented: $showMusicModeVip, onDismiss: {
+                playback.applyPreferredMusicModeIfAllowed()
+            }) {
+                VipView()
+                    .environmentObject(appModel)
+            }
+            .onChange(of: musicModeQuota.vipPromptToken) { _, token in
+                // Player detail is already a sheet. Its own cover sits above it.
+                guard token > 0, !coldStartVip.isPresented, !playerPresentation.isPresented else { return }
+                showMusicModeVip = true
             }
         }
         // Must wrap TrackActionHost so AppChrome itself (not only its children) receives it.

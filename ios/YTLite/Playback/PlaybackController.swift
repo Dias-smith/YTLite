@@ -4,6 +4,100 @@ import Combine
 import MediaPlayer
 import UIKit
 
+/// Music mode (Audio) is a VIP feature. Each account may play 3 songs in it for free.
+@MainActor
+final class MusicModeQuota: ObservableObject {
+    static let shared = MusicModeQuota()
+    static let freeSongLimit = 3
+
+    /// Bumped when music mode is refused so the VIP page can be shown.
+    @Published private(set) var vipPromptToken = 0
+
+    private var ownerKey = OwnerKeyStore.stableGuestOwnerKey
+    private var usedSongIDs: [String] = []
+    /// Automatic song changes prompt once after the free songs are used.
+    private var promptedAfterQuota = false
+
+    private init() {
+        #if DEBUG
+        // Debug cold starts get the full free allowance again.
+        resetStoredCounts()
+        #endif
+        reload()
+    }
+
+    func setOwnerKey(_ key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != ownerKey else { return }
+        ownerKey = trimmed
+        promptedAfterQuota = false
+        reload()
+    }
+
+    func allows(_ videoId: String) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        return true
+        #else
+        if VipStore.shared.isVipActive { return true }
+        let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return false }
+        if usedSongIDs.contains(id) { return true }
+        return usedSongIDs.count < Self.freeSongLimit
+        #endif
+    }
+
+    /// Count a song that is playing in music mode. Replaying a counted song stays free.
+    func record(_ videoId: String) {
+        #if targetEnvironment(macCatalyst)
+        return
+        #else
+        guard !VipStore.shared.isVipActive else { return }
+        let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !usedSongIDs.contains(id) else { return }
+        guard usedSongIDs.count < Self.freeSongLimit else { return }
+        usedSongIDs.append(id)
+        UserDefaults.standard.set(usedSongIDs, forKey: storageKey)
+        #endif
+    }
+
+    func noteBlocked(userInitiated: Bool) {
+        if userInitiated || !promptedAfterQuota {
+            promptedAfterQuota = true
+            vipPromptToken &+= 1
+        }
+    }
+
+    func noteMusicModeTurnedOff() {
+        promptedAfterQuota = false
+    }
+
+    private var storageKey: String {
+        "music_mode.free_song_ids.\(ownerKey)"
+    }
+
+    #if DEBUG
+    private func resetStoredCounts() {
+        let defaults = UserDefaults.standard
+        let prefix = "music_mode.free_song_ids."
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            defaults.removeObject(forKey: key)
+        }
+        usedSongIDs = []
+        promptedAfterQuota = false
+    }
+    #endif
+
+    private func reload() {
+        let stored = UserDefaults.standard.stringArray(forKey: storageKey) ?? []
+        var unique: [String] = []
+        for id in stored where !id.isEmpty && !unique.contains(id) {
+            unique.append(id)
+            if unique.count == Self.freeSongLimit { break }
+        }
+        usedSongIDs = unique
+    }
+}
+
 @MainActor
 final class PlaybackController: ObservableObject {
     @Published private(set) var nowPlaying: NowPlayingItem?
@@ -1056,8 +1150,8 @@ final class PlaybackController: ObservableObject {
         resolvedFormats = []
         resolvedHLSManifestURL = nil
         canToggleAudioVideo = true
-        playsAudioOnly = prefersAudio
-        if prefersAudio {
+        beginMusicModeIfAllowed(videoId: item.videoId, promptIfBlocked: true)
+        if playsAudioOnly {
             audioLayerResumeItemID = nil
         }
         syncAudioSurfaceAnchor()
@@ -1238,7 +1332,7 @@ final class PlaybackController: ObservableObject {
                               isCurrentResolveTarget(expectedVideoId)
                         else { return }
                         storeResolvedFormats(playback)
-                        playsAudioOnly = prefersAudio && canToggleAudioVideo
+                        beginMusicModeIfAllowed(videoId: expectedVideoId, promptIfBlocked: false)
                         if !playsAudioOnly {
                             syncAudioSurfaceAnchor()
                         }
@@ -1295,7 +1389,7 @@ final class PlaybackController: ObservableObject {
                         else { return }
                         storeResolvedFormats(playback)
                         captionTracks = playback.captionTracks
-                        playsAudioOnly = prefersAudio && canToggleAudioVideo
+                        beginMusicModeIfAllowed(videoId: expectedVideoId, promptIfBlocked: false)
                         if !playsAudioOnly {
                             syncAudioSurfaceAnchor()
                         }
@@ -1371,8 +1465,8 @@ final class PlaybackController: ObservableObject {
                 captionTracks = playback.captionTracks
                 refreshSubscribeState()
                 storeResolvedFormats(playback)
-                let useAudio = prefersAudio && canToggleAudioVideo
-                playsAudioOnly = useAudio
+                beginMusicModeIfAllowed(videoId: expectedVideoId, promptIfBlocked: false)
+                let useAudio = playsAudioOnly
                 if useAudio {
                     audioResumePosition = pendingSeekSeconds > 1 ? pendingSeekSeconds : 0
                     spuriousAudioEndCount = 0
@@ -1696,7 +1790,16 @@ final class PlaybackController: ObservableObject {
     /// Switch the cover on or off. The open item keeps playing; nothing is resolved or reloaded.
     func toggleAudioVideo() {
         guard canToggleAudioVideo else { return }
-        let audio = !(prefersAudio || playsAudioOnly)
+        let audio = !playsAudioOnly
+        if audio {
+            guard let videoId = currentMusicModeVideoId(), MusicModeQuota.shared.allows(videoId) else {
+                MusicModeQuota.shared.noteBlocked(userInitiated: true)
+                return
+            }
+            MusicModeQuota.shared.record(videoId)
+        } else {
+            MusicModeQuota.shared.noteMusicModeTurnedOff()
+        }
         let position = playbackPositionForToggle()
         rememberPrefersAudio(audio)
         playsAudioOnly = audio
@@ -1717,6 +1820,41 @@ final class PlaybackController: ObservableObject {
             guard isPlaying, !isSeekInProgress, player?.timeControlStatus == .paused else { return }
             resumePlayback()
         }
+    }
+
+    /// After VIP is bought, restore the cover if the user still wants music mode.
+    func applyPreferredMusicModeIfAllowed() {
+        guard prefersAudio, canToggleAudioVideo, !playsAudioOnly else { return }
+        guard let videoId = currentMusicModeVideoId(), MusicModeQuota.shared.allows(videoId) else { return }
+        playsAudioOnly = true
+        MusicModeQuota.shared.record(videoId)
+        audioLayerResumeItemID = nil
+        syncAudioSurfaceAnchor()
+    }
+
+    private func currentMusicModeVideoId() -> String? {
+        if let id = nowPlaying?.videoId, !id.isEmpty { return id }
+        guard queue.indices.contains(queueIndex) else { return nil }
+        let id = queue[queueIndex].videoId
+        return id.isEmpty ? nil : id
+    }
+
+    /// Show the cover only while this song is inside the free music-mode allowance or the user is VIP.
+    private func beginMusicModeIfAllowed(videoId: String, promptIfBlocked: Bool) {
+        guard prefersAudio, canToggleAudioVideo else {
+            playsAudioOnly = false
+            return
+        }
+        guard MusicModeQuota.shared.allows(videoId) else {
+            playsAudioOnly = false
+            syncAudioSurfaceAnchor()
+            if promptIfBlocked {
+                MusicModeQuota.shared.noteBlocked(userInitiated: false)
+            }
+            return
+        }
+        playsAudioOnly = true
+        MusicModeQuota.shared.record(videoId)
     }
 
     /// Keep the user's Audio/Video choice for the next launch. Failure fallbacks do not overwrite it.

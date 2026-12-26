@@ -541,6 +541,7 @@ struct VipView: View {
         VStack(alignment: .leading, spacing: 14) {
             benefitRow(icon: "nosign", text: L("vip.benefit_ad_free"))
             benefitRow(icon: "play.circle", text: L("vip.benefit_playback"))
+            benefitRow(icon: "music.note", text: L("vip.benefit_music_mode"))
             benefitRow(icon: "paintpalette", text: L("vip.benefit_themes"))
             benefitRow(icon: "photo", text: L("vip.benefit_photo_background"))
         }
