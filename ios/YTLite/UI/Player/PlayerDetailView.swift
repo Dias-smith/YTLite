@@ -2148,8 +2148,8 @@ struct PlayerDetailView: View {
                 enterSelectionMode()
             }
             toolbarCircleButton(
-                systemName: "plus",
-                filledAccent: true,
+                systemName: "plus.square.on.square",
+                filledAccent: false,
                 enabled: canSaveList
             ) {
                 showSaveList = true
@@ -3162,7 +3162,7 @@ struct AddToPlaylistSheet: View {
     @State private var newName = ""
 
     private var title: String {
-        items.count > 1 ? Lf("common.n_songs", items.count) : L("library.save_to")
+        items.count > 1 ? Lf("player.save_all_songs_to", items.count) : L("library.save_to")
     }
 
     var body: some View {
