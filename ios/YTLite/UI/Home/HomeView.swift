@@ -352,6 +352,16 @@ struct HomeCategory: Identifiable, Hashable {
     let source: HomeCategorySource
     var customTitle: String? = nil
 
+    /// Podcasts, news, live, and gaming keep the full feed even when duration / view filters are on.
+    var ignoresFeedFilter: Bool {
+        switch source {
+        case .live, .catalogNews, .podcasts, .gaming:
+            return true
+        case .homeBrowse, .musicNewReleaseAlbums, .musicCharts, .trendingMusic, .search, .innerTube:
+            return false
+        }
+    }
+
     var title: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
         switch id {
@@ -1249,16 +1259,17 @@ final class HomeViewModel: ObservableObject {
     }
 
     private func applyDisplayFilters(_ items: [HomeFeedEntry]) -> [HomeFeedEntry] {
-        items.compactMap { entry in
+        let skipFeedFilter = selectedCategory.ignoresFeedFilter
+        return items.compactMap { entry in
             switch entry {
             case .album:
-                return feedFilter.matches(entry) ? entry : nil
+                return skipFeedFilter || feedFilter.matches(entry) ? entry : nil
             case .track(let video):
                 if let libraryStore {
                     let kept = libraryStore.filterNotInterested([video])
                     guard !kept.isEmpty else { return nil }
                 }
-                return feedFilter.matches(video) ? .track(video) : nil
+                return skipFeedFilter || feedFilter.matches(video) ? .track(video) : nil
             }
         }
     }
@@ -1676,17 +1687,18 @@ struct HomeView: View {
 
     private func previewEntries(for categoryId: String) -> [HomeFeedEntry] {
         let raw = HomeFeedStore.loadFeed(categoryId: viewModel.feedCacheId(for: categoryId))?.entries ?? []
+        let skipFeedFilter = viewModel.orderedCategories.first { $0.id == categoryId }?.ignoresFeedFilter ?? false
         return raw.compactMap { entry in
             switch entry {
             case .album:
-                return viewModel.feedFilter.matches(entry) ? entry : nil
+                return skipFeedFilter || viewModel.feedFilter.matches(entry) ? entry : nil
             case .track(let video):
                 if let libraryStore,
                    libraryStore.filterNotInterested([video]).isEmpty
                 {
                     return nil
                 }
-                return viewModel.feedFilter.matches(video) ? entry : nil
+                return skipFeedFilter || viewModel.feedFilter.matches(video) ? entry : nil
             }
         }
     }
