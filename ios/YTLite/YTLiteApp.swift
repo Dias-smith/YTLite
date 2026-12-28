@@ -75,6 +75,9 @@ struct YTLiteApp: App {
                     #if targetEnvironment(macCatalyst)
                     let cachedIds = await PlaybackMediaStore.shared.cachedSnapshots().map(\.videoId)
                     MacCachedMediaIndex.shared.replace(Set(cachedIds))
+                    #else
+                    let phoneCachedIds = await PlaybackMediaStore.shared.phoneOnlineCachedIds()
+                    PhoneOnlineCacheIndex.shared.replace(phoneCachedIds)
                     #endif
                     _ = await remoteConfig
 

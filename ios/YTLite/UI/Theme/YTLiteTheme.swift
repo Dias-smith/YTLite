@@ -550,11 +550,14 @@ private struct PhoneSubtitleLine: View {
     var fillsWidth: Bool
 
     @Environment(\.libraryStore) private var libraryStore
+    @ObservedObject private var phoneCache = PhoneOnlineCacheIndex.shared
 
     var body: some View {
         let _ = libraryStore?.localAudioEpoch
+        let offline = libraryStore?.hasLocalAudioFile(videoId: videoId) == true
         SongSubtitleBody(
-            showsAirplane: libraryStore?.hasLocalAudioFile(videoId: videoId) == true,
+            showsAirplane: offline,
+            showsReplayDot: !offline && phoneCache.contains(videoId),
             text: text,
             font: font,
             color: color,
@@ -600,6 +603,7 @@ private struct MacCachedSubtitleLine: View {
         let cached = song.saved
         EquatableView(content: SongSubtitleBody(
             showsAirplane: cached || offline,
+            showsReplayDot: false,
             text: text,
             font: font,
             color: color,
@@ -612,6 +616,7 @@ private struct MacCachedSubtitleLine: View {
 
 private struct SongSubtitleBody: View, Equatable {
     let showsAirplane: Bool
+    var showsReplayDot: Bool = false
     let text: String
     var font: Font
     var color: Color
@@ -620,6 +625,7 @@ private struct SongSubtitleBody: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.showsAirplane == rhs.showsAirplane
+            && lhs.showsReplayDot == rhs.showsReplayDot
             && lhs.text == rhs.text
             && lhs.font == rhs.font
             && lhs.color == rhs.color
@@ -628,8 +634,8 @@ private struct SongSubtitleBody: View, Equatable {
     }
 
     var body: some View {
-        if showsAirplane || !text.isEmpty {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+        if showsAirplane || showsReplayDot || !text.isEmpty {
+            HStack(alignment: .center, spacing: 4) {
                 if showsAirplane {
                     Image(systemName: "airplane")
                         .font(font)
@@ -644,6 +650,12 @@ private struct SongSubtitleBody: View, Equatable {
                         .lineLimit(lineLimit)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
+                }
+                if showsReplayDot {
+                    Circle()
+                        .fill(color.opacity(0.45))
+                        .frame(width: 4, height: 4)
+                        .accessibilityHidden(true)
                 }
             }
         }

@@ -344,9 +344,22 @@ actor PlaybackMediaStore {
         guard fileManager.fileExists(atPath: url.path) else {
             phoneOnlineIndex.removeValue(forKey: videoId)
             persistPhoneOnlineIndex()
+            publishPhoneOnlineCacheIdsToUI()
             return nil
         }
         return url
+    }
+
+    func phoneOnlineCachedIds() -> Set<String> {
+        loadPhoneOnlineIndexIfNeeded()
+        return Set(phoneOnlineIndex.keys)
+    }
+
+    func publishPhoneOnlineCacheIdsToUI() {
+        let ids = Set(phoneOnlineIndex.keys)
+        Task { @MainActor in
+            PhoneOnlineCacheIndex.shared.replace(ids)
+        }
     }
 
     func touchPhoneOnlineCache(videoId: String) {
@@ -374,6 +387,7 @@ actor PlaybackMediaStore {
         for videoId in victims {
             removePhoneOnlineCache(videoId: videoId)
         }
+        publishPhoneOnlineCacheIdsToUI()
     }
 
     @discardableResult
@@ -417,6 +431,7 @@ actor PlaybackMediaStore {
                     self.evictPhoneOnlineCacheIfNeeded(keeping: videoId)
                     PlayProbe.log(SaltedLiteral.probeSaved, videoId: videoId, "itag=\(itag) online-cache")
                     await self.persistCoverIfNeeded(videoId: videoId, thumbnailURL: thumbnailURL)
+                    self.publishPhoneOnlineCacheIdsToUI()
                 }
             } catch is CancellationError {
                 PlayProbe.log(SaltedLiteral.probeCancelled, videoId: videoId)
@@ -540,6 +555,7 @@ actor PlaybackMediaStore {
         if fileManager.fileExists(atPath: phoneOnlineRoot.path) {
             try? fileManager.removeItem(at: phoneOnlineRoot)
         }
+        publishPhoneOnlineCacheIdsToUI()
         #endif
         #if targetEnvironment(macCatalyst)
         publishCachedIdsToUI(clearProgress: true)
@@ -998,6 +1014,7 @@ actor PlaybackMediaStore {
             }
         }
         if changed { persistPhoneOnlineIndex() }
+        publishPhoneOnlineCacheIdsToUI()
     }
 
     private func persistPhoneOnlineIndex() {
@@ -1018,6 +1035,7 @@ actor PlaybackMediaStore {
             try? fileManager.removeItem(at: videoDir)
         }
         persistPhoneOnlineIndex()
+        publishPhoneOnlineCacheIdsToUI()
     }
 
     private func evictPhoneOnlineCacheIfNeeded(keeping videoId: String) {

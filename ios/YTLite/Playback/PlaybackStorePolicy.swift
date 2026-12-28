@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 
@@ -60,10 +61,10 @@ enum PlaybackStorePolicy {
     /// History songs keep a phone replay copy only while they are among the newest plays.
     static let phoneOnlineCacheHistoryKeepCount = 50
 
-    /// Start the phone replay cache at 30 seconds, or once progress is past 10%.
+    /// Start the phone replay cache at 10 seconds, or once progress is past 10%.
     static func phoneOnlineCacheThresholdMet(position: Double, duration: Double?) -> Bool {
         guard position.isFinite, position >= 0 else { return false }
-        if position >= 30 { return true }
+        if position >= 10 { return true }
         guard let duration, duration.isFinite, duration > 0 else { return false }
         return position / duration > 0.10
     }
@@ -105,6 +106,23 @@ enum PlaybackNetworkReachability {
         lock.lock()
         defer { lock.unlock() }
         return (connected, hasPath)
+    }
+}
+
+/// Phone replay-cache membership. Rows read this set; download progress is not published.
+@MainActor
+final class PhoneOnlineCacheIndex: ObservableObject {
+    static let shared = PhoneOnlineCacheIndex()
+    @Published private(set) var videoIds: Set<String> = []
+
+    func replace(_ ids: Set<String>) {
+        if videoIds != ids {
+            videoIds = ids
+        }
+    }
+
+    func contains(_ videoId: String) -> Bool {
+        videoIds.contains(videoId)
     }
 }
 
