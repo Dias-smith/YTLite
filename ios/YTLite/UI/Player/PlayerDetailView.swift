@@ -3160,9 +3160,14 @@ struct AddToPlaylistSheet: View {
     /// Inline create form (avoid nested sheet + keyboard dismissing the player stack on device).
     @State private var showCreate = false
     @State private var newName = ""
+    @State private var selectedIds: Set<String> = []
 
     private var title: String {
         items.count > 1 ? Lf("player.save_all_songs_to", items.count) : L("library.save_to")
+    }
+
+    private var playlists: [LibraryPlaylist] {
+        store?.playlistsInLibraryOrder() ?? []
     }
 
     var body: some View {
@@ -3184,7 +3189,14 @@ struct AddToPlaylistSheet: View {
     private var playlistPickerContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             YTLiteSheetGrabHandle()
-            YTLiteSheetTitle(title: title)
+            YTLiteSheetTitleBar(
+                title: title,
+                trailingTitle: L("player.new_playlist"),
+                trailingAction: {
+                    newName = ""
+                    showCreate = true
+                }
+            )
             Divider().overlay(YTLiteColor.surfaceVariant)
 
             ScrollView {
@@ -3197,22 +3209,24 @@ struct AddToPlaylistSheet: View {
                             addToCurrentQueue()
                         }
                     }
-                    ForEach(store?.allPlaylists() ?? [], id: \.playlistId) { playlist in
+                    ForEach(playlists, id: \.playlistId) { playlist in
                         YTLiteSheetActionRow(
                             systemImage: playlistRowIcon(for: playlist),
-                            title: displayName(playlist)
+                            title: displayName(playlist),
+                            isSelected: selectedIds.contains(playlist.playlistId)
                         ) {
-                            save(to: playlist)
+                            toggle(playlist.playlistId)
                         }
                     }
                 }
                 .padding(.bottom, 12)
             }
 
-            YTLiteSheetPrimaryButton(title: L("player.new_playlist")) {
-                newName = ""
-                showCreate = true
-            }
+            YTLiteSheetCancelSaveBar(
+                saveEnabled: !selectedIds.isEmpty,
+                onCancel: { dismiss() },
+                onSave: saveSelected
+            )
             .padding(.top, 8)
             .padding(.bottom, 28)
         }
@@ -3242,8 +3256,10 @@ struct AddToPlaylistSheet: View {
                     let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !name.isEmpty, let store else { return }
                     let playlist = store.createPlaylist(name: name)
+                    trackActions.notifyListsChanged()
+                    newName = ""
                     showCreate = false
-                    save(to: playlist)
+                    selectedIds.insert(playlist.playlistId)
                 }
                 YTLiteSheetSecondaryButton(title: L("common.cancel")) {
                     newName = ""
@@ -3262,15 +3278,36 @@ struct AddToPlaylistSheet: View {
         dismiss()
     }
 
-    private func save(to playlist: LibraryPlaylist) {
+    private func toggle(_ playlistId: String) {
+        if selectedIds.contains(playlistId) {
+            selectedIds.remove(playlistId)
+        } else {
+            selectedIds.insert(playlistId)
+        }
+    }
+
+    private func saveSelected() {
+        let chosen = playlists.filter { selectedIds.contains($0.playlistId) }
+        guard !chosen.isEmpty else { return }
+        save(to: chosen)
+    }
+
+    private func save(to playlists: [LibraryPlaylist]) {
         guard let store else { return }
         let saving = items
-        for item in saving {
-            store.add(item: item, to: playlist)
+        for playlist in playlists {
+            for item in saving {
+                store.add(item: item, to: playlist)
+            }
         }
         trackActions.notifyListsChanged()
-        let name = displayName(playlist)
-        trackActions.completePlaylistSave(toast: Lf("toast.saved_to", name))
+        let toast: String
+        if playlists.count == 1, let playlist = playlists.first {
+            toast = Lf("toast.saved_to", displayName(playlist))
+        } else {
+            toast = Lf("toast.saved_to_n_playlists", playlists.count)
+        }
+        trackActions.completePlaylistSave(toast: toast)
         let coverJobs = saving.map { (videoId: $0.videoId, thumbnailURL: $0.thumbnailURL) }
         Task {
             await PlaybackMediaStore.shared.allowCovers(videoIds: coverJobs.map(\.videoId))

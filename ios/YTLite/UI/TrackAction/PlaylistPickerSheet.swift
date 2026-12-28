@@ -6,6 +6,7 @@ struct PlaylistPickerSheet: View {
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @Environment(\.dismiss) private var dismiss
     @State private var playlists: [LibraryPlaylist] = []
+    @State private var selectedIds: Set<String> = []
     @State private var showCreate = false
     @State private var newName = ""
 
@@ -29,7 +30,14 @@ struct PlaylistPickerSheet: View {
     private var playlistPickerContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             YTLiteSheetGrabHandle()
-            YTLiteSheetTitle(title: L("library.save_to"))
+            YTLiteSheetTitleBar(
+                title: L("library.save_to"),
+                trailingTitle: L("library.new_playlist"),
+                trailingAction: {
+                    newName = ""
+                    showCreate = true
+                }
+            )
             Divider().overlay(YTLiteColor.surfaceVariant)
 
             ScrollView {
@@ -37,21 +45,21 @@ struct PlaylistPickerSheet: View {
                     ForEach(playlists, id: \.playlistId) { playlist in
                         YTLiteSheetActionRow(
                             systemImage: playlistRowIcon(for: playlist),
-                            title: displayName(playlist)
+                            title: displayName(playlist),
+                            isSelected: selectedIds.contains(playlist.playlistId)
                         ) {
-                            store?.add(item: item, to: playlist)
-                            trackActions.notifyListsChanged()
-                            trackActions.completePlaylistSave(toast: Lf("toast.saved_to", displayName(playlist)))
+                            toggle(playlist.playlistId)
                         }
                     }
                 }
                 .padding(.bottom, 12)
             }
 
-            YTLiteSheetPrimaryButton(title: L("library.new_playlist")) {
-                newName = ""
-                showCreate = true
-            }
+            YTLiteSheetCancelSaveBar(
+                saveEnabled: !selectedIds.isEmpty,
+                onCancel: { dismiss() },
+                onSave: saveSelected
+            )
             .padding(.top, 8)
             .padding(.bottom, 28)
         }
@@ -79,14 +87,7 @@ struct PlaylistPickerSheet: View {
                     title: L("common.create"),
                     enabled: !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ) {
-                    let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !name.isEmpty, let store else { return }
-                    let playlist = store.createPlaylist(name: name)
-                    store.add(item: item, to: playlist)
-                    trackActions.notifyListsChanged()
-                    newName = ""
-                    showCreate = false
-                    trackActions.completePlaylistSave(toast: Lf("toast.saved_to", name))
+                    createAndSelectPlaylist()
                 }
                 YTLiteSheetSecondaryButton(title: L("common.cancel")) {
                     newName = ""
@@ -95,6 +96,44 @@ struct PlaylistPickerSheet: View {
             }
             .padding(.bottom, 28)
         }
+    }
+
+    private func toggle(_ playlistId: String) {
+        if selectedIds.contains(playlistId) {
+            selectedIds.remove(playlistId)
+        } else {
+            selectedIds.insert(playlistId)
+        }
+    }
+
+    private func createAndSelectPlaylist() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let store else { return }
+        let playlist = store.createPlaylist(name: name)
+        trackActions.notifyListsChanged()
+        newName = ""
+        showCreate = false
+        reloadPlaylists()
+        selectedIds.insert(playlist.playlistId)
+    }
+
+    private func saveSelected() {
+        guard let store, !selectedIds.isEmpty else { return }
+        let chosen = playlists.filter { selectedIds.contains($0.playlistId) }
+        guard !chosen.isEmpty else { return }
+        for playlist in chosen {
+            store.add(item: item, to: playlist)
+        }
+        trackActions.notifyListsChanged()
+        trackActions.completePlaylistSave(toast: saveToast(for: chosen))
+        dismiss()
+    }
+
+    private func saveToast(for playlists: [LibraryPlaylist]) -> String {
+        if playlists.count == 1, let playlist = playlists.first {
+            return Lf("toast.saved_to", displayName(playlist))
+        }
+        return Lf("toast.saved_to_n_playlists", playlists.count)
     }
 
     private func reloadPlaylists() {

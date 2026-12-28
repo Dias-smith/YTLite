@@ -78,6 +78,9 @@ struct MiniPlayerBar: View {
                 .environmentObject(trackActions)
                 .environment(\.libraryStore, libraryStore)
         }
+        .onChange(of: trackActions.menuCloseToken) { _, _ in
+            saveItem = nil
+        }
         .frame(height: YTLiteLayout.miniBarHeight)
         .padding(.trailing, 4)
         .contentShape(Rectangle())
@@ -389,6 +392,9 @@ private struct MacShrunkMiniPlayer: View {
             PlaylistPickerSheet(item: item)
                 .environmentObject(trackActions)
                 .environment(\.libraryStore, libraryStore)
+        }
+        .onChange(of: trackActions.menuCloseToken) { _, _ in
+            saveItem = nil
         }
     }
 

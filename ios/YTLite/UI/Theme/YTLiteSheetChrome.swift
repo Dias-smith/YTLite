@@ -86,6 +86,69 @@ struct YTLiteSheetTitle: View {
     }
 }
 
+/// Title on the left, a text action such as New playlist on the right.
+struct YTLiteSheetTitleBar: View {
+    let title: String
+    var trailingTitle: String? = nil
+    var trailingAction: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .font(YTLiteType.sectionTitle)
+                .foregroundStyle(YTLiteColor.onSurface)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            if let trailingTitle, let trailingAction {
+                Button(action: trailingAction) {
+                    Text(trailingTitle)
+                        .font(YTLiteType.labelEmphasized)
+                        .foregroundStyle(YTLiteColor.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+        .padding(.bottom, 8)
+    }
+}
+
+/// Cancel stays on a neutral surface; Save is the accent action.
+struct YTLiteSheetCancelSaveBar: View {
+    var saveEnabled: Bool
+    var onCancel: () -> Void
+    var onSave: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onCancel) {
+                Text(L("common.cancel"))
+                    .font(YTLiteType.labelEmphasized)
+                    .foregroundStyle(YTLiteColor.onSurface)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(YTLiteColor.surfaceVariant, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onSave) {
+                Text(L("common.save"))
+                    .font(YTLiteType.labelEmphasized)
+                    .foregroundStyle(saveEnabled ? YTLiteColor.onAccent : YTLiteColor.onSurfaceVariant)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        YTLiteColor.accent.opacity(saveEnabled ? 1 : 0.35),
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!saveEnabled)
+        }
+        .padding(.horizontal, YTLiteLayout.screenPadding)
+    }
+}
+
 struct YTLiteSheetActionRow: View {
     let systemImage: String?
     let title: String
