@@ -336,7 +336,7 @@ actor PlaybackMediaStore {
     }
 
     #if !targetEnvironment(macCatalyst)
-    /// Replay file for a song already cached on this phone. Callers must require a live network.
+    /// Replay file for a song already cached on this phone. Playback callers must require a live network.
     func phoneOnlineCacheFileURL(videoId: String) -> URL? {
         loadPhoneOnlineIndexIfNeeded()
         guard let entry = phoneOnlineIndex[videoId] else { return nil }

@@ -340,6 +340,9 @@ final class PlaybackController: ObservableObject {
     private var playbackStoreContext: PlaybackStoreContext?
     /// Set once the current song has passed the save threshold, or is already a local file.
     private var playbackStoreThresholdMet = false
+    /// True while the current item is a phone replay-cache file. That file may play only while online.
+    private var playingFromPhoneOnlineCache = false
+    private var phoneCacheNetworkObserver: NSObjectProtocol?
     /// How many songs in a row failed with `consecutiveAutoSkipError`.
     private var consecutiveAutoSkipFailures = 0
     /// Error kind of the current auto-skip streak. A different kind starts over.
@@ -440,6 +443,7 @@ final class PlaybackController: ObservableObject {
     }
 
     init() {
+        PlaybackNetworkReachability.prepare()
         let stored = UserDefaults.standard.object(forKey: Self.speedKey) as? Float
         if let stored, Self.speedOptions.contains(stored) {
             playbackSpeed = stored
@@ -463,6 +467,7 @@ final class PlaybackController: ObservableObject {
         restoreSession()
         refreshRemoteCommandEnabled()
         installPlaybackSurfaceSync()
+        installPhoneCacheNetworkGuard()
     }
 
     /// Song or play/pause changes. `@Published` emits in `willSet`, so the push
@@ -1162,6 +1167,7 @@ final class PlaybackController: ObservableObject {
         audioFedFromMuxed = false
         playbackStoreContext = nil
         playbackStoreThresholdMet = false
+        playingFromPhoneOnlineCache = false
         cancelScheduledNextPrepare()
         AdSceneLifecycle.cancelPlayStartInterstitial()
         AdSceneLifecycle.recordFirstInteraction(source: "play_request")
@@ -1343,7 +1349,6 @@ final class PlaybackController: ObservableObject {
                 #if !targetEnvironment(macCatalyst)
                 if !preferLiveHLS,
                    PlaybackStorePolicy.isPhoneOnlineCacheEnabled,
-                   await PlaybackNetworkReachability.isConnected(),
                    let localFileURL = await PlaybackMediaStore.shared.phoneOnlineCacheFileURL(videoId: expectedVideoId)
                 {
                     guard generation == resolveGeneration,
@@ -1354,9 +1359,14 @@ final class PlaybackController: ObservableObject {
                         stopBufferingIfResolveAbandoned(generation: generation, videoId: expectedVideoId)
                         return
                     }
+                    guard await PlaybackNetworkReachability.isConnected() else {
+                        stopPhoneOnlineCacheForMissingNetwork(videoId: expectedVideoId)
+                        return
+                    }
                     await PlaybackMediaStore.shared.touchPhoneOnlineCache(videoId: expectedVideoId)
                     lastError = nil
                     playingFromPrepare = false
+                    playingFromPhoneOnlineCache = true
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = true
                     PlayProbe.log(
@@ -1367,6 +1377,7 @@ final class PlaybackController: ObservableObject {
                     let seekTo = pendingSeekSeconds
                     pendingSeekSeconds = 0
                     play(url: localFileURL, seekTo: seekTo > 1 ? seekTo : nil)
+                    if lastError != nil { return }
                     let resolveMs = analyticsResolveStartedAt.map { PlayProbe.ms(since: $0) } ?? 0
                     AppAnalytics.playResolveOk(
                         videoId: expectedVideoId,
@@ -2040,6 +2051,10 @@ final class PlaybackController: ObservableObject {
             "play.item",
             "video=\(nowPlaying?.videoId ?? "-") resume=\(resumePlaying) \(handoffItemSummary(avItem))"
         )
+        if playingFromPhoneOnlineCache, !PlaybackNetworkReachability.isConnectedNow() {
+            stopPhoneOnlineCacheForMissingNetwork(videoId: nowPlaying?.videoId)
+            return
+        }
         observePlayerItem(avItem, videoId: nowPlaying?.videoId)
         if let player {
             player.replaceCurrentItem(with: avItem)
@@ -3411,10 +3426,53 @@ final class PlaybackController: ObservableObject {
         resumePlayback()
     }
 
+    private func installPhoneCacheNetworkGuard() {
+        #if targetEnvironment(macCatalyst)
+        return
+        #else
+        PlaybackNetworkReachability.prepare()
+        guard phoneCacheNetworkObserver == nil else { return }
+        phoneCacheNetworkObserver = NotificationCenter.default.addObserver(
+            forName: PlaybackNetworkReachability.pathDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let connected = (note.userInfo?["connected"] as? Bool) ?? PlaybackNetworkReachability.isConnectedNow()
+            Task { @MainActor in
+                self?.handlePhoneCacheNetworkPath(connected: connected)
+            }
+        }
+        #endif
+    }
+
+    private func handlePhoneCacheNetworkPath(connected: Bool) {
+        guard playingFromPhoneOnlineCache, !connected else { return }
+        stopPhoneOnlineCacheForMissingNetwork(videoId: nowPlaying?.videoId)
+    }
+
+    /// Phone replay-cache files stay on disk, but playback stops until the network is back.
+    private func stopPhoneOnlineCacheForMissingNetwork(videoId: String?) {
+        resolveTask?.cancel()
+        player?.pause()
+        isBuffering = false
+        isPlaying = false
+        let reason = L("player.error.network_required")
+        lastError = reason
+        PlayProbe.log("play.fail", videoId: videoId, "phone cache requires network")
+        showPlaybackNotice(reason)
+        syncPausedState()
+        refreshRemoteCommandEnabled()
+        persistSession(immediate: true)
+    }
+
     /// Fragmented audio must wait on the buffer. A normal muxed stream, including audio
     /// mode, can start as soon as the player has data.
     private func resumePlayback() {
         guard let player else { return }
+        if playingFromPhoneOnlineCache, !PlaybackNetworkReachability.isConnectedNow() {
+            stopPhoneOnlineCacheForMissingNetwork(videoId: nowPlaying?.videoId)
+            return
+        }
         if currentItemUsesAudioLoader {
             player.automaticallyWaitsToMinimizeStalling = true
             player.rate = playbackSpeed

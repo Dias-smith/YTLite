@@ -72,11 +72,17 @@ enum PlaybackStorePolicy {
 
 /// Current network path. Phone replay-cache files are readable only while this is connected.
 enum PlaybackNetworkReachability {
+    static let pathDidChangeNotification = Notification.Name("ytlite.playback.networkPathDidChange")
+
     private static let monitor = NWPathMonitor()
     private static let lock = NSLock()
     private static var started = false
     private static var connected = false
     private static var hasPath = false
+
+    static func prepare() {
+        startIfNeeded()
+    }
 
     static func isConnected() async -> Bool {
         startIfNeeded()
@@ -87,6 +93,13 @@ enum PlaybackNetworkReachability {
         return snapshot().connected
     }
 
+    /// Last known path. False until the monitor has reported, so a cache file is not opened early.
+    static func isConnectedNow() -> Bool {
+        startIfNeeded()
+        let snap = snapshot()
+        return snap.hasPath && snap.connected
+    }
+
     private static func startIfNeeded() {
         lock.lock()
         let already = started
@@ -94,10 +107,20 @@ enum PlaybackNetworkReachability {
         lock.unlock()
         guard !already else { return }
         monitor.pathUpdateHandler = { path in
+            let isConnected = path.status == .satisfied
             lock.lock()
-            connected = path.status == .satisfied
+            let changed = !hasPath || connected != isConnected
+            connected = isConnected
             hasPath = true
             lock.unlock()
+            guard changed else { return }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: pathDidChangeNotification,
+                    object: nil,
+                    userInfo: ["connected": isConnected]
+                )
+            }
         }
         monitor.start(queue: DispatchQueue(label: "playback.network.reachability"))
     }
