@@ -1235,6 +1235,10 @@ final class PlaybackController: ObservableObject {
         let canConsumePrepare = allowPrepareConsume && !preferLiveHLS && !discardColdCache
         resolveTask?.cancel()
         resolveTask = Task {
+            await PlaybackMediaStore.shared.beginCacheHoldForResolve()
+            defer {
+                Task { await PlaybackMediaStore.shared.endCacheHoldForResolve() }
+            }
             do {
                 PlayProbe.log(
                     "play.resolve.begin",

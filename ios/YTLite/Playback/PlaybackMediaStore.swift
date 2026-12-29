@@ -168,6 +168,8 @@ private final class PlaybackFileDownloader: NSObject, URLSessionDownloadDelegate
     private let lock = NSLock()
     private var session: URLSession?
     private var task: URLSessionDownloadTask?
+    private var paused = false
+    private var started = false
     private var continuation: CheckedContinuation<Result, Error>?
     private var movedURL: URL?
     private var moveError: Error?
@@ -185,7 +187,8 @@ private final class PlaybackFileDownloader: NSObject, URLSessionDownloadDelegate
 
     func download(_ request: URLRequest) async throws -> Result {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
+        // A resolve can hold this download. Keep the request alive across that pause.
+        config.timeoutIntervalForRequest = 20 * 60
         config.timeoutIntervalForResource = 20 * 60
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         self.session = session
@@ -194,9 +197,34 @@ private final class PlaybackFileDownloader: NSObject, URLSessionDownloadDelegate
             self.continuation = continuation
             lock.unlock()
             let task = session.downloadTask(with: request)
+            lock.lock()
             self.task = task
-            task.resume()
+            let shouldStart = !paused
+            if shouldStart { started = true }
+            lock.unlock()
+            if shouldStart { task.resume() }
         }
+    }
+
+    func setPaused(_ paused: Bool) {
+        lock.lock()
+        self.paused = paused
+        let task = self.task
+        var shouldResume = false
+        var shouldSuspend = false
+        if let task {
+            if paused {
+                shouldSuspend = started
+            } else if !started {
+                started = true
+                shouldResume = true
+            } else {
+                shouldResume = true
+            }
+        }
+        lock.unlock()
+        if shouldSuspend { task?.suspend() }
+        if shouldResume { task?.resume() }
     }
 
     func cancel() {
@@ -287,6 +315,10 @@ actor PlaybackMediaStore {
     private var inflightVideoIds: Set<String> = []
     private var inflightTokens: [String: InflightToken] = [:]
     private var persistTasks: [String: Task<Bool, Never>] = [:]
+    /// Play resolve holds cache downloads so the stream lookup gets the network first.
+    private var resolveCacheHoldCount = 0
+    private var resolveCacheHoldWaiters: [CheckedContinuation<Void, Never>] = []
+    private var activeDownloaders: [UUID: PlaybackFileDownloader] = [:]
     /// Bumped when every cached cover is wiped, so an in-flight save cannot rewrite one.
     private var coverEpoch: UInt = 0
     /// Bumped per song when that song's cover must be deleted.
@@ -296,6 +328,30 @@ actor PlaybackMediaStore {
 
     private final class InflightToken {}
     private var loadedIndex = false
+
+    /// Pause every cache download. Nested resolves keep the hold until the last one ends.
+    func beginCacheHoldForResolve() {
+        resolveCacheHoldCount += 1
+        guard resolveCacheHoldCount == 1 else { return }
+        for downloader in activeDownloaders.values {
+            downloader.setPaused(true)
+        }
+    }
+
+    /// Resume cache downloads after the matching resolve hold ends.
+    func endCacheHoldForResolve() {
+        guard resolveCacheHoldCount > 0 else { return }
+        resolveCacheHoldCount -= 1
+        guard resolveCacheHoldCount == 0 else { return }
+        for downloader in activeDownloaders.values {
+            downloader.setPaused(false)
+        }
+        let waiters = resolveCacheHoldWaiters
+        resolveCacheHoldWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
 
     /// Completed offline copies. Partial downloads are not included.
     func cachedSnapshots() -> [(videoId: String, fileSize: Int64)] {
@@ -608,6 +664,14 @@ actor PlaybackMediaStore {
         rootDirectory.appendingPathComponent(SaltedLiteral.indexFileName)
     }
 
+    private func waitForCacheHoldToEnd() async {
+        while resolveCacheHoldCount > 0 {
+            await withCheckedContinuation { continuation in
+                resolveCacheHoldWaiters.append(continuation)
+            }
+        }
+    }
+
     private func clearInflight(videoId: String, token: InflightToken) {
         guard inflightTokens[videoId] === token else { return }
         inflightTokens.removeValue(forKey: videoId)
@@ -719,6 +783,9 @@ actor PlaybackMediaStore {
             }
         }
 
+        await waitForCacheHoldToEnd()
+        try Task.checkCancellation()
+
         let downloader = PlaybackFileDownloader(startByte: startByte) { fraction in
             #if targetEnvironment(macCatalyst)
             let id = videoId
@@ -731,6 +798,12 @@ actor PlaybackMediaStore {
             _ = generation
             #endif
         }
+        let downloaderID = UUID()
+        activeDownloaders[downloaderID] = downloader
+        if resolveCacheHoldCount > 0 {
+            downloader.setPaused(true)
+        }
+        defer { activeDownloaders.removeValue(forKey: downloaderID) }
         let result = try await withTaskCancellationHandler {
             try await downloader.download(request)
         } onCancel: {
