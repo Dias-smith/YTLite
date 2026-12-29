@@ -1600,6 +1600,11 @@ final class PlaybackController: ObservableObject {
                 } else {
                     play(url: url, seekTo: resumeAt)
                 }
+                // Playlist songs start the replay cache as soon as playback opens.
+                checkPlaybackStoreThreshold(
+                    position: resumeAt ?? 0,
+                    duration: playback.durationSeconds > 0 ? Double(playback.durationSeconds) : nil
+                )
                 if let master = playback.hlsManifestURL, url == master {
                     beginHLSQualityLoading(
                         masterURL: master,
@@ -2613,7 +2618,7 @@ final class PlaybackController: ObservableObject {
     }
     #endif
 
-    /// Save the song that is playing once it passes the platform cache threshold.
+    /// Save the song that is playing. Playlist songs start immediately; others wait for the cache threshold.
     private func checkPlaybackStoreThreshold(position: Double, duration: Double?) {
         #if targetEnvironment(macCatalyst)
         guard PlaybackStorePolicy.allowsDirectKickoffPlayback,
@@ -2632,10 +2637,12 @@ final class PlaybackController: ObservableObject {
         guard PlaybackStorePolicy.isPhoneOnlineCacheEnabled,
               !playbackStoreThresholdMet,
               !isPlayingHLS,
-              PlaybackStorePolicy.phoneOnlineCacheThresholdMet(position: position, duration: duration),
               let ctx = playbackStoreContext,
               ctx.videoId == nowPlaying?.videoId,
               PlaybackStorePolicy.isStorableDuration(seconds: duration)
+        else { return }
+        let playlistSong = libraryStore?.isInPhoneOnlineCachePlaylist(videoId: ctx.videoId) == true
+        guard playlistSong || PlaybackStorePolicy.phoneOnlineCacheThresholdMet(position: position, duration: duration)
         else { return }
         #endif
 

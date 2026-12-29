@@ -1058,6 +1058,13 @@ final class LibraryStore {
         #endif
     }
 
+    /// True when the song is in Liked, Watch Later, or a custom playlist. History does not count.
+    func isInPhoneOnlineCachePlaylist(videoId: String) -> Bool {
+        let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return false }
+        return phoneOnlineCachePlaylistProtectedIds().contains(id)
+    }
+
     /// Liked, Watch Later, and custom playlists keep their phone replay cache.
     private func phoneOnlineCachePlaylistProtectedIds() -> Set<String> {
         let live = liveTracksByIdentifier()
