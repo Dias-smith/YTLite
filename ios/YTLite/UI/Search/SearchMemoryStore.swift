@@ -7,9 +7,15 @@ final class SearchMemoryStore: ObservableObject {
 
     private let queriesKey = "search_history_queries"
     private let videosKey = "search_recent_videos"
+    /// Search history keeps only the newest queries.
+    private let maxRecentQueries = 5
 
     init() {
-        recentQueries = UserDefaults.standard.stringArray(forKey: queriesKey) ?? []
+        let stored = UserDefaults.standard.stringArray(forKey: queriesKey) ?? []
+        recentQueries = Array(stored.prefix(maxRecentQueries))
+        if recentQueries.count != stored.count {
+            UserDefaults.standard.set(recentQueries, forKey: queriesKey)
+        }
         if let data = UserDefaults.standard.data(forKey: videosKey),
            let decoded = try? JSONDecoder().decode([PersistedVideo].self, from: data) {
             recentVideos = decoded.map(\.asVideoItem)
@@ -19,7 +25,7 @@ final class SearchMemoryStore: ObservableObject {
     func record(query: String, results: [VideoItem]) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        recentQueries = ([q] + recentQueries.filter { $0.caseInsensitiveCompare(q) != .orderedSame }).prefix(20).map { $0 }
+        recentQueries = ([q] + recentQueries.filter { $0.caseInsensitiveCompare(q) != .orderedSame }).prefix(maxRecentQueries).map { $0 }
         UserDefaults.standard.set(recentQueries, forKey: queriesKey)
 
         if let first = results.first {
