@@ -4,7 +4,7 @@ import SwiftUI
 struct YTLiteWatchApp: App {
     init() {
         // Hydrate Now Playing before the first frame so home shows the current track immediately.
-        WatchPlaybackClient.shared.preloadCachedNowPlaying()
+        WatchPlaybackClient.shared.preloadSavedNowPlaying()
         WatchConnectivityBridge.shared.activate()
         // Bind before the first frame so a launch — including a WatchConnectivity wake —
         // can pull the phone's current song, play state, queue, and library.

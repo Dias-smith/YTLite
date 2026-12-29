@@ -251,7 +251,7 @@ struct SectionHeaderRow: View {
 
 /// Download control that sits immediately to the left of a song's rich-menu button.
 /// iPhone renders only the menu.
-struct MacSongCacheSlot<Menu: View>: View {
+struct MacSongSaveSlot<Menu: View>: View {
     let videoId: String
     var thumbnailURL: URL? = nil
     var isLive: Bool = false
@@ -260,7 +260,7 @@ struct MacSongCacheSlot<Menu: View>: View {
     var body: some View {
         HStack(spacing: 2) {
             #if targetEnvironment(macCatalyst)
-            MacSongCacheButton(videoId: videoId, thumbnailURL: thumbnailURL, isLive: isLive)
+            MacSongSaveButton(videoId: videoId, thumbnailURL: thumbnailURL, isLive: isLive)
             #endif
             menu()
         }
@@ -268,7 +268,7 @@ struct MacSongCacheSlot<Menu: View>: View {
 }
 
 #if targetEnvironment(macCatalyst)
-struct MacSongCacheButton: View {
+struct MacSongSaveButton: View {
     let videoId: String
     var thumbnailURL: URL? = nil
     var isLive: Bool = false
@@ -278,7 +278,7 @@ struct MacSongCacheButton: View {
     var labeled: Bool = false
 
     var body: some View {
-        MacSongCacheButtonGate(
+        MacSongSaveButtonGate(
             videoId: videoId,
             thumbnailURL: thumbnailURL,
             isLive: isLive,
@@ -289,14 +289,14 @@ struct MacSongCacheButton: View {
     }
 }
 
-private struct MacSongCacheButtonGate: View {
+private struct MacSongSaveButtonGate: View {
     let videoId: String
     var thumbnailURL: URL?
     var isLive: Bool
     var side: CGFloat
     var iconPointSize: CGFloat
     var labeled: Bool
-    @ObservedObject private var song: MacCacheSongState
+    @ObservedObject private var song: MacSaveSongState
     @Environment(\.libraryStore) private var libraryStore
 
     init(
@@ -313,11 +313,11 @@ private struct MacSongCacheButtonGate: View {
         self.side = side
         self.iconPointSize = iconPointSize
         self.labeled = labeled
-        _song = ObservedObject(wrappedValue: MacCachedMediaIndex.shared.songState(videoId: videoId))
+        _song = ObservedObject(wrappedValue: MacSavedMediaIndex.shared.songState(videoId: videoId))
     }
 
     var body: some View {
-        EquatableView(content: MacSongCacheButtonFace(
+        EquatableView(content: MacSongSaveButtonFace(
             videoId: videoId,
             thumbnailURL: thumbnailURL,
             isLive: isLive,
@@ -333,7 +333,7 @@ private struct MacSongCacheButtonGate: View {
     }
 }
 
-private struct MacSongCacheButtonFace: View, Equatable {
+private struct MacSongSaveButtonFace: View, Equatable {
     let videoId: String
     var thumbnailURL: URL?
     var isLive: Bool
@@ -389,7 +389,7 @@ private struct MacSongCacheButtonFace: View, Equatable {
         } else if isLive {
             Color.clear.frame(width: side, height: side)
         } else if let fraction, !queued {
-            MacCacheProgressControl(
+            MacSaveProgressControl(
                 fraction: fraction,
                 stalled: stalled,
                 diameter: side,
@@ -405,7 +405,7 @@ private struct MacSongCacheButtonFace: View, Equatable {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(L("mac.cache.download"))
+            .accessibilityLabel(L("mac.save.download"))
         }
     }
 
@@ -418,10 +418,10 @@ private struct MacSongCacheButtonFace: View, Equatable {
                 Image(systemName: "checkmark")
                     .font(.body.weight(.bold))
             }
-            .accessibilityLabel(L("mac.cache.download"))
+            .accessibilityLabel(L("mac.save.download"))
         } else if let fraction {
             labeledColumn(tint: YTLiteColor.onSurface) {
-                MacCacheProgressControl(
+                MacSaveProgressControl(
                     fraction: fraction,
                     stalled: stalled,
                     diameter: 22,
@@ -436,7 +436,7 @@ private struct MacSongCacheButtonFace: View, Equatable {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L("mac.cache.download"))
+            .accessibilityLabel(L("mac.save.download"))
         }
     }
 
@@ -447,7 +447,7 @@ private struct MacSongCacheButtonFace: View, Equatable {
     private func labeledColumn<Icon: View>(tint: Color, @ViewBuilder icon: () -> Icon) -> some View {
         VStack(spacing: 6) {
             icon()
-            Text(L("mac.cache.download"))
+            Text(L("mac.save.download"))
                 .font(YTLiteType.iconCaption)
         }
         .foregroundStyle(tint)
@@ -455,7 +455,7 @@ private struct MacSongCacheButtonFace: View, Equatable {
     }
 
     private func cancelDownload() {
-        MacSongCacheDownloads.cancel(videoId: videoId)
+        MacSongSaveDownloads.cancel(videoId: videoId)
     }
 
     private func startDownload() {
@@ -468,7 +468,7 @@ private struct MacSongCacheButtonFace: View, Equatable {
 }
 
 /// Progress ring. A tap cancels only after byte progress has stopped.
-private struct MacCacheProgressControl: View {
+private struct MacSaveProgressControl: View {
     let fraction: Double
     let stalled: Bool
     var diameter: CGFloat
@@ -481,16 +481,16 @@ private struct MacCacheProgressControl: View {
                 onCancel()
             }
         } label: {
-            MacCacheProgressRing(fraction: fraction, inset: inset)
+            MacSaveProgressRing(fraction: fraction, inset: inset)
                 .frame(width: diameter, height: diameter)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel(L("mac.cache.download"))
+        .accessibilityLabel(L("mac.save.download"))
     }
 }
 
-private struct MacCacheProgressRing: View {
+private struct MacSaveProgressRing: View {
     let fraction: Double
     var inset: CGFloat = 5
 
@@ -508,7 +508,7 @@ private struct MacCacheProgressRing: View {
 }
 #endif
 
-/// Subtitle under a song title. Offline songs (imported or fully cached) lead with an airplane.
+/// Subtitle under a song title. Offline songs (imported or fully saved) lead with an airplane.
 struct SongSubtitleLine: View {
     let videoId: String
     let text: String
@@ -519,7 +519,7 @@ struct SongSubtitleLine: View {
 
     var body: some View {
         #if targetEnvironment(macCatalyst)
-        MacCachedSubtitleLine(
+        MacSavedSubtitleLine(
             videoId: videoId,
             text: text,
             font: font,
@@ -550,14 +550,14 @@ private struct PhoneSubtitleLine: View {
     var fillsWidth: Bool
 
     @Environment(\.libraryStore) private var libraryStore
-    @ObservedObject private var phoneCache = PhoneOnlineCacheIndex.shared
+    @ObservedObject private var phoneSave = PhoneOnlineSaveIndex.shared
 
     var body: some View {
         let _ = libraryStore?.localAudioEpoch
         let offline = libraryStore?.hasLocalAudioFile(videoId: videoId) == true
         SongSubtitleBody(
             showsAirplane: offline,
-            showsReplayDot: !offline && phoneCache.contains(videoId),
+            showsReplayDot: !offline && phoneSave.contains(videoId),
             text: text,
             font: font,
             color: color,
@@ -569,7 +569,7 @@ private struct PhoneSubtitleLine: View {
 
 #if targetEnvironment(macCatalyst)
 /// Membership of this id only. Download progress does not redraw the subtitle.
-private struct MacCachedSubtitleLine: View {
+private struct MacSavedSubtitleLine: View {
     let videoId: String
     let text: String
     var font: Font
@@ -578,7 +578,7 @@ private struct MacCachedSubtitleLine: View {
     var fillsWidth: Bool
 
     @Environment(\.libraryStore) private var libraryStore
-    @ObservedObject private var song: MacCacheSongState
+    @ObservedObject private var song: MacSaveSongState
 
     init(
         videoId: String,
@@ -594,15 +594,15 @@ private struct MacCachedSubtitleLine: View {
         self.color = color
         self.lineLimit = lineLimit
         self.fillsWidth = fillsWidth
-        _song = ObservedObject(wrappedValue: MacCachedMediaIndex.shared.songState(videoId: videoId))
+        _song = ObservedObject(wrappedValue: MacSavedMediaIndex.shared.songState(videoId: videoId))
     }
 
     var body: some View {
         let _ = libraryStore?.localAudioEpoch
         let offline = libraryStore?.hasLocalAudioFile(videoId: videoId) == true
-        let cached = song.saved
+        let saved = song.saved
         EquatableView(content: SongSubtitleBody(
-            showsAirplane: cached || offline,
+            showsAirplane: saved || offline,
             showsReplayDot: false,
             text: text,
             font: font,
@@ -732,7 +732,7 @@ struct FeedVideoCard: View {
                 }
                 .buttonStyle(.plain)
 
-                MacSongCacheSlot(
+                MacSongSaveSlot(
                     videoId: item.videoId,
                     thumbnailURL: item.thumbnailURL,
                     isLive: item.isLive
@@ -913,7 +913,7 @@ private struct MacMediaTrackRow: View {
             .buttonStyle(.plain)
 
             if let onMore {
-                MacSongCacheSlot(
+                MacSongSaveSlot(
                     videoId: item.videoId,
                     thumbnailURL: item.thumbnailURL,
                     isLive: item.isLive
@@ -931,7 +931,7 @@ private struct MacMediaTrackRow: View {
                     .accessibilityLabel(L("common.more"))
                 }
             } else {
-                MacSongCacheButton(
+                MacSongSaveButton(
                     videoId: item.videoId,
                     thumbnailURL: item.thumbnailURL,
                     isLive: item.isLive

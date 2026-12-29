@@ -2,7 +2,7 @@ import Foundation
 
 /// In-memory next-track stream prepare.
 /// googlevideo URLs go stale if they are resolved early and never downloaded.
-/// Without auto-cache, a URL fetched at the start of the current song is often
+/// Without auto-save, a URL fetched at the start of the current song is often
 /// dead by the time that song ends — so playback only accepts a recently resolved URL.
 @MainActor
 final class PlaybackPreparer {

@@ -379,7 +379,7 @@ struct ImportHubView: View {
             showBaidu = true
         #if !targetEnvironment(macCatalyst)
         case .macReceive:
-            MacCacheLinkCenter.shared.showsTransferPage = true
+            MacSaveLinkCenter.shared.showsTransferPage = true
         #endif
         }
     }
@@ -428,7 +428,7 @@ struct ImportHubView: View {
                     url,
                     sourceKind: kind,
                     store: store,
-                    cacheEligible: false
+                    saveEligible: false
                 )
                 imported += 1
             }
@@ -457,7 +457,7 @@ struct ImportHubView: View {
                         sourceKind: .local,
                         store: store,
                         titleHint: movie.url.deletingPathExtension().lastPathComponent,
-                        cacheEligible: false
+                        saveEligible: false
                     )
                     imported += 1
                     try? FileManager.default.removeItem(at: movie.url)

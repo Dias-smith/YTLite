@@ -25,7 +25,7 @@ enum HomeFeedStore {
     }
 
     /// ***
-    static func invalidateMemoryCache() {
+    static func invalidateMemorySave() {
         lock.lock()
         memory.removeAll()
         lock.unlock()

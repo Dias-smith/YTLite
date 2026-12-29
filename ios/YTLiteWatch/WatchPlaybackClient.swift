@@ -15,7 +15,7 @@ final class WatchPlaybackClient: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var lastPlaybackUpdatedAt: TimeInterval = 0
     private var lastQueueUpdatedAt: TimeInterval = 0
-    /// Cache is only a placeholder. The first phone snapshot after launch always wins.
+    /// Save is only a placeholder. The first phone snapshot after launch always wins.
     private var awaitingLaunchPhoneSync = true
     private var hasAppliedPhonePlayback = false
     private var hasAppliedPhoneQueue = false
@@ -29,16 +29,16 @@ final class WatchPlaybackClient: ObservableObject {
 
     private init() {
         // Paint Now Playing immediately on cold launch from the last mirrored track.
-        hydrateFromLocalCaches()
+        hydrateFromLocalSaves()
     }
 
     /// Load last mirrored Now Playing / queue before the first SwiftUI frame.
-    func preloadCachedNowPlaying() {
-        hydrateFromLocalCaches()
+    func preloadSavedNowPlaying() {
+        hydrateFromLocalSaves()
     }
 
     func start() {
-        hydrateFromLocalCaches()
+        hydrateFromLocalSaves()
         let bridge = WatchConnectivityBridge.shared
         bridge.activate()
         bindIfNeeded()
@@ -50,10 +50,10 @@ final class WatchPlaybackClient: ObservableObject {
         syncWithPhone(bootstrap: true)
     }
 
-    private func hydrateFromLocalCaches() {
-        if queue == nil, let cachedQueue = WatchQueueMirrorStore.load() {
-            queue = cachedQueue
-            lastQueueUpdatedAt = cachedQueue.updatedAt ?? lastQueueUpdatedAt
+    private func hydrateFromLocalSaves() {
+        if queue == nil, let savedQueue = WatchQueueMirrorStore.load() {
+            queue = savedQueue
+            lastQueueUpdatedAt = savedQueue.updatedAt ?? lastQueueUpdatedAt
         }
         if snapshot?.videoId == nil {
             if let mirrored = WatchPlaybackMirrorStore.load(), mirrored.videoId != nil {
@@ -85,13 +85,13 @@ final class WatchPlaybackClient: ObservableObject {
                 }
             }
         }
-        ingestCachedApplicationContext()
+        ingestSavedApplicationContext()
     }
 
     /// ***
     /// - Parameter bootstrap: retry several times after launch / foreground.
     func syncWithPhone(bootstrap: Bool = false) {
-        ingestCachedApplicationContext()
+        ingestSavedApplicationContext()
         requestSnapshot(force: true)
         configurePlaySyncTimer(playing: snapshot?.isPlaying == true)
         if bootstrap {
@@ -101,7 +101,7 @@ final class WatchPlaybackClient: ObservableObject {
 
     /// Pull latest phone Now Playing from WC applicationContext (works without isReachable).
     func refreshFromApplicationContext() {
-        ingestCachedApplicationContext()
+        ingestSavedApplicationContext()
     }
 
     private func bindIfNeeded() {
@@ -111,7 +111,7 @@ final class WatchPlaybackClient: ObservableObject {
         bridge.onEnvelope { [weak self] envelope in
             self?.handle(envelope)
         }
-        ingestCachedApplicationContext()
+        ingestSavedApplicationContext()
         bridge.$activationState
             .removeDuplicates()
             .sink { [weak self] state in
@@ -125,7 +125,7 @@ final class WatchPlaybackClient: ObservableObject {
                 if reachable {
                     self?.syncWithPhone(bootstrap: true)
                 } else {
-                    self?.ingestCachedApplicationContext()
+                    self?.ingestSavedApplicationContext()
                 }
             }
             .store(in: &cancellables)
@@ -135,7 +135,7 @@ final class WatchPlaybackClient: ObservableObject {
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.ingestCachedApplicationContext()
+                self.ingestSavedApplicationContext()
                 // Keep asking phone while the face is up — even if reachability flickers.
                 if WatchConnectivityBridge.shared.isReachable {
                     self.requestSnapshot(force: false)
@@ -150,7 +150,7 @@ final class WatchPlaybackClient: ObservableObject {
             for delayNs in [200_000_000, 600_000_000, 1_500_000_000, 3_000_000_000] as [UInt64] {
                 try? await Task.sleep(nanoseconds: delayNs)
                 guard !Task.isCancelled else { return }
-                ingestCachedApplicationContext()
+                ingestSavedApplicationContext()
                 requestSnapshot(force: true)
             }
         }
@@ -165,16 +165,16 @@ final class WatchPlaybackClient: ObservableObject {
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.ingestCachedApplicationContext()
+                self.ingestSavedApplicationContext()
                 self.requestSnapshot(force: false)
             }
     }
 
-    private func ingestCachedApplicationContext() {
+    private func ingestSavedApplicationContext() {
         let bridge = WatchConnectivityBridge.shared
-        guard let cached = bridge.receivedApplicationContextEnvelope(),
-              cached.kind == .playbackSnapshot,
-              let body = try? cached.decodePayload(WatchConnectivityProtocol.PlaybackSnapshot.self) else {
+        guard let saved = bridge.receivedApplicationContextEnvelope(),
+              saved.kind == .playbackSnapshot,
+              let body = try? saved.decodePayload(WatchConnectivityProtocol.PlaybackSnapshot.self) else {
             return
         }
         applyPlaybackSnapshot(body, source: .context)
@@ -451,7 +451,7 @@ final class WatchPlaybackClient: ObservableObject {
             for delayNs in [150_000_000, 400_000_000, 1_000_000_000, 2_200_000_000] as [UInt64] {
                 try? await Task.sleep(nanoseconds: delayNs)
                 guard !Task.isCancelled else { return }
-                ingestCachedApplicationContext()
+                ingestSavedApplicationContext()
                 requestSnapshot(force: true)
             }
         }
@@ -478,7 +478,7 @@ final class WatchPlaybackClient: ObservableObject {
                 || body.thumbnailURL != snapshot?.thumbnailURL
             )
 
-        // Phone is the source of truth. A newer cache stays on screen only until the
+        // Phone is the source of truth. A newer save stays on screen only until the
         // phone answers with a snapshot that is at least as fresh. After that, older
         // ticks are ignored unless the track or title changed.
         if !hasAppliedPhonePlayback {

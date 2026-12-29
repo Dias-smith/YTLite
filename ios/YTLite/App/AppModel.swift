@@ -166,8 +166,8 @@ final class AppModel: ObservableObject {
         #endif
         _ = AppContentLocale.syncCatalogFromAppLanguage(appLanguage, regionCode: contentRegionCode)
         contentLocaleRevision += 1
-        HomeFeedStore.invalidateMemoryCache()
-        InnerTubeClient.invalidateHotKeywordsCache()
+        HomeFeedStore.invalidateMemorySave()
+        InnerTubeClient.invalidateHotKeywordsSave()
         isAwaitingLocaleSetup = false
         showLocaleSetupSheet = false
         presentFeatureIntroIfNeeded()
@@ -194,8 +194,8 @@ final class AppModel: ObservableObject {
         let changed = AppContentLocale.syncCatalogFromAppLanguage(appLanguage, regionCode: contentRegionCode)
         guard changed else { return }
         contentLocaleRevision += 1
-        HomeFeedStore.invalidateMemoryCache()
-        InnerTubeClient.invalidateHotKeywordsCache()
+        HomeFeedStore.invalidateMemorySave()
+        InnerTubeClient.invalidateHotKeywordsSave()
     }
 
     private static let pictureInPictureKey = PictureInPictureSettings.defaultsKey

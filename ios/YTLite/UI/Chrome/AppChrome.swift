@@ -13,7 +13,7 @@ struct AppChrome<Content: View>: View {
     @EnvironmentObject private var playerPresentation: PlayerPresentation
     @EnvironmentObject private var review: ReviewPromptCoordinator
     #if !targetEnvironment(macCatalyst)
-    @ObservedObject private var macLink = MacCacheLinkCenter.shared
+    @ObservedObject private var macLink = MacSaveLinkCenter.shared
     @ObservedObject private var macImport = MacSingleImportBoard.shared
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var trackActions: TrackActionPresenter
@@ -78,7 +78,7 @@ struct AppChrome<Content: View>: View {
                 if !presented { macLink.showsTransferPage = false }
             }
         )) {
-            MacCacheReceiveSheet {
+            MacSaveReceiveSheet {
                 trackActions.notifyListsChanged()
             }
             .environmentObject(appModel)

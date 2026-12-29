@@ -10,9 +10,9 @@ struct SettingsView: View {
     @State private var rateUnavailableAlert = false
     @State private var showVip = false
     #if targetEnvironment(macCatalyst)
-    @State private var macCacheEnabled = MacPlaybackCacheStore.isEnabled
-    @State private var macCachePercent = MacPlaybackCacheStore.startPercent
-    @State private var macCacheMinutes = MacPlaybackCacheStore.maxMinutes
+    @State private var macSaveEnabled = MacPlaybackSaveStore.isEnabled
+    @State private var macSavePercent = MacPlaybackSaveStore.startPercent
+    @State private var macSaveMinutes = MacPlaybackSaveStore.maxMinutes
     #endif
 
     var body: some View {
@@ -59,26 +59,26 @@ struct SettingsView: View {
             Section {
                 Toggle(
                     isOn: Binding(
-                        get: { ImportCachePolicy.wifiOnlyAutoCache },
-                        set: { ImportCachePolicy.wifiOnlyAutoCache = $0 }
+                        get: { ImportSavePolicy.wifiOnlyAutoSave },
+                        set: { ImportSavePolicy.wifiOnlyAutoSave = $0 }
                     )
                 ) {
-                    Text(L("import.settings.wifi_only_cache"))
+                    Text(L("import.settings.wifi_only_save"))
                 }
                 .tint(YTLiteColor.accent)
 
                 #if targetEnvironment(macCatalyst)
-                Toggle(isOn: $macCacheEnabled) {
+                Toggle(isOn: $macSaveEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L("settings.mac_media_cache"))
-                        Text(L("settings.mac_media_cache.hint"))
+                        Text(L("settings.mac_media_save"))
+                        Text(L("settings.mac_media_save.hint"))
                             .font(YTLiteType.meta)
                             .foregroundStyle(YTLiteColor.onSurfaceVariant)
                     }
                 }
                 .tint(YTLiteColor.accent)
-                .onChange(of: macCacheEnabled) { _, isOn in
-                    MacPlaybackCacheStore.isEnabled = isOn
+                .onChange(of: macSaveEnabled) { _, isOn in
+                    MacPlaybackSaveStore.isEnabled = isOn
                     if !isOn {
                         Task { await PlaybackMediaStore.shared.clearAll() }
                     }
@@ -87,8 +87,8 @@ struct SettingsView: View {
 
                 Picker(
                     selection: Binding(
-                        get: { ImportCachePolicy.budgetBytes },
-                        set: { ImportCachePolicy.budgetBytes = $0 }
+                        get: { ImportSavePolicy.budgetBytes },
+                        set: { ImportSavePolicy.budgetBytes = $0 }
                     )
                 ) {
                     Text("512 MB").tag(Int64(512 * 1024 * 1024))
@@ -96,7 +96,7 @@ struct SettingsView: View {
                     Text("2 GB").tag(Int64(2 * 1024 * 1024 * 1024))
                     Text("4 GB").tag(Int64(4 * 1024 * 1024 * 1024))
                 } label: {
-                    Text(L("import.settings.cache_budget"))
+                    Text(L("import.settings.save_budget"))
                 }
 
                 NavigationLink {
@@ -114,37 +114,37 @@ struct SettingsView: View {
             }
 
             #if targetEnvironment(macCatalyst)
-            if macCacheEnabled {
+            if macSaveEnabled {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(Lf("settings.mac_media_cache.percent", macCachePercent))
+                        Text(Lf("settings.mac_media_save.percent", macSavePercent))
                         Slider(
                             value: Binding(
-                                get: { Double(macCachePercent) },
-                                set: { macCachePercent = Int($0.rounded()) }
+                                get: { Double(macSavePercent) },
+                                set: { macSavePercent = Int($0.rounded()) }
                             ),
                             in: 5...100,
                             step: 5
                         )
                         .tint(YTLiteColor.accent)
                     }
-                    .onChange(of: macCachePercent) { _, value in
-                        MacPlaybackCacheStore.startPercent = value
+                    .onChange(of: macSavePercent) { _, value in
+                        MacPlaybackSaveStore.startPercent = value
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(Lf("settings.mac_media_cache.max_minutes", macCacheMinutes))
+                        Text(Lf("settings.mac_media_save.max_minutes", macSaveMinutes))
                         Slider(
                             value: Binding(
-                                get: { Double(macCacheMinutes) },
-                                set: { macCacheMinutes = Int($0.rounded()) }
+                                get: { Double(macSaveMinutes) },
+                                set: { macSaveMinutes = Int($0.rounded()) }
                             ),
                             in: 5...240,
                             step: 5
                         )
                         .tint(YTLiteColor.accent)
                     }
-                    .onChange(of: macCacheMinutes) { _, value in
-                        MacPlaybackCacheStore.maxMinutes = value
+                    .onChange(of: macSaveMinutes) { _, value in
+                        MacPlaybackSaveStore.maxMinutes = value
                     }
                 } header: {
                     Text(L("settings.download"))
@@ -1183,7 +1183,7 @@ final class MacShortcutStore: ObservableObject {
             let current = playback.queue[playback.queueIndex]
             if current.videoId == item.videoId, current.isLive { return }
         }
-        MacSongCacheDownloads.start(
+        MacSongSaveDownloads.start(
             videoId: item.videoId,
             thumbnailURL: item.thumbnailURL,
             libraryStore: playback.libraryStore,

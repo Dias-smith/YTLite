@@ -22,24 +22,24 @@ final class LibraryStore {
     /// Progress ticks must not walk the library or start a cloud sync.
     var onLastPlayedProgressSync: (() -> Void)?
     private var progressDirtyTrackId: String?
-    private var cachedLiveTracks: [PersistentIdentifier: LibraryTrack]?
-    private var cachedMetadata: [UserTrackMetadata]?
-    private var cachedSavedSongCount: Int?
-    private var cachedSongsBySort: [LibrarySongSort: [VideoItem]] = [:]
-    private var cachedHistorySongCount: Int?
-    private var cachedOfflineSongCount: Int?
-    /// Video ids that have a local audio file, including Mac-cache sidecars keyed by the remote id.
-    private var cachedLocalAudioIds: Set<String>?
+    private var savedLiveTracks: [PersistentIdentifier: LibraryTrack]?
+    private var savedMetadata: [UserTrackMetadata]?
+    private var savedSavedSongCount: Int?
+    private var savedSongsBySort: [LibrarySongSort: [VideoItem]] = [:]
+    private var savedHistorySongCount: Int?
+    private var savedOfflineSongCount: Int?
+    /// Video ids that have a local audio file, including Mac-save sidecars keyed by the remote id.
+    private var savedLocalAudioIds: Set<String>?
     /// Bumps only when a local audio file is added or removed.
     private(set) var localAudioEpoch: Int = 0
     /// Fired when offline-playlist membership changes so Library can refresh without a cloud sync.
     var onOfflinePlaylistChanged: (() -> Void)?
-    /// Byte sizes of playback-cached streams, keyed by video id.
-    private var offlineCachedBytes: [String: Int64] = [:]
+    /// Byte sizes of playback-saved streams, keyed by video id.
+    private var offlineSavedBytes: [String: Int64] = [:]
 
     private func noteHistoryChanged() {
         historyEpoch &+= 1
-        cachedHistorySongCount = nil
+        savedHistorySongCount = nil
     }
 
     init(
@@ -52,10 +52,10 @@ final class LibraryStore {
         migrateUnscopedRowsIfNeeded(to: ownerKey)
         ensureSystemPlaylists()
         migrateLegacyPlaylistCovers()
-        restoreAccountLibraryCacheIfNeeded()
+        restoreAccountLibrarySaveIfNeeded()
         trimHistoryIfNeeded()
         pruneMissingImportedTracks()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
     }
 
     /// Switch active bucket without deleting other owners' data.
@@ -66,15 +66,15 @@ final class LibraryStore {
         }
         ownerKey = key
         MusicModeQuota.shared.setOwnerKey(key)
-        invalidateLibraryCaches()
+        invalidateLibrarySaves()
         noteSongListChanged()
-        cachedHistorySongCount = nil
-        cachedOfflineSongCount = nil
+        savedHistorySongCount = nil
+        savedOfflineSongCount = nil
         ensureSystemPlaylists()
-        restoreAccountLibraryCacheIfNeeded()
+        restoreAccountLibrarySaveIfNeeded()
         trimHistoryIfNeeded()
         pruneMissingImportedTracks()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
     }
 
     func ensureSystemPlaylists() {
@@ -215,10 +215,10 @@ final class LibraryStore {
         deduplicateSystemPlaylists(for: userKey)
         _ = deduplicateCustomPlaylists(for: userKey)
         trimHistoryIfNeeded(persist: false)
-        invalidateLibraryCaches()
+        invalidateLibrarySaves()
         noteSongListChanged()
-        cachedHistorySongCount = nil
-        cachedOfflineSongCount = nil
+        savedHistorySongCount = nil
+        savedOfflineSongCount = nil
         try? modelContext.save()
         SyncProbe.logTrace("store.merge.end", "ms=\(SyncProbe.ms(since: t0))")
     }
@@ -481,7 +481,7 @@ final class LibraryStore {
     private func shouldReplaceThumbnail(_ existing: String?, with incoming: String) -> Bool {
         guard let existing, existing.hasPrefix("file:") else { return true }
         if incoming.hasPrefix("file:") { return true }
-        // A purged cache path must not keep blocking the remote poster.
+        // A purged save path must not keep blocking the remote poster.
         guard let url = URL(string: existing) else { return true }
         return !FileManager.default.fileExists(atPath: url.path)
     }
@@ -711,14 +711,14 @@ final class LibraryStore {
 
     /// Rows still in the store. A playlist entry can keep a deleted track; reading it traps.
     func liveTracksByIdentifier() -> [PersistentIdentifier: LibraryTrack] {
-        if let cachedLiveTracks { return cachedLiveTracks }
+        if let savedLiveTracks { return savedLiveTracks }
         let stored = (try? modelContext.fetch(FetchDescriptor<LibraryTrack>())) ?? []
         var live: [PersistentIdentifier: LibraryTrack] = [:]
         live.reserveCapacity(stored.count)
         for track in stored {
             live[track.persistentModelID] = track
         }
-        cachedLiveTracks = live
+        savedLiveTracks = live
         return live
     }
 
@@ -764,7 +764,7 @@ final class LibraryStore {
 
     /// Distinct tracks saved in this account's library playlists (liked, custom, imported, watch later).
     func savedLibrarySongCount() -> Int {
-        if let cachedSavedSongCount { return cachedSavedSongCount }
+        if let savedSavedSongCount { return savedSavedSongCount }
         let live = liveTracksByIdentifier()
         var ids = Set<String>()
         for playlist in fetchPlaylists(ownerKey: ownerKey) {
@@ -773,7 +773,7 @@ final class LibraryStore {
                 ids.insert(id)
             }
         }
-        cachedSavedSongCount = ids.count
+        savedSavedSongCount = ids.count
         return ids.count
     }
 
@@ -793,9 +793,9 @@ final class LibraryStore {
     }
 
     func librarySongs(sort: LibrarySongSort = .recentlySaved) -> [VideoItem] {
-        if let cached = cachedSongsBySort[sort] { return cached }
+        if let saved = savedSongsBySort[sort] { return saved }
         let built = assembleLibrarySongs(sort: sort)
-        cachedSongsBySort[sort] = built
+        savedSongsBySort[sort] = built
         return built
     }
 
@@ -911,7 +911,7 @@ final class LibraryStore {
         guard !ids.isEmpty else { return }
         #if targetEnvironment(macCatalyst)
         for id in ids {
-            MacSongCacheDownloads.cancel(videoId: id)
+            MacSongSaveDownloads.cancel(videoId: id)
         }
         #endif
         let key = ownerKey
@@ -952,7 +952,7 @@ final class LibraryStore {
             }
         }
         for id in ids {
-            clearCachedCoverReference(trackId: id)
+            clearSavedCoverReference(trackId: id)
             var lastPlayedDescriptor = FetchDescriptor<UserTrackLastPlayed>(
                 predicate: #Predicate { $0.ownerKey == key && $0.trackId == id }
             )
@@ -1000,7 +1000,7 @@ final class LibraryStore {
         }
         noteSongListChanged()
         save()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
         for (playlistId, removedIds) in removedByPlaylist {
             onTracksRemovedFromPlaylist?(playlistId, removedIds)
         }
@@ -1041,16 +1041,16 @@ final class LibraryStore {
     }
 
     /// Keep phone replay files for playlist songs. History keeps only the newest plays.
-    func refreshPhoneOnlineCacheRetention() async {
+    func refreshPhoneOnlineSaveRetention() async {
         #if targetEnvironment(macCatalyst)
         return
         #else
-        let playlistProtected = phoneOnlineCachePlaylistProtectedIds()
+        let playlistProtected = phoneOnlineSavePlaylistProtectedIds()
         let historyIds = lastPlayed().map(\.trackId)
-        let keepCount = PlaybackStorePolicy.phoneOnlineCacheHistoryKeepCount
+        let keepCount = PlaybackStorePolicy.phoneOnlineSaveHistoryKeepCount
         let recentHistory = Set(historyIds.prefix(keepCount))
         let staleHistory = Set(historyIds.dropFirst(keepCount))
-        await PlaybackMediaStore.shared.applyPhoneOnlineCacheRetention(
+        await PlaybackMediaStore.shared.applyPhoneOnlineSaveRetention(
             playlistProtected: playlistProtected,
             recentHistory: recentHistory,
             staleHistory: staleHistory
@@ -1059,14 +1059,14 @@ final class LibraryStore {
     }
 
     /// True when the song is in Liked, Watch Later, or a custom playlist. History does not count.
-    func isInPhoneOnlineCachePlaylist(videoId: String) -> Bool {
+    func isInPhoneOnlineSavePlaylist(videoId: String) -> Bool {
         let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return false }
-        return phoneOnlineCachePlaylistProtectedIds().contains(id)
+        return phoneOnlineSavePlaylistProtectedIds().contains(id)
     }
 
-    /// Liked, Watch Later, and custom playlists keep their phone replay cache.
-    private func phoneOnlineCachePlaylistProtectedIds() -> Set<String> {
+    /// Liked, Watch Later, and custom playlists keep their phone replay save.
+    private func phoneOnlineSavePlaylistProtectedIds() -> Set<String> {
         let live = liveTracksByIdentifier()
         var ids = Set<String>()
         var playlists = allPlaylists()
@@ -1086,12 +1086,12 @@ final class LibraryStore {
     }
 
     func allMetadata() -> [UserTrackMetadata] {
-        if let cachedMetadata { return cachedMetadata }
+        if let savedMetadata { return savedMetadata }
         let key = ownerKey
         let rows = (try? modelContext.fetch(
             FetchDescriptor<UserTrackMetadata>(predicate: #Predicate { $0.ownerKey == key })
         )) ?? []
-        cachedMetadata = rows
+        savedMetadata = rows
         return rows
     }
 
@@ -1178,7 +1178,7 @@ final class LibraryStore {
             noteSongListChanged()
         }
         save()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
     }
 
     func createPlaylist(name: String, playlistId: String = UUID().uuidString) -> LibraryPlaylist {
@@ -1238,7 +1238,7 @@ final class LibraryStore {
             if markDirty {
                 AppAnalytics.libraryAdd(action: "save")
             }
-            Task { await refreshPhoneOnlineCacheRetention() }
+            Task { await refreshPhoneOnlineSaveRetention() }
         }
         return true
     }
@@ -1301,7 +1301,7 @@ final class LibraryStore {
         trimHistoryIfNeeded(persist: false)
         save()
         noteHistoryChanged()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
     }
 
     /// Drop History songs past `historyLimit`, oldest first.
@@ -1320,7 +1320,7 @@ final class LibraryStore {
         if persist {
             save()
             noteHistoryChanged()
-            Task { await refreshPhoneOnlineCacheRetention() }
+            Task { await refreshPhoneOnlineSaveRetention() }
         }
     }
 
@@ -1417,7 +1417,7 @@ final class LibraryStore {
         guard playlist.systemType == nil else { return }
         modelContext.delete(playlist)
         save()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
     }
 
     /// Delete by id within the current owner bucket (safe from sheet/action capture).
@@ -1433,7 +1433,7 @@ final class LibraryStore {
         else { return false }
         modelContext.delete(playlist)
         save()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
         return true
     }
 
@@ -1536,7 +1536,7 @@ final class LibraryStore {
         noteSongListChanged()
         save()
         noteHistoryChanged()
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
     }
 
     func remove(trackId: String, from playlist: LibraryPlaylist) {
@@ -1554,7 +1554,7 @@ final class LibraryStore {
         save()
         AppAnalytics.libraryRemove(action: "save")
         onTracksRemovedFromPlaylist?(playlistId, [trackId])
-        Task { await refreshPhoneOnlineCacheRetention() }
+        Task { await refreshPhoneOnlineSaveRetention() }
     }
 
     func playlist(id playlistId: String) -> LibraryPlaylist? {
@@ -1587,12 +1587,12 @@ final class LibraryStore {
         descriptor.fetchLimit = 1
         if let existing = try? modelContext.fetch(descriptor).first {
             modelContext.delete(existing)
-            cachedHistorySongCount = nil
+            savedHistorySongCount = nil
             save()
             return false
         }
         modelContext.insert(NotInterestedItem(ownerKey: key, videoId: videoId))
-        cachedHistorySongCount = nil
+        savedHistorySongCount = nil
         save()
         return true
     }
@@ -1605,7 +1605,7 @@ final class LibraryStore {
         descriptor.fetchLimit = 1
         if let existing = try? modelContext.fetch(descriptor).first {
             modelContext.delete(existing)
-            cachedHistorySongCount = nil
+            savedHistorySongCount = nil
             save()
         }
     }
@@ -1673,7 +1673,7 @@ final class LibraryStore {
                     trackId: item.videoId,
                     stored: item.thumbnailURL?.absoluteString
                 )
-                ?? PlaybackCachedCover.resolvedThumbnail(
+                ?? PlaybackSavedCover.resolvedThumbnail(
                     videoId: item.videoId,
                     remote: item.thumbnailURL
                 ),
@@ -1705,72 +1705,72 @@ final class LibraryStore {
     }
 
     func save() {
-        invalidateLibraryCaches()
+        invalidateLibrarySaves()
         try? modelContext.save()
-        // Save replaces temporary identifiers. A cache keyed by the old ids
+        // Save replaces temporary identifiers. A save keyed by the old ids
         // would hide every track that was just inserted.
-        cachedLiveTracks = nil
+        savedLiveTracks = nil
         onMutate?()
     }
 
     func saveLocalOnly() {
-        invalidateLibraryCaches()
+        invalidateLibrarySaves()
         try? modelContext.save()
-        cachedLiveTracks = nil
+        savedLiveTracks = nil
     }
 
-    private func invalidateLibraryCaches() {
+    private func invalidateLibrarySaves() {
         pruneDeletedLiveTracks()
-        cachedMetadata = nil
-        cachedSavedSongCount = nil
+        savedMetadata = nil
+        savedSavedSongCount = nil
     }
 
     /// Drop assembled song lists after membership, titles, or covers change.
     private func noteSongListChanged(sorts: Set<LibrarySongSort>? = nil) {
         if let sorts {
             for sort in sorts {
-                cachedSongsBySort[sort] = nil
+                savedSongsBySort[sort] = nil
             }
         } else {
-            cachedSongsBySort.removeAll()
+            savedSongsBySort.removeAll()
         }
     }
 
     func historySongCount() -> Int {
-        if let cachedHistorySongCount { return cachedHistorySongCount }
+        if let savedHistorySongCount { return savedHistorySongCount }
         let blocked = notInterestedVideoIds()
         // Same rows the History screen shows: last-played entries whose song still exists.
         let count = historyDisplayItems().reduce(into: 0) { total, item in
             if !blocked.contains(item.item.videoId) { total += 1 }
         }
-        cachedHistorySongCount = count
+        savedHistorySongCount = count
         return count
     }
 
     func offlineSongCount() -> Int {
-        if let cachedOfflineSongCount { return cachedOfflineSongCount }
+        if let savedOfflineSongCount { return savedOfflineSongCount }
         let count = offlinePlaylistTracks().count
-        cachedOfflineSongCount = count
+        savedOfflineSongCount = count
         return count
     }
 
     private func noteTrackInserted(_ track: LibraryTrack) {
-        guard cachedLiveTracks != nil else { return }
-        cachedLiveTracks?[track.persistentModelID] = track
+        guard savedLiveTracks != nil else { return }
+        savedLiveTracks?[track.persistentModelID] = track
     }
 
     private func noteTrackDeleted(_ track: LibraryTrack) {
-        cachedLiveTracks?.removeValue(forKey: track.persistentModelID)
+        savedLiveTracks?.removeValue(forKey: track.persistentModelID)
     }
 
     private func pruneDeletedLiveTracks() {
-        guard var live = cachedLiveTracks else { return }
+        guard var live = savedLiveTracks else { return }
         let dead = live.keys.filter { live[$0]?.isDeleted == true }
         guard !dead.isEmpty else { return }
         for id in dead {
             live.removeValue(forKey: id)
         }
-        cachedLiveTracks = live
+        savedLiveTracks = live
     }
 
     // MARK: - Imported / local-only music
@@ -1780,7 +1780,7 @@ final class LibraryStore {
     }
 
     /// Imported files plus YouTube tracks that already have a finished offline copy.
-    /// Newest added to this list first. Imported rows and cached rows share one timeline.
+    /// Newest added to this list first. Imported rows and saved rows share one timeline.
     func offlinePlaylistTracks() -> [LibraryTrack] {
         let live = liveTracksByIdentifier()
         var byId: [String: (track: LibraryTrack, addedAt: Date)] = [:]
@@ -1808,22 +1808,22 @@ final class LibraryStore {
             .map(\.track)
     }
 
-    func offlineCachedByteCount(trackId: String) -> Int64? {
-        offlineCachedBytes[trackId]
+    func offlineSavedByteCount(trackId: String) -> Int64? {
+        offlineSavedBytes[trackId]
     }
 
-    /// Pull the current playback cache into this playlist, and drop cache-only rows whose file is gone.
-    func refreshOfflinePlaylistFromCache() async {
-        let cached = await PlaybackMediaStore.shared.cachedSnapshots()
+    /// Pull the current playback save into this playlist, and drop save-only rows whose file is gone.
+    func refreshOfflinePlaylistFromSave() async {
+        let saved = await PlaybackMediaStore.shared.savedSnapshots()
         #if targetEnvironment(macCatalyst)
-        for snapshot in cached {
-            let cover = PlaybackCachedCover.fileURL(videoId: snapshot.videoId)
+        for snapshot in saved {
+            let cover = PlaybackSavedCover.fileURL(videoId: snapshot.videoId)
             if FileManager.default.fileExists(atPath: cover.path) { continue }
             let remote = httpThumbnailURL(for: snapshot.videoId)
             _ = await PlaybackMediaStore.shared.ensureCover(videoId: snapshot.videoId, thumbnailURL: remote)
         }
         #endif
-        syncOfflinePlaylist(cached: cached)
+        syncOfflinePlaylist(saved: saved)
     }
 
     #if targetEnvironment(macCatalyst)
@@ -1844,13 +1844,13 @@ final class LibraryStore {
     }
     #endif
 
-    func syncOfflinePlaylist(cached: [(videoId: String, fileSize: Int64)]) {
+    func syncOfflinePlaylist(saved: [(videoId: String, fileSize: Int64)]) {
         ensureSystemPlaylists()
         guard let playlist = importedPlaylist() else { return }
-        let newSizes = Dictionary(cached.map { ($0.videoId, $0.fileSize) }, uniquingKeysWith: { first, _ in first })
-        let sizesChanged = newSizes != offlineCachedBytes
-        offlineCachedBytes = newSizes
-        let cachedIds = Set(newSizes.keys)
+        let newSizes = Dictionary(saved.map { ($0.videoId, $0.fileSize) }, uniquingKeysWith: { first, _ in first })
+        let sizesChanged = newSizes != offlineSavedBytes
+        offlineSavedBytes = newSizes
+        let savedIds = Set(newSizes.keys)
         var changed = false
 
         #if targetEnvironment(macCatalyst)
@@ -1858,14 +1858,14 @@ final class LibraryStore {
         let session = PlaybackSessionStore.load()
         let sessionItems = (session?.items ?? []) + (session?.originalOrder ?? [])
         #endif
-        for videoId in cachedIds {
+        for videoId in savedIds {
             #if targetEnvironment(macCatalyst)
-            let track = track(id: videoId) ?? ensureCachedOfflineTrack(
+            let track = track(id: videoId) ?? ensureSavedOfflineTrack(
                 videoId: videoId,
                 feedHints: feedHints,
                 sessionItems: sessionItems
             )
-            if rememberCachedCover(on: track) {
+            if rememberSavedCover(on: track) {
                 changed = true
             }
             #else
@@ -1883,7 +1883,7 @@ final class LibraryStore {
         let stale = playlist.entries.filter { entry in
             guard let id = storedTrack(for: entry, live: live)?.trackId else { return false }
             if isImportedLocalTrack(id) { return false }
-            return !cachedIds.contains(id)
+            return !savedIds.contains(id)
         }
         if !stale.isEmpty {
             for entry in stale {
@@ -1909,23 +1909,23 @@ final class LibraryStore {
     }
 
     /// Keep the row pointed at the JPEG saved beside this song.
-    private func rememberCachedCover(on track: LibraryTrack) -> Bool {
-        let cover = PlaybackCachedCover.fileURL(videoId: track.trackId)
+    private func rememberSavedCover(on track: LibraryTrack) -> Bool {
+        let cover = PlaybackSavedCover.fileURL(videoId: track.trackId)
         guard FileManager.default.fileExists(atPath: cover.path) else { return false }
         let stored = cover.absoluteString
         guard track.thumbnailHigh != stored else { return false }
         track.thumbnailHigh = stored
         track.updatedAt = .now
-        PlaybackCachedCover.invalidateCoverLookup(videoId: track.trackId)
+        PlaybackSavedCover.invalidateCoverLookup(videoId: track.trackId)
         return true
     }
 
     /// Point catalogue rows at cover JPEGs that were just saved for these songs.
-    func applyCachedCovers(videoIds: [String]) {
+    func applySavedCovers(videoIds: [String]) {
         var changed = false
         for videoId in videoIds {
             guard let track = track(id: videoId) else { continue }
-            if rememberCachedCover(on: track) {
+            if rememberSavedCover(on: track) {
                 changed = true
             }
         }
@@ -1936,19 +1936,19 @@ final class LibraryStore {
     }
 
     /// The song is gone, so a library row must not keep pointing at its cover file.
-    private func clearCachedCoverReference(trackId: String) {
+    private func clearSavedCoverReference(trackId: String) {
         guard let track = track(id: trackId) else { return }
         guard let high = track.thumbnailHigh, high.hasPrefix("file:") else { return }
-        guard high.contains("/\(trackId)/\(PlaybackCachedCover.fileName)") else { return }
+        guard high.contains("/\(trackId)/\(PlaybackSavedCover.fileName)") else { return }
         track.thumbnailHigh = nil
         track.updatedAt = .now
-        PlaybackCachedCover.invalidateCoverLookup(videoId: trackId)
+        PlaybackSavedCover.invalidateCoverLookup(videoId: trackId)
         noteSongListChanged()
     }
 
     #if targetEnvironment(macCatalyst)
     /// A finished download with no catalogue row still belongs in Offline.
-    private func ensureCachedOfflineTrack(
+    private func ensureSavedOfflineTrack(
         videoId: String,
         feedHints: [String: (title: String, channelName: String)],
         sessionItems: [PersistedQueueItem]
@@ -1967,7 +1967,7 @@ final class LibraryStore {
                     videoId: videoId,
                     title: hint.title,
                     channelName: hint.channelName,
-                    thumbnailURL: PlaybackCachedCover.resolveURL(videoId: videoId)
+                    thumbnailURL: PlaybackSavedCover.resolveURL(videoId: videoId)
                 )
             )
         }
@@ -1977,7 +1977,7 @@ final class LibraryStore {
                 videoId: videoId,
                 title: videoId,
                 channelName: "",
-                thumbnailURL: PlaybackCachedCover.resolveURL(videoId: videoId)
+                thumbnailURL: PlaybackSavedCover.resolveURL(videoId: videoId)
             )
         )
     }
@@ -1997,7 +1997,7 @@ final class LibraryStore {
             if keptInPlaylist {
                 row.localRelativePath = nil
                 row.contentHash = nil
-                if row.remoteURI?.hasPrefix("mac-cache:") == true {
+                if MacSaveLink.isTransferURI(row.remoteURI) {
                     row.remoteURI = nil
                 }
                 row.updatedAt = .now
@@ -2007,11 +2007,11 @@ final class LibraryStore {
                 deletedCatalogRow = true
             }
         }
-        offlineCachedBytes.removeValue(forKey: id)
+        offlineSavedBytes.removeValue(forKey: id)
         if deletedCatalogRow {
             discardEntriesPointingAtMissingTracks()
         } else {
-            clearCachedCoverReference(trackId: id)
+            clearSavedCoverReference(trackId: id)
         }
         saveLocalOnly()
         noteLocalAudioChanged()
@@ -2021,26 +2021,25 @@ final class LibraryStore {
 
     /// Drops the offline-file lookup. The next subtitle read rebuilds it once.
     func noteLocalAudioChanged() {
-        cachedLocalAudioIds = nil
-        cachedOfflineSongCount = nil
+        savedLocalAudioIds = nil
+        savedOfflineSongCount = nil
         localAudioEpoch &+= 1
     }
 
     private func localAudioIds() -> Set<String> {
-        if let cachedLocalAudioIds { return cachedLocalAudioIds }
+        if let savedLocalAudioIds { return savedLocalAudioIds }
         var ids = Set<String>()
         for track in liveTracksByIdentifier().values {
             let hasPath = !(track.localRelativePath?.isEmpty ?? true)
-            let macCache = track.remoteURI?.hasPrefix("mac-cache:") == true
-            guard track.isImportedLocally || hasPath || macCache else { continue }
+            let macSave = MacSaveLink.isTransferURI(track.remoteURI)
+            guard track.isImportedLocally || hasPath || macSave else { continue }
             guard hasLocalImportFile(track) else { continue }
             ids.insert(track.trackId)
-            if let uri = track.remoteURI, uri.hasPrefix("mac-cache:") {
-                let remoteId = String(uri.dropFirst("mac-cache:".count))
-                if !remoteId.isEmpty { ids.insert(remoteId) }
+            if let remoteId = MacSaveLink.remoteId(from: track.remoteURI) {
+                ids.insert(remoteId)
             }
         }
-        cachedLocalAudioIds = ids
+        savedLocalAudioIds = ids
         return ids
     }
 
@@ -2051,7 +2050,7 @@ final class LibraryStore {
         ) != nil
     }
 
-    /// A real audio file is on this phone, either as this id or as a Mac-cache sidecar.
+    /// A real audio file is on this phone, either as this id or as a Mac-save sidecar.
     func hasLocalAudioFile(videoId: String) -> Bool {
         let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return false }
@@ -2094,7 +2093,7 @@ final class LibraryStore {
     }
 
     /// Drops imported catalogue rows whose audio file is gone and that cannot be fetched again.
-    /// Rows kept in another playlist, or still tied to a remote cache source, stay in the catalogue.
+    /// Rows kept in another playlist, or still tied to a remote save source, stay in the catalogue.
     @discardableResult
     func pruneMissingImportedTracks() -> Int {
         var removed = discardEntriesPointingAtMissingTracks()
@@ -2114,7 +2113,7 @@ final class LibraryStore {
         for track in candidates {
             let keptInPlaylist = playlistMemberships(of: track.trackId)
                 .contains { $0.systemType != SystemPlaylistType.imported }
-            let canRefetch = track.cacheEligible || !(track.remoteURI?.isEmpty ?? true)
+            let canRefetch = track.saveEligible || !(track.remoteURI?.isEmpty ?? true)
             detachFromImportedPlaylist(row: track)
             if keptInPlaylist || canRefetch {
                 if track.localRelativePath != nil || track.contentHash != nil {
@@ -2166,6 +2165,18 @@ final class LibraryStore {
 
     func importedTrack(remoteURI: String) -> LibraryTrack? {
         guard !remoteURI.isEmpty else { return nil }
+        if let row = fetchImportedTrack(remoteURI: remoteURI) { return row }
+        guard let remoteId = MacSaveLink.remoteId(from: remoteURI),
+              remoteURI.hasPrefix(MacSaveLink.uriPrefix)
+        else { return nil }
+        let legacy = MacSaveLink.legacyURIPrefix + remoteId
+        guard let row = fetchImportedTrack(remoteURI: legacy) else { return nil }
+        row.remoteURI = remoteURI
+        saveLocalOnly()
+        return row
+    }
+
+    private func fetchImportedTrack(remoteURI: String) -> LibraryTrack? {
         let uri = remoteURI
         var descriptor = FetchDescriptor<LibraryTrack>(
             predicate: #Predicate { $0.remoteURI == uri }
@@ -2191,7 +2202,7 @@ final class LibraryStore {
         localRelativePath: String?,
         contentHash: String?,
         remoteURI: String?,
-        cacheEligible: Bool,
+        saveEligible: Bool,
         durationSeconds: Int
     ) -> LibraryTrack {
         let track = upsertTrack(from: item, durationSeconds: durationSeconds)
@@ -2199,7 +2210,7 @@ final class LibraryStore {
         track.localRelativePath = localRelativePath
         track.contentHash = contentHash
         track.remoteURI = remoteURI
-        track.cacheEligible = cacheEligible
+        track.saveEligible = saveEligible
         track.updatedAt = .now
         saveLocalOnly()
         noteLocalAudioChanged()
@@ -2250,13 +2261,13 @@ final class LibraryStore {
         noteLocalAudioChanged()
     }
 
-    /// Evict oldest cache-eligible import files when over budget.
-    func trimImportCacheIfNeeded() {
-        let budget = ImportCachePolicy.budgetBytes
+    /// Evict oldest save-eligible import files when over budget.
+    func trimImportSaveIfNeeded() {
+        let budget = ImportSavePolicy.budgetBytes
         let total = LocalMediaStore.shared.totalByteCount()
         guard total > budget else { return }
         let candidates = importedTracks()
-            .filter { $0.cacheEligible }
+            .filter { $0.saveEligible }
             .sorted { $0.updatedAt < $1.updatedAt }
         var used = total
         for track in candidates {
@@ -2288,7 +2299,7 @@ final class LibraryStore {
             modelContext.delete(playlist)
         }
         if let userId = Self.accountUserId(from: key) {
-            AccountLibraryCache.remove(userId: userId)
+            AccountLibrarySave.remove(userId: userId)
         }
 
         let history = (try? modelContext.fetch(
@@ -2521,16 +2532,16 @@ final class LibraryStore {
     }
 
     /// Write the signed-in account's playlists and their songs after a successful sync.
-    func persistAccountLibraryCache(userId: String) {
+    func persistAccountLibrarySave(userId: String) {
         guard Self.accountUserId(from: ownerKey) == userId.lowercased() else { return }
-        AccountLibraryCache.save(makeAccountLibraryCache(), userId: userId)
+        AccountLibrarySave.save(makeAccountLibrarySave(), userId: userId)
     }
 
-    private func restoreAccountLibraryCacheIfNeeded() {
+    private func restoreAccountLibrarySaveIfNeeded() {
         guard let userId = Self.accountUserId(from: ownerKey) else { return }
         guard !hasAccountPlaylistContent() else { return }
-        guard let snapshot = AccountLibraryCache.load(userId: userId) else { return }
-        applyAccountLibraryCache(snapshot)
+        guard let snapshot = AccountLibrarySave.load(userId: userId) else { return }
+        applyAccountLibrarySave(snapshot)
     }
 
     private static func accountUserId(from ownerKey: String) -> String? {
@@ -2550,13 +2561,13 @@ final class LibraryStore {
         return false
     }
 
-    private func makeAccountLibraryCache() -> AccountLibraryCache {
+    private func makeAccountLibrarySave() -> AccountLibrarySave {
         let live = liveTracksByIdentifier()
-        let playlists = fetchPlaylists(ownerKey: ownerKey).compactMap { playlist -> AccountLibraryCache.Playlist? in
+        let playlists = fetchPlaylists(ownerKey: ownerKey).compactMap { playlist -> AccountLibrarySave.Playlist? in
             if playlist.systemType == SystemPlaylistType.imported { return nil }
-            let tracks = playlist.entries.compactMap { entry -> AccountLibraryCache.Track? in
+            let tracks = playlist.entries.compactMap { entry -> AccountLibrarySave.Track? in
                 guard let track = storedTrack(for: entry, live: live) else { return nil }
-                return AccountLibraryCache.Track(
+                return AccountLibrarySave.Track(
                     trackId: track.trackId,
                     title: track.title,
                     artist: track.primaryArtistName,
@@ -2567,7 +2578,7 @@ final class LibraryStore {
                     addedAt: entry.createdAt
                 )
             }.sorted { $0.position < $1.position }
-            return AccountLibraryCache.Playlist(
+            return AccountLibrarySave.Playlist(
                 playlistId: playlist.playlistId,
                 name: playlist.name,
                 coverUrlOrPath: playlist.coverUrlOrPath,
@@ -2579,21 +2590,21 @@ final class LibraryStore {
                 tracks: tracks
             )
         }
-        return AccountLibraryCache(savedAt: Date(), playlists: playlists)
+        return AccountLibrarySave(savedAt: Date(), playlists: playlists)
     }
 
-    private func applyAccountLibraryCache(_ cache: AccountLibraryCache) {
-        for cached in cache.playlists {
-            if cached.systemType == SystemPlaylistType.imported { continue }
-            let playlist = ownedPlaylist(for: cached) ?? insertCachedPlaylist(cached)
-            playlist.name = cached.name
+    private func applyAccountLibrarySave(_ save: AccountLibrarySave) {
+        for saved in save.playlists {
+            if saved.systemType == SystemPlaylistType.imported { continue }
+            let playlist = ownedPlaylist(for: saved) ?? insertSavedPlaylist(saved)
+            playlist.name = saved.name
             if playlist.coverUrlOrPath == nil {
-                playlist.coverUrlOrPath = cached.coverUrlOrPath
+                playlist.coverUrlOrPath = saved.coverUrlOrPath
             }
-            playlist.descriptionText = cached.descriptionText
-            playlist.isPinned = cached.isPinned
+            playlist.descriptionText = saved.descriptionText
+            playlist.isPinned = saved.isPinned
             playlist.isSynced = true
-            for track in cached.tracks.sorted(by: { $0.position < $1.position }) {
+            for track in saved.tracks.sorted(by: { $0.position < $1.position }) {
                 let item = VideoItem(
                     videoId: track.trackId,
                     title: track.title,
@@ -2608,25 +2619,25 @@ final class LibraryStore {
         saveLocalOnly()
     }
 
-    private func ownedPlaylist(for cached: AccountLibraryCache.Playlist) -> LibraryPlaylist? {
-        if let system = cached.systemType, let existing = fetchPlaylist(systemType: system) {
+    private func ownedPlaylist(for saved: AccountLibrarySave.Playlist) -> LibraryPlaylist? {
+        if let system = saved.systemType, let existing = fetchPlaylist(systemType: system) {
             return existing
         }
-        return fetchPlaylists(ownerKey: ownerKey).first { $0.playlistId == cached.playlistId }
+        return fetchPlaylists(ownerKey: ownerKey).first { $0.playlistId == saved.playlistId }
     }
 
-    private func insertCachedPlaylist(_ cached: AccountLibraryCache.Playlist) -> LibraryPlaylist {
+    private func insertSavedPlaylist(_ saved: AccountLibrarySave.Playlist) -> LibraryPlaylist {
         let playlist = LibraryPlaylist(
             ownerKey: ownerKey,
-            playlistId: cached.playlistId,
-            name: cached.name,
-            coverUrlOrPath: cached.coverUrlOrPath,
-            descriptionText: cached.descriptionText,
-            systemType: cached.systemType,
-            isPinned: cached.isPinned,
+            playlistId: saved.playlistId,
+            name: saved.name,
+            coverUrlOrPath: saved.coverUrlOrPath,
+            descriptionText: saved.descriptionText,
+            systemType: saved.systemType,
+            isPinned: saved.isPinned,
             isSynced: true,
-            createdAt: cached.createdAt,
-            updatedAt: cached.updatedAt
+            createdAt: saved.createdAt,
+            updatedAt: saved.updatedAt
         )
         modelContext.insert(playlist)
         return playlist
@@ -2634,7 +2645,7 @@ final class LibraryStore {
 }
 
 /// Last successful sync for one signed-in account. Survives an offline launch.
-private struct AccountLibraryCache: Codable {
+private struct AccountLibrarySave: Codable {
     var savedAt: Date
     var playlists: [Playlist]
 
@@ -2661,21 +2672,21 @@ private struct AccountLibraryCache: Codable {
         var addedAt: Date
     }
 
-    static func save(_ cache: AccountLibraryCache, userId: String) {
+    static func save(_ save: AccountLibrarySave, userId: String) {
         guard let url = fileURL(userId: userId) else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(cache) else { return }
+        guard let data = try? encoder.encode(save) else { return }
         try? data.write(to: url, options: .atomic)
     }
 
-    static func load(userId: String) -> AccountLibraryCache? {
+    static func load(userId: String) -> AccountLibrarySave? {
         guard let url = fileURL(userId: userId),
               let data = try? Data(contentsOf: url)
         else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(AccountLibraryCache.self, from: data)
+        return try? decoder.decode(AccountLibrarySave.self, from: data)
     }
 
     static func remove(userId: String) {
@@ -2686,15 +2697,18 @@ private struct AccountLibraryCache: Codable {
     private static func fileURL(userId: String) -> URL? {
         let safe = userId.lowercased()
         guard !safe.isEmpty, safe.allSatisfy({ $0.isHexDigit || $0 == "-" }) else { return nil }
-        let directory = cacheDirectory()
+        let directory = saveDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("\(safe).json")
     }
 
-    private static func cacheDirectory() -> URL {
+    private static func saveDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL.applicationSupportDirectory
-        return base.appendingPathComponent("MixtubeLibrary/account-cache", isDirectory: true)
+        let root = base.appendingPathComponent("MixtubeLibrary/account-save", isDirectory: true)
+        let legacy = base.appendingPathComponent("MixtubeLibrary/account-cache", isDirectory: true)
+        SaveFolderMigration.migrateDirectory(from: legacy, to: root)
+        return root
     }
 }
 

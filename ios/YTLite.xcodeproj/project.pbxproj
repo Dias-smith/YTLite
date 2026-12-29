@@ -20,7 +20,7 @@
 		0B53FFD0BF2E85F8B97EAA04 /* TrackLyricsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90C3AFEA3FF8DF17A290E374 /* TrackLyricsSheet.swift */; };
 		0D385F61BE1987AE49BF1350 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3C80835FE38E5DA31A668C72 /* SwiftUI.framework */; };
 		0E5EF549889C4FCCF8FF3FB7 /* WatchWidgetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55205A8BEA3D5FB6BF2F7F0 /* WatchWidgetShared.swift */; };
-		0EC52FBC42298C42A2138781 /* ImportCachePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFDB634067580EB4F15DD6A5 /* ImportCachePolicy.swift */; };
+		0EC52FBC42298C42A2138781 /* ImportSavePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFDB634067580EB4F15DD6A5 /* ImportSavePolicy.swift */; };
 		11165C4679F13B5BF182FD83 /* AppBackgroundStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC54A43DB6A8227E002B122C /* AppBackgroundStore.swift */; };
 		11D42CD1F44B8C9E81D33FD7 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B70A93BD5CE828D414CF8BBE /* RootView.swift */; };
 		13358595EEFC0309DFA1A8CA /* VideoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F5A721FF8CF72CE0C688B87 /* VideoPlayback.swift */; };
@@ -92,7 +92,7 @@
 		4364F3831FB199C48AE20975 /* AppOpenAdManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F682ACDF7A8982F71824A43E /* AppOpenAdManager.swift */; };
 		456F1AA42C36FEB434184169 /* AdEligibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11567CB3A3CED4C251F885D /* AdEligibility.swift */; };
 		457094B3E5BDFF67E7668E49 /* HLSMasterPlaylist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 434F92C460A095DE6033DDDC /* HLSMasterPlaylist.swift */; };
-		45D55E7774DFA04A8F8A90B9 /* ImportCachePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFDB634067580EB4F15DD6A5 /* ImportCachePolicy.swift */; };
+		45D55E7774DFA04A8F8A90B9 /* ImportSavePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFDB634067580EB4F15DD6A5 /* ImportSavePolicy.swift */; };
 		476D8F357314AA2F92CD51C7 /* YTLiteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37556EF2BFFC392D74790365 /* YTLiteApp.swift */; };
 		4773C8A54D204C20D404372D /* PlaybackMediaStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47C40FB76C18A469B03EFE2C /* PlaybackMediaStore.swift */; };
 		4912DD046A3A6577933811DB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E29FF55D17C97ACE61342E /* SettingsView.swift */; };
@@ -565,7 +565,7 @@
 		FE688F99431FA3F28870FC31 /* WatchPlaybackMirrorStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchPlaybackMirrorStore.swift; sourceTree = "<group>"; };
 		FE727250622F785756673393 /* DailyListenNotificationScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyListenNotificationScheduler.swift; sourceTree = "<group>"; };
 		FEA8F5D964477DD5F396E4DF /* RemoteImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteImage.swift; sourceTree = "<group>"; };
-		FFDB634067580EB4F15DD6A5 /* ImportCachePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportCachePolicy.swift; sourceTree = "<group>"; };
+		FFDB634067580EB4F15DD6A5 /* ImportSavePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportSavePolicy.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -961,7 +961,7 @@
 			children = (
 				EE9C293AD6BB0D2D32F376EE /* BaiduPanImportClient.swift */,
 				2668B810A5F3FE402E8E5BB9 /* GoogleDriveImportClient.swift */,
-				FFDB634067580EB4F15DD6A5 /* ImportCachePolicy.swift */,
+				FFDB634067580EB4F15DD6A5 /* ImportSavePolicy.swift */,
 				48F551EBE06976E25F00ECFD /* ImportIngestService.swift */,
 				BA84F0925307CFAAF8DAEA7B /* ImportNetworkGate.swift */,
 				609838468E137FB22CF6746E /* ImportSourceStore.swift */,
@@ -1453,7 +1453,7 @@
 				457094B3E5BDFF67E7668E49 /* HLSMasterPlaylist.swift in Sources */,
 				023E8697F41B6AC030DCE1BE /* HomeFeedStore.swift in Sources */,
 				DB52FF902A6B1FEB4273674A /* HomeView.swift in Sources */,
-				0EC52FBC42298C42A2138781 /* ImportCachePolicy.swift in Sources */,
+				0EC52FBC42298C42A2138781 /* ImportSavePolicy.swift in Sources */,
 				351D02998C3E3D2684F19C3B /* ImportHubView.swift in Sources */,
 				3E3332895552847B670EE85B /* ImportIngestService.swift in Sources */,
 				8FA9333BDD031475276E81C0 /* ImportNetworkGate.swift in Sources */,
@@ -1609,7 +1609,7 @@
 				61174809B8488595EBC4C135 /* HLSMasterPlaylist.swift in Sources */,
 				5868BDEF5E409CE44B910293 /* HomeFeedStore.swift in Sources */,
 				E6C1694D0E07F9369B1A75F2 /* HomeView.swift in Sources */,
-				45D55E7774DFA04A8F8A90B9 /* ImportCachePolicy.swift in Sources */,
+				45D55E7774DFA04A8F8A90B9 /* ImportSavePolicy.swift in Sources */,
 				A8E8EFFFCC953B00213E72BE /* ImportHubView.swift in Sources */,
 				4D3EF66D6EFCB14AD1817CE3 /* ImportIngestService.swift in Sources */,
 				098E0208FEC7ECF19364823B /* ImportNetworkGate.swift in Sources */,

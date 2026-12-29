@@ -72,6 +72,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_ytlite-import._tcp</string>
+		<string>_mixtube-save._tcp</string>
 		<string>_mixtube-cache._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>

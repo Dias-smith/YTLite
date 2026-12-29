@@ -22,7 +22,7 @@ final class ImportIngestService {
         titleHint: String? = nil,
         artistHint: String? = nil,
         remoteURI: String? = nil,
-        cacheEligible: Bool = false
+        saveEligible: Bool = false
     ) async throws -> Result {
         let trackId = LocalTrackID.make()
         let (rel, hash, _) = try LocalMediaStore.shared.ingestCopy(from: url, trackId: trackId)
@@ -36,7 +36,7 @@ final class ImportIngestService {
             titleHint: titleHint ?? url.deletingPathExtension().lastPathComponent,
             artistHint: artistHint,
             remoteURI: remoteURI,
-            cacheEligible: cacheEligible
+            saveEligible: saveEligible
         )
     }
 
@@ -47,7 +47,7 @@ final class ImportIngestService {
         sourceKind: ImportSourceKind,
         store: LibraryStore,
         remoteURI: String? = nil,
-        cacheEligible: Bool = false
+        saveEligible: Bool = false
     ) async throws -> Result {
         let trackId = LocalTrackID.make()
         let (rel, hash, _) = try LocalMediaStore.shared.ingestData(
@@ -66,7 +66,7 @@ final class ImportIngestService {
             titleHint: title.isEmpty ? fileName : title,
             artistHint: nil,
             remoteURI: remoteURI,
-            cacheEligible: cacheEligible
+            saveEligible: saveEligible
         )
     }
 
@@ -109,7 +109,7 @@ final class ImportIngestService {
         try? attachCover(trackId: trackId, jpeg: jpeg, store: store, overwrite: true)
     }
 
-    /// Re-cache into an existing imported track (same trackId), e.g. WebDAV auto-cache refresh.
+    /// Re-save into an existing imported track (same trackId), e.g. WebDAV auto-save refresh.
     func replaceAudio(
         trackId: String,
         from url: URL,
@@ -153,7 +153,7 @@ final class ImportIngestService {
         titleHint: String,
         artistHint: String?,
         remoteURI: String?,
-        cacheEligible: Bool
+        saveEligible: Bool
     ) async throws -> Result {
         if let existing = store.importedTrack(contentHash: contentHash) {
             LocalMediaStore.shared.remove(trackId: trackId)
@@ -190,7 +190,7 @@ final class ImportIngestService {
             localRelativePath: relativePath,
             contentHash: contentHash,
             remoteURI: remoteURI,
-            cacheEligible: cacheEligible,
+            saveEligible: saveEligible,
             durationSeconds: duration
         )
         if let artworkToken {
@@ -198,7 +198,7 @@ final class ImportIngestService {
             store.saveLocalOnly()
         }
         store.ensureImportedPlaylistEntry(trackId: trackId)
-        store.trimImportCacheIfNeeded()
+        store.trimImportSaveIfNeeded()
         let displayItem = VideoItem(
             videoId: item.videoId,
             title: item.title,

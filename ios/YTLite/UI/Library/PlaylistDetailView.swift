@@ -20,15 +20,15 @@ struct PlaylistDetailView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var orderedTrackIds: [String] = []
 
-    /// Cached snapshot — rebuilt only on appear / library epochs / sort / reorder.
-    @State private var cachedTracks: [PlaylistDetailTrack] = []
+    /// Saved snapshot — rebuilt only on appear / library epochs / sort / reorder.
+    @State private var savedTracks: [PlaylistDetailTrack] = []
     @State private var tracksVersion = 0
     @State private var coverURLs: [URL] = []
     @State private var totalDurationSeconds = 0
     @State private var trackCount = 0
-    @State private var cachedPlaylistId = ""
-    @State private var cachedName = ""
-    @State private var cachedSystemType: String?
+    @State private var savedPlaylistId = ""
+    @State private var savedName = ""
+    @State private var savedSystemType: String?
     @State private var isSelectionMode = false
     @State private var selectedIds: Set<String> = []
     @State private var showBatchPlaylistPicker = false
@@ -49,9 +49,9 @@ struct PlaylistDetailView: View {
         _sort = State(initialValue: PlaylistTrackSort.stored(for: playlist.playlistId))
     }
 
-    private var canEdit: Bool { cachedSystemType == nil }
+    private var canEdit: Bool { savedSystemType == nil }
     /// Handles appear after a long press, and go away when the drag ends or the user taps done.
-    private var canReorder: Bool { isReorderArmed && !isSelectionMode && cachedTracks.count > 1 }
+    private var canReorder: Bool { isReorderArmed && !isSelectionMode && savedTracks.count > 1 }
 
     var body: some View {
         GeometryReader { geo in
@@ -64,12 +64,12 @@ struct PlaylistDetailView: View {
                     expanded: expanded,
                     width: geo.size.width,
                     coverURLs: coverURLs,
-                    systemType: cachedSystemType,
+                    systemType: savedSystemType,
                     title: displayTitle,
                     stats: statsText,
                     canEdit: canEdit,
                     showPause: showsPause,
-                    playDisabled: cachedTracks.isEmpty && !playlistPlaybackActive,
+                    playDisabled: savedTracks.isEmpty && !playlistPlaybackActive,
                     onCover: { showPhotoPicker = true },
                     onRename: presentRename,
                     onPlay: playOrToggle,
@@ -81,7 +81,7 @@ struct PlaylistDetailView: View {
         }
         .background(YTLiteColor.background)
         .background {
-            PlaylistPauseWatcher(playlistId: cachedPlaylistId) { active, pause, videoId in
+            PlaylistPauseWatcher(playlistId: savedPlaylistId) { active, pause, videoId in
                 if playlistPlaybackActive != active { playlistPlaybackActive = active }
                 if showsPause != pause { showsPause = pause }
                 if playingVideoId != videoId { playingVideoId = videoId }
@@ -128,7 +128,7 @@ struct PlaylistDetailView: View {
                     .listRowSeparator(.hidden)
             }
 
-            if cachedTracks.isEmpty {
+            if savedTracks.isEmpty {
                 Section {
                     Text(L("library.empty_playlist"))
                         .font(YTLiteType.body)
@@ -141,7 +141,7 @@ struct PlaylistDetailView: View {
             } else {
                 Section {
                     // `tracksVersion` + row Equatable keep List cells stable across playback publishes.
-                    ForEach(cachedTracks) { row in
+                    ForEach(savedTracks) { row in
                         PlaylistDetailTrackRow(
                             row: row,
                             isSelectionMode: isSelectionMode,
@@ -151,7 +151,7 @@ struct PlaylistDetailView: View {
                             onPlay: {
                                 if isSelectionMode {
                                     toggleSelection(row.trackId)
-                                } else if let index = cachedTracks.firstIndex(where: { $0.trackId == row.trackId }) {
+                                } else if let index = savedTracks.firstIndex(where: { $0.trackId == row.trackId }) {
                                     play(at: index)
                                     playerPresentation.present()
                                 }
@@ -159,7 +159,7 @@ struct PlaylistDetailView: View {
                             onMore: {
                                 trackActions.present(
                                     item: row.item,
-                                    playlistId: cachedPlaylistId,
+                                    playlistId: savedPlaylistId,
                                     canRemoveFromPlaylist: true,
                                     canDeleteFromLibrary: true
                                 )
@@ -323,7 +323,7 @@ struct PlaylistDetailView: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 selectionIconButton("checklist") {
-                    selectedIds = Set(cachedTracks.map(\.trackId))
+                    selectedIds = Set(savedTracks.map(\.trackId))
                 }
                 selectionIconButton("checklist.unchecked", disabled: selectedIds.isEmpty) {
                     selectedIds.removeAll()
@@ -340,7 +340,7 @@ struct PlaylistDetailView: View {
                 selectionIconButton("arrow.down.circle", disabled: selectedIds.isEmpty) {
                     downloadSelected()
                 }
-                .accessibilityLabel(L("mac.cache.download"))
+                .accessibilityLabel(L("mac.save.download"))
                 #endif
                 selectionIconButton("trash", disabled: selectedIds.isEmpty) {
                     showDeleteConfirm = true
@@ -370,13 +370,13 @@ struct PlaylistDetailView: View {
                             .foregroundStyle(YTLiteColor.accent)
                     }
                     .buttonStyle(.plain)
-                } else if cachedTracks.count > 1 {
+                } else if savedTracks.count > 1 {
                     selectionIconButton("line.3.horizontal") {
                         isReorderArmed = true
                     }
                     .accessibilityLabel(L("library.reorder_songs"))
                 }
-                if !cachedTracks.isEmpty {
+                if !savedTracks.isEmpty {
                     selectionIconButton("checkmark.circle") {
                         enterSelectionMode()
                     }
@@ -403,7 +403,7 @@ struct PlaylistDetailView: View {
 
     private var batchTargetPlaylists: [LibraryPlaylist] {
         (store?.allPlaylists() ?? []).filter { playlist in
-            playlist.playlistId != cachedPlaylistId
+            playlist.playlistId != savedPlaylistId
                 && (playlist.systemType == nil || playlist.systemType == SystemPlaylistType.favorites)
         }
     }
@@ -437,7 +437,7 @@ struct PlaylistDetailView: View {
 
     #if targetEnvironment(macCatalyst)
     private func downloadSelected() {
-        let items = cachedTracks
+        let items = savedTracks
             .filter { selectedIds.contains($0.trackId) }
             .map(\.item)
         guard !items.isEmpty else { return }
@@ -446,7 +446,7 @@ struct PlaylistDetailView: View {
     #endif
 
     private func playSelectedNext() {
-        let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
+        let items = savedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
         guard !items.isEmpty else { return }
         playbackCatalog.insertNext(items)
         trackActions.showToastAfterSheet(L("toast.playing_next"))
@@ -454,7 +454,7 @@ struct PlaylistDetailView: View {
     }
 
     private func addSelectedToQueue() {
-        let items = cachedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
+        let items = savedTracks.filter { selectedIds.contains($0.trackId) }.map(\.item)
         guard !items.isEmpty else { return }
         playbackCatalog.appendToQueue(items)
         trackActions.showToastAfterSheet(L("toast.added_to_queue"))
@@ -463,7 +463,7 @@ struct PlaylistDetailView: View {
 
     private func addSelected(to playlist: LibraryPlaylist) {
         guard let store else { return }
-        let chosen = cachedTracks.filter { selectedIds.contains($0.trackId) }
+        let chosen = savedTracks.filter { selectedIds.contains($0.trackId) }
         for row in chosen {
             store.add(item: row.item, to: playlist, persist: false)
         }
@@ -474,7 +474,7 @@ struct PlaylistDetailView: View {
     }
 
     private func removeSelectedFromPlaylist() {
-        guard let store, let playlist = store.playlist(id: cachedPlaylistId) else { return }
+        guard let store, let playlist = store.playlist(id: savedPlaylistId) else { return }
         for id in selectedIds {
             store.remove(trackId: id, from: playlist)
         }
@@ -496,10 +496,10 @@ struct PlaylistDetailView: View {
     }
 
     private var displayTitle: String {
-        switch cachedSystemType {
+        switch savedSystemType {
         case SystemPlaylistType.favorites: return L("library.liked")
         case SystemPlaylistType.watchLater: return L("library.watch_later")
-        default: return cachedName
+        default: return savedName
         }
     }
 
@@ -512,7 +512,7 @@ struct PlaylistDetailView: View {
     }
 
     private var coverKind: PlaylistActionContext.CoverKind {
-        switch cachedSystemType {
+        switch savedSystemType {
         case SystemPlaylistType.favorites: return .liked
         case SystemPlaylistType.watchLater: return .watchLater
         default: return .custom
@@ -522,9 +522,9 @@ struct PlaylistDetailView: View {
     /// Rebuild track snapshot once — batch metadata, no per-row SwiftData hits.
     private func reloadTracks(resetOrder: Bool) {
         let playlistModel = store?.playlist(id: playlist.playlistId) ?? playlist
-        cachedPlaylistId = playlistModel.playlistId
-        cachedName = playlistModel.name
-        cachedSystemType = playlistModel.systemType
+        savedPlaylistId = playlistModel.playlistId
+        savedName = playlistModel.name
+        savedSystemType = playlistModel.systemType
 
         let metaById: [String: UserTrackMetadata] = {
             guard let store else { return [:] }
@@ -565,14 +565,14 @@ struct PlaylistDetailView: View {
         }
 
         let displayed = sortedTracks(from: rows)
-        if displayed.map(\.trackId) != cachedTracks.map(\.trackId)
-            || displayed.map(\.item.title) != cachedTracks.map(\.item.title)
-            || displayed.map(\.item.channelName) != cachedTracks.map(\.item.channelName)
-            || displayed.map(\.item.thumbnailURL) != cachedTracks.map(\.item.thumbnailURL)
+        if displayed.map(\.trackId) != savedTracks.map(\.trackId)
+            || displayed.map(\.item.title) != savedTracks.map(\.item.title)
+            || displayed.map(\.item.channelName) != savedTracks.map(\.item.channelName)
+            || displayed.map(\.item.thumbnailURL) != savedTracks.map(\.item.thumbnailURL)
         {
             tracksVersion &+= 1
         }
-        cachedTracks = displayed
+        savedTracks = displayed
     }
 
     private func sortedTracks(from rows: [PlaylistDetailTrack]) -> [PlaylistDetailTrack] {
@@ -597,7 +597,7 @@ struct PlaylistDetailView: View {
 
     private func moveTracks(from source: IndexSet, to destination: Int) {
         guard canReorder else { return }
-        var ids = cachedTracks.map(\.trackId)
+        var ids = savedTracks.map(\.trackId)
         ids.move(fromOffsets: source, toOffset: destination)
         orderedTrackIds = ids
         // A drag is an explicit order, so later sorts don't put the songs back.
@@ -607,8 +607,8 @@ struct PlaylistDetailView: View {
         }
         let live = store?.playlist(id: playlist.playlistId) ?? playlist
         store?.reorderPlaylistTracks(live, orderedTrackIds: ids)
-        let byId = Dictionary(uniqueKeysWithValues: cachedTracks.map { ($0.trackId, $0) })
-        cachedTracks = ids.compactMap { byId[$0] }
+        let byId = Dictionary(uniqueKeysWithValues: savedTracks.map { ($0.trackId, $0) })
+        savedTracks = ids.compactMap { byId[$0] }
         onChange()
     }
 
@@ -621,12 +621,12 @@ struct PlaylistDetailView: View {
     }
 
     private func play(at index: Int) {
-        let items = cachedTracks.map(\.item)
+        let items = savedTracks.map(\.item)
         guard !items.isEmpty else { return }
         playbackCatalog.play(
             items: items,
             startAt: index,
-            sourcePlaylistId: cachedPlaylistId
+            sourcePlaylistId: savedPlaylistId
         )
     }
 
@@ -702,7 +702,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             Button(action: onPlay) {
                 HStack(spacing: 12) {
                     VideoThumbnail(
-                        url: PlaybackCachedCover.resolvedThumbnail(
+                        url: PlaybackSavedCover.resolvedThumbnail(
                             videoId: row.trackId,
                             remote: row.item.thumbnailURL
                         ),
@@ -733,7 +733,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
             if !isReordering {
                 #if targetEnvironment(macCatalyst)
                 if isSelectionMode {
-                    MacSongCacheButton(
+                    MacSongSaveButton(
                         videoId: row.trackId,
                         thumbnailURL: row.item.thumbnailURL,
                         isLive: row.item.isLive
@@ -752,7 +752,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
     }
 
     private var trackMenu: some View {
-        MacSongCacheSlot(
+        MacSongSaveSlot(
             videoId: row.trackId,
             thumbnailURL: row.item.thumbnailURL,
             isLive: row.item.isLive

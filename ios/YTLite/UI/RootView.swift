@@ -54,7 +54,7 @@ struct RootView: View {
                             ImportTabView()
                         case .sendToIPhone:
                             #if targetEnvironment(macCatalyst)
-                            MacCacheSendSheet(showsCloseButton: false)
+                            MacSaveSendSheet(showsCloseButton: false)
                             #else
                             ImportTabView()
                             #endif
@@ -117,7 +117,7 @@ struct RootView: View {
             }
             .onChange(of: auth.hasResolvedSession) { _, resolved in
                 guard resolved, let libraryStore else { return }
-                youModel.restoreCacheIfNeeded(userId: auth.userId)
+                youModel.restoreSaveIfNeeded(userId: auth.userId)
                 ColdStartVipOffer.shared.updateLibrary(
                     count: libraryStore.savedLibrarySongCount(),
                     sessionResolved: true,
@@ -126,7 +126,7 @@ struct RootView: View {
             }
             .onChange(of: auth.session?.user.id) { previous, next in
                 appModel.syncAuth(auth)
-                youModel.restoreCacheIfNeeded(userId: auth.userId)
+                youModel.restoreSaveIfNeeded(userId: auth.userId)
                 guard let libraryStore else { return }
 
                 Task {
@@ -240,7 +240,7 @@ struct RootView: View {
         // Must wrap TrackActionHost so AppChrome itself (not only its children) receives it.
         .environmentObject(playerPresentation)
         .onAppear {
-            youModel.restoreCacheIfNeeded(userId: auth.userId)
+            youModel.restoreSaveIfNeeded(userId: auth.userId)
         }
     }
 
@@ -352,13 +352,13 @@ final class PlaybackCatalog {
     #if targetEnvironment(macCatalyst)
     func downloadToMac(items: [VideoItem], libraryStore: LibraryStore?) {
         guard let controller else { return }
-        MacSongCacheDownloads.start(items: items, libraryStore: libraryStore, playback: controller)
+        MacSongSaveDownloads.start(items: items, libraryStore: libraryStore, playback: controller)
     }
 
     func downloadToMac(videoId: String, thumbnailURL: URL?, libraryStore: LibraryStore?) {
         guard let controller else { return }
         let isCurrent = controller.nowPlaying?.videoId == videoId
-        MacSongCacheDownloads.start(
+        MacSongSaveDownloads.start(
             videoId: videoId,
             thumbnailURL: thumbnailURL,
             libraryStore: libraryStore,

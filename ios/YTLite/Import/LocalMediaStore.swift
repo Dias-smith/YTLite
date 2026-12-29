@@ -137,7 +137,7 @@ enum ImportCoverStorage {
         guard !trackId.isEmpty else { return nil }
         let url = fileURL(trackId: trackId)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return cacheBustedFileURL(url)
+        return saveBustedFileURL(url)
     }
 
     /// Resolve a stored thumbnail field (token / legacy file URL / http) plus on-disk import cover.
@@ -155,10 +155,10 @@ enum ImportCoverStorage {
         if stored.hasPrefix("file://"), let url = URL(string: stored),
            FileManager.default.fileExists(atPath: url.path)
         {
-            return cacheBustedFileURL(url)
+            return saveBustedFileURL(url)
         }
         if stored.hasPrefix("/"), FileManager.default.fileExists(atPath: stored) {
-            return cacheBustedFileURL(URL(fileURLWithPath: stored))
+            return saveBustedFileURL(URL(fileURLWithPath: stored))
         }
         return nil
     }
@@ -168,7 +168,7 @@ enum ImportCoverStorage {
         return raw.hasPrefix(tokenPrefix)
     }
 
-    private static func cacheBustedFileURL(_ url: URL) -> URL {
+    private static func saveBustedFileURL(_ url: URL) -> URL {
         let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate)?
             .timeIntervalSince1970 ?? Date().timeIntervalSince1970

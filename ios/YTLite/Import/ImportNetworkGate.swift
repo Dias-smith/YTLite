@@ -2,9 +2,9 @@ import Foundation
 import Network
 
 enum ImportNetworkGate {
-    /// Whether auto-cache downloads are allowed under current Wi‑Fi-only policy.
-    static func allowAutoCacheDownload() async -> Bool {
-        guard ImportCachePolicy.wifiOnlyAutoCache else { return true }
+    /// Whether auto-save downloads are allowed under current Wi‑Fi-only policy.
+    static func allowAutoSaveDownload() async -> Bool {
+        guard ImportSavePolicy.wifiOnlyAutoSave else { return true }
         return await withCheckedContinuation { cont in
             let monitor = NWPathMonitor()
             let lock = NSLock()

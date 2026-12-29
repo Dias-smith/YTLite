@@ -104,7 +104,7 @@ final class ImageStore: @unchecked Sendable {
         }
     }
 
-    /// Bytes for a cover. Local disk and URL cache win; the network is used only when neither has the image.
+    /// Bytes for a cover. Local disk and URL save win; the network is used only when neither has the image.
     func data(for url: URL) async -> Data? {
         if url.isFileURL {
             return await readFile(url: url)
@@ -118,7 +118,7 @@ final class ImageStore: @unchecked Sendable {
                 return image
             }
             // A restored session can still point at an old container path. The cover file itself is keyed by video id.
-            guard let current = Self.currentCachedCoverURL(forStale: url) else { return nil }
+            guard let current = Self.currentSavedCoverURL(forStale: url) else { return nil }
             return await decodeFile(url: current, maxPixelSize: maxPixelSize)
         }
         guard let data = await imageData(for: url) else { return nil }
@@ -126,13 +126,13 @@ final class ImageStore: @unchecked Sendable {
     }
 
     /// A previous install path still names the song. Covers live under the track id.
-    private static func currentCachedCoverURL(forStale url: URL) -> URL? {
+    private static func currentSavedCoverURL(forStale url: URL) -> URL? {
         let parts = url.path.split(separator: "/")
         if let covers = parts.firstIndex(of: "PlaybackCovers"),
            parts.index(after: covers) < parts.endIndex
         {
             let videoId = String(parts[parts.index(after: covers)])
-            if !videoId.isEmpty, let current = PlaybackCachedCover.resolveURL(videoId: videoId) {
+            if !videoId.isEmpty, let current = PlaybackSavedCover.resolveURL(videoId: videoId) {
                 return current
             }
         }
@@ -147,7 +147,7 @@ final class ImageStore: @unchecked Sendable {
         return nil
     }
 
-    /// Disk, then URL cache, then one shared download. A cached cover never goes to the network.
+    /// Disk, then URL save, then one shared download. A saved cover never goes to the network.
     private func imageData(for url: URL) async -> Data? {
         if let local = await localData(for: url) {
             return local
@@ -159,7 +159,7 @@ final class ImageStore: @unchecked Sendable {
         }
         var loaded: Data?
         defer { finishRaw(key: key, data: loaded) }
-        // Another caller may have filled the cache while this one waited to lead.
+        // Another caller may have filled the save while this one waited to lead.
         if let local = await localData(for: url) {
             loaded = local
             return local
@@ -175,18 +175,18 @@ final class ImageStore: @unchecked Sendable {
         if let disk = await readDisk(url: url) {
             return disk
         }
-        guard let cached = urlCacheData(for: url) else { return nil }
-        saveToDisk(data: cached, url: url)
-        return cached
+        guard let saved = urlSaveData(for: url) else { return nil }
+        saveToDisk(data: saved, url: url)
+        return saved
     }
 
-    /// Cached responses are used as-is. An expired entry still counts, so the cover is not revalidated.
-    private func urlCacheData(for url: URL) -> Data? {
+    /// Saved responses are used as-is. An expired entry still counts, so the cover is not revalidated.
+    private func urlSaveData(for url: URL) -> Data? {
         let request = imageRequest(url: url)
-        let caches = [session.configuration.urlCache, URLCache.shared]
-        for cache in caches {
-            guard let cached = cache?.cachedResponse(for: request), !cached.data.isEmpty else { continue }
-            return cached.data
+        let saves = [session.configuration.urlCache, URLCache.shared]
+        for save in saves {
+            guard let saved = save?.cachedResponse(for: request), !saved.data.isEmpty else { continue }
+            return saved.data
         }
         return nil
     }
@@ -331,7 +331,7 @@ final class ImageStore: @unchecked Sendable {
     }
 
     private func decodeFile(url: URL, maxPixelSize: Int?) async -> UIImage? {
-        // Strip cache-busting fragments (`#v=…`) so FileManager reads the real path.
+        // Strip save-busting fragments (`#v=…`) so FileManager reads the real path.
         let fileURL = URL(fileURLWithPath: url.path)
         return await withCheckedContinuation { cont in
             ioQueue.async {
@@ -373,7 +373,7 @@ final class ImageStore: @unchecked Sendable {
         for px in variants {
             memory.removeObject(forKey: storeKey(url: url, maxPixelSize: px) as NSString)
         }
-        // Also clear keys that only differ by cache-busting fragment.
+        // Also clear keys that only differ by save-busting fragment.
         if let stripped = url.absoluteString.split(separator: "#").first.map(String.init),
            stripped != url.absoluteString,
            let base = URL(string: stripped)
@@ -504,7 +504,7 @@ extension ImageStore {
         if let hit = memoryHit(url, maxPixelSize: maxPixelSize) {
             return hit
         }
-        // Feed / list cells often cache under a different pixel budget.
+        // Feed / list cells often save under a different pixel budget.
         let candidates: [Int?] = [
             maxPixelSize,
             nil,
@@ -522,11 +522,11 @@ extension ImageStore {
         if url.isFileURL {
             let path = URL(fileURLWithPath: url.path)
             data = (try? Data(contentsOf: path)).flatMap { $0.isEmpty ? nil : $0 }
-                ?? Self.currentCachedCoverURL(forStale: url).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0.path)) }
+                ?? Self.currentSavedCoverURL(forStale: url).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0.path)) }
         } else {
             let file = diskFile(for: url)
             data = (try? Data(contentsOf: file)).flatMap { $0.isEmpty ? nil : $0 }
-                ?? urlCacheData(for: url)
+                ?? urlSaveData(for: url)
         }
         guard let data,
               let image = Self.decodeImage(data: data, maxPixelSize: maxPixelSize)

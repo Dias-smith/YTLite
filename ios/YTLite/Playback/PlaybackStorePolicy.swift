@@ -9,7 +9,7 @@ enum PlaybackStorePolicy {
     static func isStorableDuration(seconds: Double?) -> Bool {
         guard let seconds, seconds.isFinite, seconds > 0 else { return true }
         #if targetEnvironment(macCatalyst)
-        let limit = Double(MacPlaybackCacheStore.maxMinutes * 60)
+        let limit = Double(MacPlaybackSaveStore.maxMinutes * 60)
         #else
         let limit = Double(maxStorableDurationSeconds)
         #endif
@@ -35,22 +35,22 @@ enum PlaybackStorePolicy {
         return "bin"
     }
 
-    /// iPhone stream files are an online replay cache. Mac stores streams when its own switch is on.
-    static var isMediaCachePolicyEnabled: Bool {
+    /// iPhone stream files are an online replay save. Mac stores streams when its own switch is on.
+    static var isMediaSavePolicyEnabled: Bool {
         #if targetEnvironment(macCatalyst)
-        return MacPlaybackCacheStore.isEnabled
+        return MacPlaybackSaveStore.isEnabled
         #else
         return false
         #endif
     }
 
-    /// Mac may play a stored file while offline. iPhone online cache is gated separately.
+    /// Mac may play a stored file while offline. iPhone online save is gated separately.
     static var allowsDirectKickoffPlayback: Bool {
-        isMediaCachePolicyEnabled
+        isMediaSavePolicyEnabled
     }
 
     /// iPhone and iPad keep a replay copy after the song has been heard far enough.
-    static var isPhoneOnlineCacheEnabled: Bool {
+    static var isPhoneOnlineSaveEnabled: Bool {
         #if targetEnvironment(macCatalyst)
         return false
         #else
@@ -59,10 +59,10 @@ enum PlaybackStorePolicy {
     }
 
     /// History songs keep a phone replay copy only while they are among the newest plays.
-    static let phoneOnlineCacheHistoryKeepCount = 50
+    static let phoneOnlineSaveHistoryKeepCount = 50
 
-    /// Start the phone replay cache at 10 seconds, or once progress is past 10%.
-    static func phoneOnlineCacheThresholdMet(position: Double, duration: Double?) -> Bool {
+    /// Start the phone replay save at 10 seconds, or once progress is past 10%.
+    static func phoneOnlineSaveThresholdMet(position: Double, duration: Double?) -> Bool {
         guard position.isFinite, position >= 0 else { return false }
         if position >= 10 { return true }
         guard let duration, duration.isFinite, duration > 0 else { return false }
@@ -70,7 +70,7 @@ enum PlaybackStorePolicy {
     }
 }
 
-/// Current network path. Phone replay-cache files are readable only while this is connected.
+/// Current network path. Phone replay-save files are readable only while this is connected.
 enum PlaybackNetworkReachability {
     static let pathDidChangeNotification = Notification.Name("ytlite.playback.networkPathDidChange")
 
@@ -93,7 +93,7 @@ enum PlaybackNetworkReachability {
         return snapshot().connected
     }
 
-    /// Last known path. False until the monitor has reported, so a cache file is not opened early.
+    /// Last known path. False until the monitor has reported, so a save file is not opened early.
     static func isConnectedNow() -> Bool {
         startIfNeeded()
         let snap = snapshot()
@@ -132,10 +132,10 @@ enum PlaybackNetworkReachability {
     }
 }
 
-/// Phone replay-cache membership. Rows read this set; download progress is not published.
+/// Phone replay-save membership. Rows read this set; download progress is not published.
 @MainActor
-final class PhoneOnlineCacheIndex: ObservableObject {
-    static let shared = PhoneOnlineCacheIndex()
+final class PhoneOnlineSaveIndex: ObservableObject {
+    static let shared = PhoneOnlineSaveIndex()
     @Published private(set) var videoIds: Set<String> = []
 
     func replace(_ ids: Set<String>) {
@@ -152,7 +152,7 @@ final class PhoneOnlineCacheIndex: ObservableObject {
 #if targetEnvironment(macCatalyst)
 /// One song's download ring. Other songs' progress does not publish this object.
 @MainActor
-final class MacCacheSongState: ObservableObject {
+final class MacSaveSongState: ObservableObject {
     @Published private(set) var fraction: Double?
     @Published private(set) var saved = false
     @Published private(set) var queued = false
@@ -168,16 +168,16 @@ final class MacCacheSongState: ObservableObject {
 
 /// Finished playback files, plus in-flight download fractions for the song-card control.
 @MainActor
-final class MacCachedMediaIndex: ObservableObject {
-    static let shared = MacCachedMediaIndex()
+final class MacSavedMediaIndex: ObservableObject {
+    static let shared = MacSavedMediaIndex()
 
     @Published private(set) var videoIds: Set<String> = []
     /// 0...0.99 while a file is downloading. Readable by the phone-sync board. Not published.
     private(set) var fractions: [String: Double] = [:]
     /// Songs whose byte progress has been still for `stallAfter`.
     private var stalledVideoIds: Set<String> = []
-    private var songStates: [String: MacCacheSongState] = [:]
-    private static let idleSong = MacCacheSongState()
+    private var songStates: [String: MacSaveSongState] = [:]
+    private static let idleSong = MacSaveSongState()
     private var stallWatch: Task<Void, Never>?
     /// Bumped when a download starts or the user cancels, so a stale task cannot clear the next one.
     private var downloadGeneration: [String: UInt] = [:]
@@ -187,10 +187,10 @@ final class MacCachedMediaIndex: ObservableObject {
     /// No byte progress for this long means the ring can be tapped to cancel.
     static let stallAfter: TimeInterval = 8
 
-    func songState(videoId: String) -> MacCacheSongState {
+    func songState(videoId: String) -> MacSaveSongState {
         if videoId.isEmpty { return Self.idleSong }
         if let existing = songStates[videoId] { return existing }
-        let state = MacCacheSongState()
+        let state = MacSaveSongState()
         songStates[videoId] = state
         publishSong(videoId)
         return state
@@ -361,7 +361,7 @@ struct MacPlaybackStreamSource: Sendable {
 
 /// Starts a manual playback-file download for one song and refreshes the card indicator.
 @MainActor
-enum MacSongCacheDownloads {
+enum MacSongSaveDownloads {
     static func start(
         items: [VideoItem],
         libraryStore: LibraryStore?,
@@ -413,7 +413,7 @@ enum MacSongCacheDownloads {
         thumbnailURL: URL?,
         libraryStore: LibraryStore?
     ) {
-        guard PlaybackStorePolicy.isMediaCachePolicyEnabled else { return }
+        guard PlaybackStorePolicy.isMediaSavePolicyEnabled else { return }
         guard PlaybackStorePolicy.isStorableDuration(seconds: Double(playback.durationSeconds)) else { return }
         guard let format = savedFormat(in: playback.formats) else { return }
         let source = MacPlaybackStreamSource(
@@ -443,7 +443,7 @@ enum MacSongCacheDownloads {
         trustPlayingSource: Bool = false
     ) {
         guard !videoId.isEmpty, !LocalTrackID.isLocal(videoId) else { return }
-        let index = MacCachedMediaIndex.shared
+        let index = MacSavedMediaIndex.shared
         guard !index.videoIds.contains(videoId), index.fractions[videoId] == nil, !pending.contains(videoId) else { return }
         cancelled.remove(videoId)
         pending.insert(videoId)
@@ -475,11 +475,11 @@ enum MacSongCacheDownloads {
             active += 1
             Task { @MainActor in
                 pending.remove(job.videoId)
-                MacCachedMediaIndex.shared.releaseHold(videoId: job.videoId)
+                MacSavedMediaIndex.shared.releaseHold(videoId: job.videoId)
                 if cancelled.remove(job.videoId) != nil {
-                    MacCachedMediaIndex.shared.clearFraction(videoId: job.videoId, generation: job.generation)
-                } else if MacCachedMediaIndex.shared.owns(videoId: job.videoId, generation: job.generation),
-                          !MacCachedMediaIndex.shared.videoIds.contains(job.videoId) {
+                    MacSavedMediaIndex.shared.clearFraction(videoId: job.videoId, generation: job.generation)
+                } else if MacSavedMediaIndex.shared.owns(videoId: job.videoId, generation: job.generation),
+                          !MacSavedMediaIndex.shared.videoIds.contains(job.videoId) {
                     await runDownload(
                         videoId: job.videoId,
                         thumbnailURL: job.thumbnailURL,
@@ -506,7 +506,7 @@ enum MacSongCacheDownloads {
         var saved = false
         var resolved: VideoPlayback?
         for _ in 0..<2 {
-            guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
+            guard MacSavedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
             await PlaybackMediaStore.shared.cancelPersist(videoId: videoId)
             resolved = nil
             do {
@@ -522,7 +522,7 @@ enum MacSongCacheDownloads {
                 } else {
                     let playback = try await StreamResolver.shared.resolvePlayback(videoId: videoId)
                     resolved = playback
-                    guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
+                    guard MacSavedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
                     guard let format = savedFormat(in: playback.formats) else {
                         throw URLError(.unsupportedURL)
                     }
@@ -540,27 +540,27 @@ enum MacSongCacheDownloads {
             }
             if saved { break }
         }
-        let cached = await PlaybackMediaStore.shared.cachedSnapshots()
+        let saved = await PlaybackMediaStore.shared.savedSnapshots()
         let playback = resolved
-        guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
+        guard MacSavedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
         if saved {
             let coverSource = thumbnailURL ?? metadataSource?.thumbnailURL ?? playback?.thumbnailURL
             await PlaybackMediaStore.shared.allowCovers(videoIds: [videoId])
-            guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
+            guard MacSavedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
             _ = await PlaybackMediaStore.shared.ensureCover(videoId: videoId, thumbnailURL: coverSource)
-            guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
-            MacCachedMediaIndex.shared.includeSaved([videoId])
+            guard MacSavedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
+            MacSavedMediaIndex.shared.includeSaved([videoId])
         } else {
-            MacCachedMediaIndex.shared.clearFraction(videoId: videoId, generation: generation)
+            MacSavedMediaIndex.shared.clearFraction(videoId: videoId, generation: generation)
         }
-        guard MacCachedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
+        guard MacSavedMediaIndex.shared.owns(videoId: videoId, generation: generation) else { return }
         if saved, let metadataSource, let libraryStore {
             _ = libraryStore.upsertTrack(
                 from: VideoItem(
                     videoId: videoId,
                     title: metadataSource.title,
                     channelName: metadataSource.channelName,
-                    thumbnailURL: PlaybackCachedCover.resolveURL(videoId: videoId)
+                    thumbnailURL: PlaybackSavedCover.resolveURL(videoId: videoId)
                         ?? thumbnailURL
                         ?? metadataSource.thumbnailURL,
                     durationText: DurationFormat.text(seconds: metadataSource.durationSeconds)
@@ -574,7 +574,7 @@ enum MacSongCacheDownloads {
                     videoId: videoId,
                     title: playback.title,
                     channelName: playback.channelName,
-                    thumbnailURL: PlaybackCachedCover.resolveURL(videoId: videoId)
+                    thumbnailURL: PlaybackSavedCover.resolveURL(videoId: videoId)
                         ?? thumbnailURL
                         ?? playback.thumbnailURL,
                     durationText: DurationFormat.text(seconds: playback.durationSeconds)
@@ -584,9 +584,9 @@ enum MacSongCacheDownloads {
             libraryStore.saveLocalOnly()
         }
         if saved {
-            libraryStore?.applyCachedCovers(videoIds: [videoId])
+            libraryStore?.applySavedCovers(videoIds: [videoId])
         }
-        libraryStore?.syncOfflinePlaylist(cached: cached)
+        libraryStore?.syncOfflinePlaylist(saved: saved)
         onSettled?(videoId, saved)
     }
 
@@ -596,19 +596,23 @@ enum MacSongCacheDownloads {
         queue.removeAll { $0.videoId == videoId }
         cancelled.insert(videoId)
         pending.remove(videoId)
-        MacCachedMediaIndex.shared.cancelDownload(videoId: videoId)
+        MacSavedMediaIndex.shared.cancelDownload(videoId: videoId)
         Task { await PlaybackMediaStore.shared.cancelPersist(videoId: videoId) }
     }
 }
 
 /// Mac playback-file switch. On until the user turns it off.
-enum MacPlaybackCacheStore {
-    private static let enabledKey = "mac.playback_media_cache.v1"
-    private static let percentKey = "mac.playback_media_cache.percent.v1"
-    private static let minutesKey = "mac.playback_media_cache.max_minutes.v1"
+enum MacPlaybackSaveStore {
+    private static let enabledKey = "mac.playback_media_save.v1"
+    private static let percentKey = "mac.playback_media_save.percent.v1"
+    private static let minutesKey = "mac.playback_media_save.max_minutes.v1"
+    private static let legacyEnabledKey = "mac.playback_media_cache.v1"
+    private static let legacyPercentKey = "mac.playback_media_cache.percent.v1"
+    private static let legacyMinutesKey = "mac.playback_media_cache.max_minutes.v1"
 
     static var isEnabled: Bool {
         get {
+            migrateDefaultsIfNeeded()
             if UserDefaults.standard.object(forKey: enabledKey) == nil { return true }
             return UserDefaults.standard.bool(forKey: enabledKey)
         }
@@ -617,14 +621,33 @@ enum MacPlaybackCacheStore {
 
     /// Playback progress, 5...100 in steps of 5, before the current song is saved.
     static var startPercent: Int {
-        get { stepped(UserDefaults.standard.object(forKey: percentKey) == nil ? 10 : UserDefaults.standard.integer(forKey: percentKey), 5, 100, 5) }
+        get {
+            migrateDefaultsIfNeeded()
+            return stepped(UserDefaults.standard.object(forKey: percentKey) == nil ? 10 : UserDefaults.standard.integer(forKey: percentKey), 5, 100, 5)
+        }
         set { UserDefaults.standard.set(stepped(newValue, 5, 100, 5), forKey: percentKey) }
     }
 
     /// Videos longer than this are not downloaded automatically. 5...240 in steps of 5.
     static var maxMinutes: Int {
-        get { stepped(UserDefaults.standard.object(forKey: minutesKey) == nil ? 30 : UserDefaults.standard.integer(forKey: minutesKey), 5, 240, 5) }
+        get {
+            migrateDefaultsIfNeeded()
+            return stepped(UserDefaults.standard.object(forKey: minutesKey) == nil ? 30 : UserDefaults.standard.integer(forKey: minutesKey), 5, 240, 5)
+        }
         set { UserDefaults.standard.set(stepped(newValue, 5, 240, 5), forKey: minutesKey) }
+    }
+
+    private static func migrateDefaultsIfNeeded() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: enabledKey) == nil, let legacy = defaults.object(forKey: legacyEnabledKey) {
+            defaults.set(legacy, forKey: enabledKey)
+        }
+        if defaults.object(forKey: percentKey) == nil, let legacy = defaults.object(forKey: legacyPercentKey) {
+            defaults.set(legacy, forKey: percentKey)
+        }
+        if defaults.object(forKey: minutesKey) == nil, let legacy = defaults.object(forKey: legacyMinutesKey) {
+            defaults.set(legacy, forKey: minutesKey)
+        }
     }
 
     private static func stepped(_ value: Int, _ lower: Int, _ upper: Int, _ step: Int) -> Int {

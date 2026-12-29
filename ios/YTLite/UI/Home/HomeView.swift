@@ -602,7 +602,7 @@ final class HomeViewModel: ObservableObject {
     }
 
     /// Disk key for a chip. Charts are stored per country so Hong Kong does not replace Global.
-    func feedCacheId(for categoryId: String) -> String {
+    func feedSaveId(for categoryId: String) -> String {
         if categoryId == "charts" {
             return "charts_\(chartCountryCode)"
         }
@@ -842,7 +842,7 @@ final class HomeViewModel: ObservableObject {
                 continuation = page.continuation
             }
             HomeFeedStore.save(
-                categoryId: feedCacheId(for: requestId),
+                categoryId: feedSaveId(for: requestId),
                 entries: merged,
                 continuation: page.continuation,
                 allFeedUsesSearchPagination: requestId == "all" ? allFeedUsesSearchPagination : false
@@ -1027,7 +1027,7 @@ final class HomeViewModel: ObservableObject {
             } else {
                 errorMessage = nil
                 HomeFeedStore.save(
-                    categoryId: feedCacheId(for: requestId),
+                    categoryId: feedSaveId(for: requestId),
                     entries: page.entries,
                     continuation: page.continuation,
                     allFeedUsesSearchPagination: requestId == "all" ? allFeedUsesSearchPagination : false
@@ -1240,7 +1240,7 @@ final class HomeViewModel: ObservableObject {
     }
 
     private func applyStoredFeed(for categoryId: String) {
-        if let stored = HomeFeedStore.loadFeed(categoryId: feedCacheId(for: categoryId)) {
+        if let stored = HomeFeedStore.loadFeed(categoryId: feedSaveId(for: categoryId)) {
             rawEntries = stored.entries
             continuation = stored.continuation
             allFeedUsesSearchPagination = stored.allFeedUsesSearchPagination
@@ -1686,7 +1686,7 @@ struct HomeView: View {
     }
 
     private func previewEntries(for categoryId: String) -> [HomeFeedEntry] {
-        let raw = HomeFeedStore.loadFeed(categoryId: viewModel.feedCacheId(for: categoryId))?.entries ?? []
+        let raw = HomeFeedStore.loadFeed(categoryId: viewModel.feedSaveId(for: categoryId))?.entries ?? []
         let skipFeedFilter = viewModel.orderedCategories.first { $0.id == categoryId }?.ignoresFeedFilter ?? false
         return raw.compactMap { entry in
             switch entry {
@@ -2169,7 +2169,7 @@ private struct HomeAlbumCard: View {
             .clipShape(RoundedRectangle(cornerRadius: YTLiteLayout.thumbRadius, style: .continuous))
             .task(id: album.browseId) {
                 guard CollectionCountText.label(from: album.songCountText) == nil else { return }
-                guard let count = await AlbumSongCountCache.count(for: album), count > 0 else { return }
+                guard let count = await AlbumSongCountSave.count(for: album), count > 0 else { return }
                 loadedCount = Lf("common.n_songs", count)
             }
 
@@ -2211,7 +2211,7 @@ private struct HomeAlbumCard: View {
 }
 
 /// One album browse per id, shared by every visible album card.
-private enum AlbumSongCountCache {
+private enum AlbumSongCountSave {
     private static let lock = NSLock()
     private static var values: [String: Int] = [:]
     private static var tasks: [String: Task<Int?, Never>] = [:]
@@ -2219,9 +2219,9 @@ private enum AlbumSongCountCache {
     static func count(for album: MusicAlbumRelease) async -> Int? {
         let browseId = album.browseId
         lock.lock()
-        if let cached = values[browseId] {
+        if let saved = values[browseId] {
             lock.unlock()
-            return cached
+            return saved
         }
         if let existing = tasks[browseId] {
             lock.unlock()
@@ -2457,7 +2457,7 @@ struct AlbumTracksView: View {
             }
             .buttonStyle(.plain)
 
-            MacSongCacheSlot(
+            MacSongSaveSlot(
                 videoId: item.videoId,
                 thumbnailURL: item.thumbnailURL,
                 isLive: item.isLive
@@ -2517,7 +2517,7 @@ struct AlbumTracksView: View {
                 }
             }
             await MainActor.run {
-                libraryStore.applyCachedCovers(videoIds: savedIds)
+                libraryStore.applySavedCovers(videoIds: savedIds)
                 trackActions.notifyListsChanged()
             }
         }

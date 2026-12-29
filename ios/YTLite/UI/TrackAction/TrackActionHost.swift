@@ -41,7 +41,7 @@ struct TrackActionHost<Content: View>: View {
             #if !targetEnvironment(macCatalyst)
             .onChange(of: presenter.showActions) { _, showing in
                 if !showing {
-                    MacCacheLinkCenter.shared.openTransferPageIfArmed()
+                    MacSaveLinkCenter.shared.openTransferPageIfArmed()
                 }
             }
             #endif

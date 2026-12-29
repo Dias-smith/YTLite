@@ -252,11 +252,11 @@ final class PlaybackController: ObservableObject {
     private var sleepTimerCancellable: AnyCancellable?
     /// Pre-shuffle queue snapshot (Android `originalOrder`).
     private var originalOrder: [VideoItem]?
-    /// Cached `PersistedQueueItem` maps — position-only session writes skip remapping 1000+ rows.
-    private var cachedPersistedQueueIds: [String] = []
-    private var cachedPersistedItems: [PersistedQueueItem] = []
-    private var cachedPersistedOriginalIds: [String] = []
-    private var cachedPersistedOriginal: [PersistedQueueItem]?
+    /// Saved `PersistedQueueItem` maps — position-only session writes skip remapping 1000+ rows.
+    private var savedPersistedQueueIds: [String] = []
+    private var savedPersistedItems: [PersistedQueueItem] = []
+    private var savedPersistedOriginalIds: [String] = []
+    private var savedPersistedOriginal: [PersistedQueueItem]?
     /// Skips rewriting the queue file when membership and order are unchanged.
     private var lastSnapshotSignature: SessionSnapshotSignature?
     /// Seek target after cold-start restore + resolve.
@@ -340,9 +340,9 @@ final class PlaybackController: ObservableObject {
     private var playbackStoreContext: PlaybackStoreContext?
     /// Set once the current song has passed the save threshold, or is already a local file.
     private var playbackStoreThresholdMet = false
-    /// True while the current item is a phone replay-cache file. That file may play only while online.
-    private var playingFromPhoneOnlineCache = false
-    private var phoneCacheNetworkObserver: NSObjectProtocol?
+    /// True while the current item is a phone replay-save file. That file may play only while online.
+    private var playingFromPhoneOnlineSave = false
+    private var phoneSaveNetworkObserver: NSObjectProtocol?
     /// How many songs in a row failed with `consecutiveAutoSkipError`.
     private var consecutiveAutoSkipFailures = 0
     /// Error kind of the current auto-skip streak. A different kind starts over.
@@ -467,7 +467,7 @@ final class PlaybackController: ObservableObject {
         restoreSession()
         refreshRemoteCommandEnabled()
         installPlaybackSurfaceSync()
-        installPhoneCacheNetworkGuard()
+        installPhoneSaveNetworkGuard()
     }
 
     /// Song or play/pause changes. `@Published` emits in `willSet`, so the push
@@ -1167,7 +1167,7 @@ final class PlaybackController: ObservableObject {
         audioFedFromMuxed = false
         playbackStoreContext = nil
         playbackStoreThresholdMet = false
-        playingFromPhoneOnlineCache = false
+        playingFromPhoneOnlineSave = false
         cancelScheduledNextPrepare()
         AdSceneLifecycle.cancelPlayStartInterstitial()
         AdSceneLifecycle.recordFirstInteraction(source: "play_request")
@@ -1191,7 +1191,7 @@ final class PlaybackController: ObservableObject {
                 if !fromItem.isEmpty { return fromItem }
                 return catalogTrack?.primaryArtistName ?? ""
             }(),
-            thumbnailURL: PlaybackCachedCover.resolvedThumbnail(
+            thumbnailURL: PlaybackSavedCover.resolvedThumbnail(
                 videoId: item.videoId,
                 remote: item.thumbnailURL
             ),
@@ -1215,8 +1215,8 @@ final class PlaybackController: ObservableObject {
         let expectedVideoId = item.videoId
         let preferLiveHLS = item.isLive
         #if !targetEnvironment(macCatalyst)
-        let discardColdCache = coldStartNeedsFreshResolve
-        if discardColdCache {
+        let discardColdSave = coldStartNeedsFreshResolve
+        if discardColdSave {
             coldStartNeedsFreshResolve = false
             coldStartHoldSong = true
             PlaybackPreparer.shared.clear()
@@ -1224,20 +1224,20 @@ final class PlaybackController: ObservableObject {
             PlayProbe.log(
                 "play.resolve.cold",
                 videoId: expectedVideoId,
-                "discardCache=1 pos=\(Int(pendingSeekSeconds))"
+                "discardSave=1 pos=\(Int(pendingSeekSeconds))"
             )
         } else {
             coldStartHoldSong = false
         }
         #else
-        let discardColdCache = false
+        let discardColdSave = false
         #endif
-        let canConsumePrepare = allowPrepareConsume && !preferLiveHLS && !discardColdCache
+        let canConsumePrepare = allowPrepareConsume && !preferLiveHLS && !discardColdSave
         resolveTask?.cancel()
         resolveTask = Task {
-            await PlaybackMediaStore.shared.beginCacheHoldForResolve()
+            await PlaybackMediaStore.shared.beginSaveHoldForResolve()
             defer {
-                Task { await PlaybackMediaStore.shared.endCacheHoldForResolve() }
+                Task { await PlaybackMediaStore.shared.endSaveHoldForResolve() }
             }
             do {
                 PlayProbe.log(
@@ -1248,7 +1248,7 @@ final class PlaybackController: ObservableObject {
                 // Imported music, and a Mac transfer of this same song, play the local file.
                 let playsImportedCatalog = LocalTrackID.isLocal(expectedVideoId)
                     || catalogTrack?.isImportedLocally == true
-                let transferredURL = playsImportedCatalog ? nil : macCachePlaybackURL(videoId: expectedVideoId)
+                let transferredURL = playsImportedCatalog ? nil : macSavePlaybackURL(videoId: expectedVideoId)
                 if playsImportedCatalog || transferredURL != nil {
                     guard generation == resolveGeneration,
                           !Task.isCancelled,
@@ -1276,7 +1276,7 @@ final class PlaybackController: ObservableObject {
                     playingFromPrepare = false
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = true
-                    let importSource = playsImportedCatalog ? "import" : "mac-cache"
+                    let importSource = playsImportedCatalog ? "import" : "mac-save"
                     PlayProbe.log("play.import", videoId: expectedVideoId, "\(importSource) \(importURL.lastPathComponent)")
                     let seekTo = pendingSeekSeconds
                     pendingSeekSeconds = 0
@@ -1352,8 +1352,8 @@ final class PlaybackController: ObservableObject {
                 #endif
                 #if !targetEnvironment(macCatalyst)
                 if !preferLiveHLS,
-                   PlaybackStorePolicy.isPhoneOnlineCacheEnabled,
-                   let localFileURL = await PlaybackMediaStore.shared.phoneOnlineCacheFileURL(videoId: expectedVideoId)
+                   PlaybackStorePolicy.isPhoneOnlineSaveEnabled,
+                   let localFileURL = await PlaybackMediaStore.shared.phoneOnlineSaveFileURL(videoId: expectedVideoId)
                 {
                     guard generation == resolveGeneration,
                           !Task.isCancelled,
@@ -1364,13 +1364,13 @@ final class PlaybackController: ObservableObject {
                         return
                     }
                     guard await PlaybackNetworkReachability.isConnected() else {
-                        stopPhoneOnlineCacheForMissingNetwork(videoId: expectedVideoId)
+                        stopPhoneOnlineSaveForMissingNetwork(videoId: expectedVideoId)
                         return
                     }
-                    await PlaybackMediaStore.shared.touchPhoneOnlineCache(videoId: expectedVideoId)
+                    await PlaybackMediaStore.shared.touchPhoneOnlineSave(videoId: expectedVideoId)
                     lastError = nil
                     playingFromPrepare = false
-                    playingFromPhoneOnlineCache = true
+                    playingFromPhoneOnlineSave = true
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = true
                     PlayProbe.log(
@@ -1466,7 +1466,7 @@ final class PlaybackController: ObservableObject {
                         videoId: playback.videoId
                     ),
                     channelName: playback.channelName.isEmpty ? item.channelName : playback.channelName,
-                    thumbnailURL: PlaybackCachedCover.resolvedThumbnail(
+                    thumbnailURL: PlaybackSavedCover.resolvedThumbnail(
                         videoId: playback.videoId,
                         remote: playback.thumbnailURL ?? item.thumbnailURL
                     ),
@@ -1604,7 +1604,7 @@ final class PlaybackController: ObservableObject {
                 } else {
                     play(url: url, seekTo: resumeAt)
                 }
-                // Playlist songs start the replay cache as soon as playback opens.
+                // Playlist songs start the replay save as soon as playback opens.
                 checkPlaybackStoreThreshold(
                     position: resumeAt ?? 0,
                     duration: playback.durationSeconds > 0 ? Double(playback.durationSeconds) : nil
@@ -2060,8 +2060,8 @@ final class PlaybackController: ObservableObject {
             "play.item",
             "video=\(nowPlaying?.videoId ?? "-") resume=\(resumePlaying) \(handoffItemSummary(avItem))"
         )
-        if playingFromPhoneOnlineCache, !PlaybackNetworkReachability.isConnectedNow() {
-            stopPhoneOnlineCacheForMissingNetwork(videoId: nowPlaying?.videoId)
+        if playingFromPhoneOnlineSave, !PlaybackNetworkReachability.isConnectedNow() {
+            stopPhoneOnlineSaveForMissingNetwork(videoId: nowPlaying?.videoId)
             return
         }
         observePlayerItem(avItem, videoId: nowPlaying?.videoId)
@@ -2468,13 +2468,13 @@ final class PlaybackController: ObservableObject {
     private func isImportedLocalTrack(_ videoId: String) -> Bool {
         if LocalTrackID.isLocal(videoId) { return true }
         if libraryStore?.track(id: videoId)?.isImportedLocally == true { return true }
-        return macCachePlaybackURL(videoId: videoId) != nil
+        return macSavePlaybackURL(videoId: videoId) != nil
     }
 
     /// File received from Mac for this catalog song. The playlist row keeps its original id.
-    private func macCachePlaybackURL(videoId: String) -> URL? {
+    private func macSavePlaybackURL(videoId: String) -> URL? {
         guard !videoId.isEmpty, !LocalTrackID.isLocal(videoId),
-              let transferred = libraryStore?.importedTrack(remoteURI: "mac-cache:\(videoId)")
+              let transferred = libraryStore?.importedTrack(remoteURI: MacSaveLink.uri(for: videoId))
         else { return nil }
         return LocalMediaStore.shared.audioURL(
             trackId: transferred.trackId,
@@ -2529,7 +2529,7 @@ final class PlaybackController: ObservableObject {
         let snapshot = PlaybackPreparer.shared.readySnapshot(videoId: nextId)
         let resolved = snapshot?.playback ?? playback
         #if targetEnvironment(macCatalyst)
-        cachePreparedNextTrack(resolved)
+        savePreparedNextTrack(resolved)
         #endif
         NextTrackPrimer.shared.prime(
             videoId: nextId,
@@ -2578,10 +2578,10 @@ final class PlaybackController: ObservableObject {
 
     #if targetEnvironment(macCatalyst)
     /// Mac keeps the resolved URL alive by writing the file immediately.
-    private func cachePreparedNextTrack(_ playback: VideoPlayback) {
+    private func savePreparedNextTrack(_ playback: VideoPlayback) {
         guard PlaybackStorePolicy.allowsDirectKickoffPlayback else { return }
         let item = nextPrepareQueueItem()
-        MacSongCacheDownloads.startPrepared(
+        MacSongSaveDownloads.startPrepared(
             playback: playback,
             title: item?.title ?? playback.title,
             channelName: item?.channelName ?? playback.channelName,
@@ -2622,7 +2622,7 @@ final class PlaybackController: ObservableObject {
     }
     #endif
 
-    /// Save the song that is playing. Playlist songs start immediately; others wait for the cache threshold.
+    /// Save the song that is playing. Playlist songs start immediately; others wait for the save threshold.
     private func checkPlaybackStoreThreshold(position: Double, duration: Double?) {
         #if targetEnvironment(macCatalyst)
         guard PlaybackStorePolicy.allowsDirectKickoffPlayback,
@@ -2632,21 +2632,21 @@ final class PlaybackController: ObservableObject {
               duration.isFinite,
               duration > 0,
               position.isFinite,
-              position / duration >= Double(MacPlaybackCacheStore.startPercent) / 100,
+              position / duration >= Double(MacPlaybackSaveStore.startPercent) / 100,
               let ctx = playbackStoreContext,
               ctx.videoId == nowPlaying?.videoId,
               PlaybackStorePolicy.isStorableDuration(seconds: duration)
         else { return }
         #else
-        guard PlaybackStorePolicy.isPhoneOnlineCacheEnabled,
+        guard PlaybackStorePolicy.isPhoneOnlineSaveEnabled,
               !playbackStoreThresholdMet,
               !isPlayingHLS,
               let ctx = playbackStoreContext,
               ctx.videoId == nowPlaying?.videoId,
               PlaybackStorePolicy.isStorableDuration(seconds: duration)
         else { return }
-        let playlistSong = libraryStore?.isInPhoneOnlineCachePlaylist(videoId: ctx.videoId) == true
-        guard playlistSong || PlaybackStorePolicy.phoneOnlineCacheThresholdMet(position: position, duration: duration)
+        let playlistSong = libraryStore?.isInPhoneOnlineSavePlaylist(videoId: ctx.videoId) == true
+        guard playlistSong || PlaybackStorePolicy.phoneOnlineSaveThresholdMet(position: position, duration: duration)
         else { return }
         #endif
 
@@ -2674,21 +2674,21 @@ final class PlaybackController: ObservableObject {
                 mimeType: mimeType,
                 thumbnailURL: thumbnailURL
             )
-            let cached = await PlaybackMediaStore.shared.cachedSnapshots()
+            let saved = await PlaybackMediaStore.shared.savedSnapshots()
             await MainActor.run {
-                self.libraryStore?.syncOfflinePlaylist(cached: cached)
+                self.libraryStore?.syncOfflinePlaylist(saved: saved)
                 if saved {
-                    MacCachedMediaIndex.shared.includeSaved([videoId])
+                    MacSavedMediaIndex.shared.includeSaved([videoId])
                 }
-                self.applyCachedCoverToNowPlayingIfNeeded(videoId: videoId)
+                self.applySavedCoverToNowPlayingIfNeeded(videoId: videoId)
             }
             #else
             guard await PlaybackNetworkReachability.isConnected() else {
                 await MainActor.run { self.playbackStoreThresholdMet = false }
                 return
             }
-            await self.libraryStore?.refreshPhoneOnlineCacheRetention()
-            let saved = await PlaybackMediaStore.shared.schedulePhoneOnlineCachePersist(
+            await self.libraryStore?.refreshPhoneOnlineSaveRetention()
+            let saved = await PlaybackMediaStore.shared.schedulePhoneOnlineSavePersist(
                 videoId: videoId,
                 sourceURL: streamURL,
                 itag: itag,
@@ -2697,7 +2697,7 @@ final class PlaybackController: ObservableObject {
             )
             await MainActor.run {
                 if saved {
-                    self.applyCachedCoverToNowPlayingIfNeeded(videoId: videoId)
+                    self.applySavedCoverToNowPlayingIfNeeded(videoId: videoId)
                 } else if self.nowPlaying?.videoId == videoId {
                     self.playbackStoreThresholdMet = false
                 }
@@ -2707,9 +2707,9 @@ final class PlaybackController: ObservableObject {
     }
 
     /// Swap remote artwork for the on-disk cover once the Mac save finishes.
-    private func applyCachedCoverToNowPlayingIfNeeded(videoId: String) {
+    private func applySavedCoverToNowPlayingIfNeeded(videoId: String) {
         guard nowPlaying?.videoId == videoId,
-              let cover = PlaybackCachedCover.resolveURL(videoId: videoId),
+              let cover = PlaybackSavedCover.resolveURL(videoId: videoId),
               let playing = nowPlaying
         else { return }
         if playing.thumbnailURL == cover { return }
@@ -2994,7 +2994,7 @@ final class PlaybackController: ObservableObject {
                     let isTimeout = PlayProbe.isNetworkTimeout(item.error)
                     guard item === self.player?.currentItem else { return }
                     if let videoId {
-                        StreamResolver.shared.dropCachedPlayback(videoId: videoId)
+                        StreamResolver.shared.dropSavedPlayback(videoId: videoId)
                     }
                     if self.playsAudioOnly, self.currentItemUsesAudioLoader {
                         self.handoffProbe(
@@ -3437,39 +3437,39 @@ final class PlaybackController: ObservableObject {
         resumePlayback()
     }
 
-    private func installPhoneCacheNetworkGuard() {
+    private func installPhoneSaveNetworkGuard() {
         #if targetEnvironment(macCatalyst)
         return
         #else
         PlaybackNetworkReachability.prepare()
-        guard phoneCacheNetworkObserver == nil else { return }
-        phoneCacheNetworkObserver = NotificationCenter.default.addObserver(
+        guard phoneSaveNetworkObserver == nil else { return }
+        phoneSaveNetworkObserver = NotificationCenter.default.addObserver(
             forName: PlaybackNetworkReachability.pathDidChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] note in
             let connected = (note.userInfo?["connected"] as? Bool) ?? PlaybackNetworkReachability.isConnectedNow()
             Task { @MainActor in
-                self?.handlePhoneCacheNetworkPath(connected: connected)
+                self?.handlePhoneSaveNetworkPath(connected: connected)
             }
         }
         #endif
     }
 
-    private func handlePhoneCacheNetworkPath(connected: Bool) {
-        guard playingFromPhoneOnlineCache, !connected else { return }
-        stopPhoneOnlineCacheForMissingNetwork(videoId: nowPlaying?.videoId)
+    private func handlePhoneSaveNetworkPath(connected: Bool) {
+        guard playingFromPhoneOnlineSave, !connected else { return }
+        stopPhoneOnlineSaveForMissingNetwork(videoId: nowPlaying?.videoId)
     }
 
-    /// Phone replay-cache files stay on disk, but playback stops until the network is back.
-    private func stopPhoneOnlineCacheForMissingNetwork(videoId: String?) {
+    /// Phone replay-save files stay on disk, but playback stops until the network is back.
+    private func stopPhoneOnlineSaveForMissingNetwork(videoId: String?) {
         resolveTask?.cancel()
         player?.pause()
         isBuffering = false
         isPlaying = false
         let reason = L("player.error.network_required")
         lastError = reason
-        PlayProbe.log("play.fail", videoId: videoId, "phone cache requires network")
+        PlayProbe.log("play.fail", videoId: videoId, "phone save requires network")
         showPlaybackNotice(reason)
         syncPausedState()
         refreshRemoteCommandEnabled()
@@ -3480,8 +3480,8 @@ final class PlaybackController: ObservableObject {
     /// mode, can start as soon as the player has data.
     private func resumePlayback() {
         guard let player else { return }
-        if playingFromPhoneOnlineCache, !PlaybackNetworkReachability.isConnectedNow() {
-            stopPhoneOnlineCacheForMissingNetwork(videoId: nowPlaying?.videoId)
+        if playingFromPhoneOnlineSave, !PlaybackNetworkReachability.isConnectedNow() {
+            stopPhoneOnlineSaveForMissingNetwork(videoId: nowPlaying?.videoId)
             return
         }
         if currentItemUsesAudioLoader {
@@ -4420,7 +4420,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func loadArtworkIfNeeded(for item: NowPlayingItem) {
-        guard let url = PlaybackCachedCover.resolvedThumbnail(
+        guard let url = PlaybackSavedCover.resolvedThumbnail(
             videoId: item.videoId,
             remote: item.thumbnailURL
         ) else {
@@ -4504,7 +4504,7 @@ final class PlaybackController: ObservableObject {
                 if !fromItem.isEmpty { return fromItem }
                 return catalog?.primaryArtistName ?? ""
             }(),
-            thumbnailURL: PlaybackCachedCover.resolvedThumbnail(
+            thumbnailURL: PlaybackSavedCover.resolvedThumbnail(
                 videoId: item.videoId,
                 remote: item.thumbnailURL
             ),
@@ -4605,7 +4605,7 @@ final class PlaybackController: ObservableObject {
                 if !fromItem.isEmpty { return fromItem }
                 return track.primaryArtistName ?? ""
             }()
-            let thumbnail = PlaybackCachedCover.resolvedThumbnail(
+            let thumbnail = PlaybackSavedCover.resolvedThumbnail(
                 videoId: item.videoId,
                 remote: item.thumbnailURL ?? track.asVideoItem.thumbnailURL
             )
@@ -4628,7 +4628,7 @@ final class PlaybackController: ObservableObject {
             guard item.videoId == playing.videoId else { return }
             let title = TrackTitle.preferred(playing.title, item.title, videoId: playing.videoId)
             let channel = playing.channelName.isEmpty ? item.channelName : playing.channelName
-            let thumbnail = PlaybackCachedCover.resolvedThumbnail(
+            let thumbnail = PlaybackSavedCover.resolvedThumbnail(
                 videoId: playing.videoId,
                 remote: playing.thumbnailURL ?? item.thumbnailURL
             )
@@ -4731,10 +4731,10 @@ final class PlaybackController: ObservableObject {
 
     private func writeSessionSnapshot() {
         guard nowPlaying != nil, !queue.isEmpty else {
-            cachedPersistedQueueIds = []
-            cachedPersistedItems = []
-            cachedPersistedOriginalIds = []
-            cachedPersistedOriginal = nil
+            savedPersistedQueueIds = []
+            savedPersistedItems = []
+            savedPersistedOriginalIds = []
+            savedPersistedOriginal = nil
             lastSnapshotSignature = nil
             PlaybackSessionStore.clear()
             return
@@ -4768,26 +4768,26 @@ final class PlaybackController: ObservableObject {
 
     private func persistedItems(for items: [VideoItem]) -> [PersistedQueueItem] {
         let mapped = items.map(PersistedQueueItem.from)
-        if mapped == cachedPersistedItems {
-            return cachedPersistedItems
+        if mapped == savedPersistedItems {
+            return savedPersistedItems
         }
-        cachedPersistedQueueIds = items.map(\.videoId)
-        cachedPersistedItems = mapped
+        savedPersistedQueueIds = items.map(\.videoId)
+        savedPersistedItems = mapped
         return mapped
     }
 
     private func persistedOriginalOrder() -> [PersistedQueueItem]? {
         guard let originalOrder else {
-            cachedPersistedOriginalIds = []
-            cachedPersistedOriginal = nil
+            savedPersistedOriginalIds = []
+            savedPersistedOriginal = nil
             return nil
         }
         let mapped = originalOrder.map(PersistedQueueItem.from)
-        if mapped == cachedPersistedOriginal {
+        if mapped == savedPersistedOriginal {
             return mapped
         }
-        cachedPersistedOriginalIds = originalOrder.map(\.videoId)
-        cachedPersistedOriginal = mapped
+        savedPersistedOriginalIds = originalOrder.map(\.videoId)
+        savedPersistedOriginal = mapped
         return mapped
     }
 }

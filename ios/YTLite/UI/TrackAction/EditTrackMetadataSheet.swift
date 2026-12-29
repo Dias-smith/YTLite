@@ -325,28 +325,28 @@ enum TrackThumbnailStorage {
             return URL(string: raw)
         }
         if let trackId = trackId(fromLocalToken: raw) {
-            return cacheBustedFileURL(existingFileURL(for: trackId))
+            return saveBustedFileURL(existingFileURL(for: trackId))
         }
         if raw.hasPrefix("file://"), let url = URL(string: raw) {
             if FileManager.default.fileExists(atPath: url.path) {
-                return cacheBustedFileURL(url)
+                return saveBustedFileURL(url)
             }
-            return cacheBustedFileURL(
+            return saveBustedFileURL(
                 existingFileURL(for: url.deletingPathExtension().lastPathComponent)
             )
         }
         if raw.hasPrefix("/") {
             if FileManager.default.fileExists(atPath: raw) {
-                return cacheBustedFileURL(URL(fileURLWithPath: raw))
+                return saveBustedFileURL(URL(fileURLWithPath: raw))
             }
             let name = URL(fileURLWithPath: raw).deletingPathExtension().lastPathComponent
-            return cacheBustedFileURL(existingFileURL(for: name))
+            return saveBustedFileURL(existingFileURL(for: name))
         }
         return URL(string: raw)
     }
 
     /// Append `#v=<mtime>` so `RemoteImage` / `ImageStore` reload when the JPEG is overwritten in place.
-    private static func cacheBustedFileURL(_ url: URL?) -> URL? {
+    private static func saveBustedFileURL(_ url: URL?) -> URL? {
         guard let url else { return nil }
         let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate)?
@@ -365,9 +365,9 @@ enum TrackThumbnailStorage {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let dest = fileURL(for: trackId)
-            // Invalidate any previously cached decode of this path before overwrite.
+            // Invalidate any previously saved decode of this path before overwrite.
             ImageStore.shared.invalidate(url: dest)
-            if let busted = cacheBustedFileURL(dest) {
+            if let busted = saveBustedFileURL(dest) {
                 ImageStore.shared.invalidate(url: busted)
             }
             try data.write(to: dest, options: .atomic)

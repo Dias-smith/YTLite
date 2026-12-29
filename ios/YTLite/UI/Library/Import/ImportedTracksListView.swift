@@ -28,9 +28,9 @@ private enum ImportedListFilter: Hashable {
 
 /// What the Offline / Imported list should include.
 enum ImportedListScope: Equatable {
-    /// Import tab / Settings → Import Music: local imports only (no Online cache rows).
+    /// Import tab / Settings → Import Music: local imports only (no Online save rows).
     case importedOnly
-    /// Library → Offline (Imported): imports + finished Online offline caches.
+    /// Library → Offline (Imported): imports + finished Online offline saves.
     case offlineAll
 }
 
@@ -131,7 +131,7 @@ struct ImportedTracksListView: View {
         .toolbarBackground(YTLiteColor.background, for: .navigationBar)
         .onAppear {
             reload()
-            Task { await store?.refreshOfflinePlaylistFromCache() }
+            Task { await store?.refreshOfflinePlaylistFromSave() }
             Task { await backfillCoversIfNeeded() }
         }
         .onChange(of: trackActions.listEpoch) { _, _ in reload() }
@@ -395,7 +395,7 @@ struct ImportedTracksListView: View {
             .buttonStyle(.plain)
 
             if !isSelectionMode {
-                MacSongCacheSlot(
+                MacSongSaveSlot(
                     videoId: entry.id,
                     thumbnailURL: entry.item.thumbnailURL,
                     isLive: entry.item.isLive
@@ -513,7 +513,7 @@ struct ImportedDisplayEntry: Identifiable, Equatable {
     let durationText: String
 
     var subtitleLine: String {
-        // Offline catalogue caches: duration only — no source label.
+        // Offline catalogue saves: duration only — no source label.
         if sourceKind == .youtube {
             return durationText
         }

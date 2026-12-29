@@ -776,7 +776,7 @@ private struct SearchVideoResultRow: View {
 
             Spacer(minLength: YTLiteLayout.stackTight)
 
-            MacSongCacheSlot(videoId: item.videoId, thumbnailURL: item.thumbnailURL, isLive: item.isLive) {
+            MacSongSaveSlot(videoId: item.videoId, thumbnailURL: item.thumbnailURL, isLive: item.isLive) {
                 Button {
                     onMore?()
                 } label: {
@@ -986,7 +986,7 @@ private struct SearchPlaylistResultRow: View {
             }
             guard !savedIds.isEmpty else { continue }
             await MainActor.run {
-                libraryStore.applyCachedCovers(videoIds: savedIds)
+                libraryStore.applySavedCovers(videoIds: savedIds)
                 trackActions.notifyListsChanged()
             }
         }

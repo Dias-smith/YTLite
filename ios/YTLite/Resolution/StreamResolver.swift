@@ -37,7 +37,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     private var visitorData: String?
     private var visitorFetchedAt: Date?
     /// Muxed resolve results for this process. A failed open drops the entry so the next play asks again.
-    private var cachedMuxedPlayback: [String: VideoPlayback] = [:]
+    private var savedMuxedPlayback: [String: VideoPlayback] = [:]
     /// A newer script was installed while this bridge was already loaded.
     private var bundleStale = false
     /// Bumped when a failed resolve throws away the page. A load already in flight must not put it back.
@@ -173,18 +173,18 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
     }
 
     /// Drops a remembered muxed result so the next resolve goes back to the bridge.
-    func dropCachedPlayback(videoId: String) {
+    func dropSavedPlayback(videoId: String) {
         let id = CatalogURL.videoId(from: videoId) ?? videoId
-        cachedMuxedPlayback[id] = nil
+        savedMuxedPlayback[id] = nil
         if id != videoId {
-            cachedMuxedPlayback[videoId] = nil
+            savedMuxedPlayback[videoId] = nil
         }
     }
 
     private func rememberMuxed(_ playback: VideoPlayback) -> VideoPlayback {
         guard playback.formats.contains(where: \.isMuxed) else { return playback }
         let id = CatalogURL.videoId(from: playback.videoId) ?? playback.videoId
-        cachedMuxedPlayback[id] = playback
+        savedMuxedPlayback[id] = playback
         return playback
     }
 
@@ -209,14 +209,14 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
                 "ms=\(PlayProbe.ms(since: t0)) inflightLeft=\(left)"
             )
         }
-        if !preferLiveHLS, let cached = cachedMuxedPlayback[id], cached.formats.contains(where: \.isMuxed) {
+        if !preferLiveHLS, let saved = savedMuxedPlayback[id], saved.formats.contains(where: \.isMuxed) {
             PlayProbe.log(
-                "resolve.cache.hit",
+                "resolve.save.hit",
                 videoId: id,
                 trace: trace,
-                "formats=\(cached.formats.count)"
+                "formats=\(saved.formats.count)"
             )
-            return cached
+            return saved
         }
         if preferLiveHLS {
             PlayProbe.log("resolve.live.preferFallback", videoId: id, trace: trace)
@@ -639,7 +639,7 @@ final class StreamResolver: NSObject, WKScriptMessageHandler {
         isReady = false
         webView?.stopLoading()
         webView = nil
-        cachedMuxedPlayback.removeAll()
+        savedMuxedPlayback.removeAll()
         PlayProbe.log("resolver.bundle.reload", "bridge dropped for newer script")
     }
 

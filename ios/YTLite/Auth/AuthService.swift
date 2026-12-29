@@ -190,8 +190,8 @@ final class AuthService: ObservableObject {
             return
         }
         client = SupabaseClient(supabaseURL: url, supabaseKey: config.supabaseAnonKey)
-        if let cached = client?.auth.currentSession {
-            session = cached
+        if let saved = client?.auth.currentSession {
+            session = saved
             hasResolvedSession = true
         }
         Task { await refreshSession() }

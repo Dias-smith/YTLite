@@ -386,8 +386,8 @@ struct GoogleDriveImportSheet: View {
 
     private func importFiles(_ items: [GoogleDriveImportClient.DriveFile]) async {
         guard let store, !items.isEmpty else { return }
-        guard await ImportNetworkGate.allowAutoCacheDownload() else {
-            showError(L("import.settings.wifi_only_cache"))
+        guard await ImportNetworkGate.allowAutoSaveDownload() else {
+            showError(L("import.settings.wifi_only_save"))
             return
         }
         rowProgress = Dictionary(uniqueKeysWithValues: items.map { ($0.id, 0) })
@@ -413,7 +413,7 @@ struct GoogleDriveImportSheet: View {
                     sourceKind: .gdrive,
                     store: store,
                     remoteURI: remoteURI(for: file),
-                    cacheEligible: true
+                    saveEligible: true
                 )
                 rowProgress[fileId] = 1
                 imported += 1

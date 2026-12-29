@@ -3473,7 +3473,7 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "以後再說" } }
       }
     },
-    "mac.cache.download" : {
+    "mac.save.download" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -10984,7 +10984,7 @@
         }
       }
     },
-    "import.mac.cached_count" : {
+    "import.mac.saved_count" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -13229,55 +13229,55 @@
         }
       }
     },
-    "import.settings.cache_budget" : {
+    "import.settings.save_budget" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "حد ذاكرة NAS/السحابة المؤقتة"
+            "value" : "حد حفظ NAS/السحابة"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "NAS/cloud cache limit"
+            "value" : "NAS/cloud save limit"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Límite de caché de NAS/nube"
+            "value" : "Límite de guardado de NAS/nube"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Limite de cache NAS/cloud"
+            "value" : "Limite d’enregistrement NAS/cloud"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "NAS/क्लाउड कैश सीमा"
+            "value" : "NAS/क्लाउड सेव सीमा"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Limite de cache de NAS/nuvem"
+            "value" : "Limite de salvamento de NAS/nuvem"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "NAS/云盘缓存上限"
+            "value" : "NAS/云盘保存上限"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "NAS/雲盤緩存上限"
+            "value" : "NAS/雲盤儲存上限"
           }
         }
       }
@@ -13388,55 +13388,55 @@
         }
       }
     },
-    "import.settings.wifi_only_cache" : {
+    "import.settings.wifi_only_save" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "التخزين المؤقت التلقائي عبر Wi-Fi فقط"
+            "value" : "الحفظ التلقائي عبر Wi-Fi فقط"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wi‑Fi only auto-cache"
+            "value" : "Wi‑Fi only auto-save"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Caché automática solo con Wi-Fi"
+            "value" : "Guardado automático solo con Wi-Fi"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cache auto en Wi‑Fi uniquement"
+            "value" : "Enregistrement auto en Wi‑Fi uniquement"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "केवल Wi‑Fi पर ऑटो-कैश"
+            "value" : "केवल Wi‑Fi पर ऑटो-सेव"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cache automático somente no Wi-Fi"
+            "value" : "Salvamento automático somente no Wi-Fi"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅在 Wi‑Fi 下自动缓存"
+            "value" : "仅在 Wi‑Fi 下自动保存"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅在 Wi‑Fi 下自动缓存"
+            "value" : "僅在 Wi‑Fi 下自動儲存"
           }
         }
       }
@@ -21830,7 +21830,7 @@
         }
       }
     },
-    "settings.mac_media_cache" : {
+    "settings.mac_media_save" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -21883,7 +21883,7 @@
         }
       }
     },
-    "settings.mac_media_cache.hint" : {
+    "settings.mac_media_save.hint" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : { "stringUnit" : { "state" : "translated", "value" : "يمكن إرسال هذه الملفات فقط إلى Mixtube على iPhone." } },
@@ -21896,7 +21896,7 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "這些檔案只能傳送到 Mixtube 手機版。" } }
       }
     },
-    "settings.mac_media_cache.max_minutes" : {
+    "settings.mac_media_save.max_minutes" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : { "stringUnit" : { "state" : "translated", "value" : "عدم التنزيل التلقائي إذا تجاوز %d دقيقة" } },
@@ -21909,7 +21909,7 @@
         "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "超過 %d 分鐘不自動下載" } }
       }
     },
-    "settings.mac_media_cache.percent" : {
+    "settings.mac_media_save.percent" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : { "stringUnit" : { "state" : "translated", "value" : "بدء التنزيل التلقائي عند %d%%" } },

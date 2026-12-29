@@ -515,8 +515,8 @@ struct WebDAVBrowserSheet: View {
               let base = URL(string: account.baseURL),
               let password = sources.password(for: account.id)
         else { return }
-        guard await ImportNetworkGate.allowAutoCacheDownload() else {
-            showError(L("import.settings.wifi_only_cache"))
+        guard await ImportNetworkGate.allowAutoSaveDownload() else {
+            showError(L("import.settings.wifi_only_save"))
             return
         }
         isBusy = true
@@ -537,7 +537,7 @@ struct WebDAVBrowserSheet: View {
                     sourceKind: .webdav,
                     store: store,
                     remoteURI: remoteURI(for: entry, account: account),
-                    cacheEligible: true
+                    saveEligible: true
                 )
                 imported += 1
             } catch {

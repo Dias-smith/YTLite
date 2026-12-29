@@ -31,14 +31,14 @@ struct YouView: View {
             .ytLiteAppBackground()
             .navigationBarHidden(true)
             .onAppear {
-                viewModel.restoreCacheIfNeeded(userId: auth.userId)
+                viewModel.restoreSaveIfNeeded(userId: auth.userId)
             }
             .task(id: "\(auth.userId ?? "nil")-\(auth.googleAccessToken != nil)") {
                 guard auth.isAuthenticated else {
                     viewModel.clear()
                     return
                 }
-                viewModel.restoreCacheIfNeeded(userId: auth.userId)
+                viewModel.restoreSaveIfNeeded(userId: auth.userId)
                 guard auth.googleAccessToken != nil else { return }
                 // Show the last shelves. Network reload waits for pull-to-refresh.
                 guard viewModel.needsInitialLoad(userId: auth.userId) else { return }
@@ -483,16 +483,16 @@ final class YouViewModel: ObservableObject {
     private var loadedUserId: String?
 
     func needsInitialLoad(userId: String?) -> Bool {
-        restoreCacheIfNeeded(userId: userId)
+        restoreSaveIfNeeded(userId: userId)
         guard let userId, !userId.isEmpty else { return true }
         return loadedUserId != userId || !hasLoadedOnce
     }
 
     /// Paint the last successful shelves immediately. Does not hit the network.
-    func restoreCacheIfNeeded(userId: String?) {
+    func restoreSaveIfNeeded(userId: String?) {
         guard let userId, !userId.isEmpty else { return }
         if loadedUserId == userId, hasLoadedOnce { return }
-        guard let cache = YouPageCacheStore.load(userId: userId) else {
+        guard let save = YouPageSaveStore.load(userId: userId) else {
             if loadedUserId != userId {
                 channels = []
                 playlists = []
@@ -505,11 +505,11 @@ final class YouViewModel: ObservableObject {
             }
             return
         }
-        channels = cache.channels.map(\.asChannel)
-        playlists = cache.playlists.map(\.asPlaylist)
-        liked = cache.liked.map(\.asVideoItem)
-        likedPlaylistId = cache.likedPlaylistId
-        needsCatalogReauth = cache.needsCatalogReauth
+        channels = save.channels.map(\.asChannel)
+        playlists = save.playlists.map(\.asPlaylist)
+        liked = save.liked.map(\.asVideoItem)
+        likedPlaylistId = save.likedPlaylistId
+        needsCatalogReauth = save.needsCatalogReauth
         errorMessage = nil
         hasLoadedOnce = true
         loadedUserId = userId
@@ -568,7 +568,7 @@ final class YouViewModel: ObservableObject {
                 liked = snap.liked
                 likedPlaylistId = snap.likedPlaylistId
             }
-            persistCacheIfPossible()
+            persistSaveIfPossible()
             return
         }
 
@@ -583,12 +583,12 @@ final class YouViewModel: ObservableObject {
             || !snap.playlists.isEmpty
             || !snap.liked.isEmpty
         ReviewPromptCoordinator.shared.recordYouShelfSuccess(hasContent: hasContent)
-        persistCacheIfPossible()
+        persistSaveIfPossible()
     }
 
-    private func persistCacheIfPossible() {
+    private func persistSaveIfPossible() {
         guard let loadedUserId else { return }
-        YouPageCacheStore.save(
+        YouPageSaveStore.save(
             userId: loadedUserId,
             channels: channels,
             playlists: playlists,
@@ -600,8 +600,8 @@ final class YouViewModel: ObservableObject {
 }
 
 /// Last You-tab shelves, shown immediately the next time the tab opens.
-private enum YouPageCacheStore {
-    struct Cache: Codable {
+private enum YouPageSaveStore {
+    struct Save: Codable {
         var channels: [Channel]
         var playlists: [Playlist]
         var liked: [Liked]
@@ -705,36 +705,39 @@ private enum YouPageCacheStore {
         needsCatalogReauth: Bool
     ) {
         guard let url = fileURL(userId: userId) else { return }
-        let cache = Cache(
+        let save = Save(
             channels: channels.map(Channel.init),
             playlists: playlists.map(Playlist.init),
             liked: liked.map(Liked.init),
             likedPlaylistId: likedPlaylistId,
             needsCatalogReauth: needsCatalogReauth
         )
-        guard let data = try? JSONEncoder().encode(cache) else { return }
+        guard let data = try? JSONEncoder().encode(save) else { return }
         try? data.write(to: url, options: .atomic)
     }
 
-    static func load(userId: String) -> Cache? {
+    static func load(userId: String) -> Save? {
         guard let url = fileURL(userId: userId),
               let data = try? Data(contentsOf: url)
         else { return nil }
-        return try? JSONDecoder().decode(Cache.self, from: data)
+        return try? JSONDecoder().decode(Save.self, from: data)
     }
 
     private static func fileURL(userId: String) -> URL? {
         let safe = userId.lowercased()
         guard !safe.isEmpty, safe.allSatisfy({ $0.isHexDigit || $0 == "-" }) else { return nil }
-        let directory = cacheDirectory()
+        let directory = saveDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("\(safe).json")
     }
 
-    private static func cacheDirectory() -> URL {
+    private static func saveDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL.applicationSupportDirectory
-        return base.appendingPathComponent("MixtubeLibrary/you-page-cache", isDirectory: true)
+        let root = base.appendingPathComponent("MixtubeLibrary/you-page-save", isDirectory: true)
+        let legacy = base.appendingPathComponent("MixtubeLibrary/you-page-cache", isDirectory: true)
+        SaveFolderMigration.migrateDirectory(from: legacy, to: root)
+        return root
     }
 }
 
@@ -834,7 +837,7 @@ private struct YouVideoShelfCard: View {
                     )
                     Spacer(minLength: 4)
                     #if targetEnvironment(macCatalyst)
-                    MacSongCacheButton(videoId: videoId, thumbnailURL: imageURL, isLive: isLive)
+                    MacSongSaveButton(videoId: videoId, thumbnailURL: imageURL, isLive: isLive)
                     #endif
                 }
                 .frame(width: cardWidth, alignment: .leading)

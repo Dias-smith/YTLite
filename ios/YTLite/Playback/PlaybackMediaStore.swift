@@ -11,13 +11,13 @@ private struct PlaybackStoreEntry: Codable, Equatable {
     var lastPlayedAt: Date
 }
 
-/// Local cover JPEG kept next to kickoff-cached media (`{videoId}/cover.jpg`).
-enum PlaybackCachedCover {
+/// Local cover JPEG kept next to kickoff-saved media (`{videoId}/cover.jpg`).
+enum PlaybackSavedCover {
     static let fileName = "cover.jpg"
 
     static var rootDirectory: URL {
         #if targetEnvironment(macCatalyst)
-        // Caches is purgeable. macOS deletes it between launches, then the offline
+        // The system temporary folder is purgeable. macOS deletes it between launches, then the offline
         // list drops every row whose file is gone. Keep Mac downloads with app data.
         macPersistentRoot()
         #else
@@ -29,7 +29,7 @@ enum PlaybackCachedCover {
 
     #if targetEnvironment(macCatalyst)
     private static let migrationLock = NSLock()
-    private static var didMigrateLegacyCache = false
+    private static var didMigrateLegacySave = false
 
     private static func macPersistentRoot() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -37,11 +37,11 @@ enum PlaybackCachedCover {
         let directory = base.appendingPathComponent("PlaybackMedia", isDirectory: true)
         migrationLock.lock()
         defer { migrationLock.unlock() }
-        guard !didMigrateLegacyCache else { return directory }
-        didMigrateLegacyCache = true
+        guard !didMigrateLegacySave else { return directory }
+        didMigrateLegacySave = true
         let fm = FileManager.default
-        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
-            let legacy = caches.appendingPathComponent(SaltedLiteral.playbackMediaFolder, isDirectory: true)
+        if let saves = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let legacy = saves.appendingPathComponent(SaltedLiteral.playbackMediaFolder, isDirectory: true)
             if fm.fileExists(atPath: legacy.path) {
                 try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
                 if let items = try? fm.contentsOfDirectory(
@@ -67,7 +67,7 @@ enum PlaybackCachedCover {
             .appendingPathComponent(videoId, isDirectory: true)
             .appendingPathComponent(fileName)
         #else
-        // iPhone must not keep the only copy of a playlist cover in Caches.
+        // iPhone must not keep the only copy of a playlist cover in the system temporary folder.
         // The system can delete that folder, and the library row then points at nothing.
         return persistentCoverRoot
             .appendingPathComponent(videoId, isDirectory: true)
@@ -75,24 +75,24 @@ enum PlaybackCachedCover {
         #endif
     }
 
-    private static var coverFileCache: [String: URL] = [:]
+    private static var coverFileSave: [String: URL] = [:]
     private static var coverMisses: Set<String> = []
 
     /// Drop a remembered file lookup after a cover is saved or deleted.
     static func invalidateCoverLookup(videoId: String) {
-        coverFileCache[videoId] = nil
+        coverFileSave[videoId] = nil
         coverMisses.remove(videoId)
     }
 
-    /// File URL when a cached cover exists (cache-busted for `RemoteImage`).
+    /// File URL when a saved cover exists (save-busted for `RemoteImage`).
     static func resolveURL(videoId: String) -> URL? {
         guard !videoId.isEmpty else { return nil }
         if coverMisses.contains(videoId) { return nil }
-        if let cached = coverFileCache[videoId] { return cached }
-        let candidates = [fileURL(videoId: videoId), legacyCachesFileURL(videoId: videoId)]
+        if let saved = coverFileSave[videoId] { return saved }
+        let candidates = [fileURL(videoId: videoId), legacySavesFileURL(videoId: videoId)]
         for url in candidates where FileManager.default.fileExists(atPath: url.path) {
-            let busted = cacheBustedFileURL(url)
-            coverFileCache[videoId] = busted
+            let busted = saveBustedFileURL(url)
+            coverFileSave[videoId] = busted
             return busted
         }
         coverMisses.insert(videoId)
@@ -112,8 +112,8 @@ enum PlaybackCachedCover {
         return youtubePosterURL(videoId: videoId)
     }
 
-    /// Covers saved before this build lived under Caches and may already have been purged.
-    private static func legacyCachesFileURL(videoId: String) -> URL {
+    /// Covers saved before this build lived under the system temporary folder and may already have been purged.
+    private static func legacySavesFileURL(videoId: String) -> URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base
@@ -145,7 +145,7 @@ enum PlaybackCachedCover {
         return URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg")
     }
 
-    private static func cacheBustedFileURL(_ url: URL) -> URL {
+    private static func saveBustedFileURL(_ url: URL) -> URL {
         let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate)?
             .timeIntervalSince1970 ?? Date().timeIntervalSince1970
@@ -315,11 +315,11 @@ actor PlaybackMediaStore {
     private var inflightVideoIds: Set<String> = []
     private var inflightTokens: [String: InflightToken] = [:]
     private var persistTasks: [String: Task<Bool, Never>] = [:]
-    /// Play resolve holds cache downloads so the stream lookup gets the network first.
-    private var resolveCacheHoldCount = 0
-    private var resolveCacheHoldWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Play resolve holds save downloads so the stream lookup gets the network first.
+    private var resolveSaveHoldCount = 0
+    private var resolveSaveHoldWaiters: [CheckedContinuation<Void, Never>] = []
     private var activeDownloaders: [UUID: PlaybackFileDownloader] = [:]
-    /// Bumped when every cached cover is wiped, so an in-flight save cannot rewrite one.
+    /// Bumped when every saved cover is wiped, so an in-flight save cannot rewrite one.
     private var coverEpoch: UInt = 0
     /// Bumped per song when that song's cover must be deleted.
     private var coverGeneration: [String: UInt] = [:]
@@ -329,38 +329,38 @@ actor PlaybackMediaStore {
     private final class InflightToken {}
     private var loadedIndex = false
 
-    /// Pause every cache download. Nested resolves keep the hold until the last one ends.
-    func beginCacheHoldForResolve() {
-        resolveCacheHoldCount += 1
-        guard resolveCacheHoldCount == 1 else { return }
+    /// Pause every save download. Nested resolves keep the hold until the last one ends.
+    func beginSaveHoldForResolve() {
+        resolveSaveHoldCount += 1
+        guard resolveSaveHoldCount == 1 else { return }
         for downloader in activeDownloaders.values {
             downloader.setPaused(true)
         }
     }
 
-    /// Resume cache downloads after the matching resolve hold ends.
-    func endCacheHoldForResolve() {
-        guard resolveCacheHoldCount > 0 else { return }
-        resolveCacheHoldCount -= 1
-        guard resolveCacheHoldCount == 0 else { return }
+    /// Resume save downloads after the matching resolve hold ends.
+    func endSaveHoldForResolve() {
+        guard resolveSaveHoldCount > 0 else { return }
+        resolveSaveHoldCount -= 1
+        guard resolveSaveHoldCount == 0 else { return }
         for downloader in activeDownloaders.values {
             downloader.setPaused(false)
         }
-        let waiters = resolveCacheHoldWaiters
-        resolveCacheHoldWaiters.removeAll()
+        let waiters = resolveSaveHoldWaiters
+        resolveSaveHoldWaiters.removeAll()
         for waiter in waiters {
             waiter.resume()
         }
     }
 
     /// Completed offline copies. Partial downloads are not included.
-    func cachedSnapshots() -> [(videoId: String, fileSize: Int64)] {
+    func savedSnapshots() -> [(videoId: String, fileSize: Int64)] {
         loadIndexIfNeeded()
         return index.values.map { ($0.videoId, $0.fileSize) }
     }
 
     /// Same completed copies, including when each file finished downloading.
-    func cachedDetails() -> [(videoId: String, fileSize: Int64, storedAt: Date)] {
+    func savedDetails() -> [(videoId: String, fileSize: Int64, storedAt: Date)] {
         loadIndexIfNeeded()
         return index.values.map { ($0.videoId, $0.fileSize, $0.storedAt) }
     }
@@ -388,37 +388,37 @@ actor PlaybackMediaStore {
     #endif
 
     func localCoverURL(videoId: String) -> URL? {
-        PlaybackCachedCover.resolveURL(videoId: videoId)
+        PlaybackSavedCover.resolveURL(videoId: videoId)
     }
 
     #if !targetEnvironment(macCatalyst)
-    /// Replay file for a song already cached on this phone. Playback callers must require a live network.
-    func phoneOnlineCacheFileURL(videoId: String) -> URL? {
+    /// Replay file for a song already saved on this phone. Playback callers must require a live network.
+    func phoneOnlineSaveFileURL(videoId: String) -> URL? {
         loadPhoneOnlineIndexIfNeeded()
         guard let entry = phoneOnlineIndex[videoId] else { return nil }
         let url = phoneOnlineRoot.appendingPathComponent(entry.relativePath)
         guard fileManager.fileExists(atPath: url.path) else {
             phoneOnlineIndex.removeValue(forKey: videoId)
             persistPhoneOnlineIndex()
-            publishPhoneOnlineCacheIdsToUI()
+            publishPhoneOnlineSaveIdsToUI()
             return nil
         }
         return url
     }
 
-    func phoneOnlineCachedIds() -> Set<String> {
+    func phoneOnlineSavedIds() -> Set<String> {
         loadPhoneOnlineIndexIfNeeded()
         return Set(phoneOnlineIndex.keys)
     }
 
-    func publishPhoneOnlineCacheIdsToUI() {
+    func publishPhoneOnlineSaveIdsToUI() {
         let ids = Set(phoneOnlineIndex.keys)
         Task { @MainActor in
-            PhoneOnlineCacheIndex.shared.replace(ids)
+            PhoneOnlineSaveIndex.shared.replace(ids)
         }
     }
 
-    func touchPhoneOnlineCache(videoId: String) {
+    func touchPhoneOnlineSave(videoId: String) {
         loadPhoneOnlineIndexIfNeeded()
         guard var entry = phoneOnlineIndex[videoId] else { return }
         entry.lastPlayedAt = Date()
@@ -428,7 +428,7 @@ actor PlaybackMediaStore {
 
     /// Drop replay copies for history songs older than the keep window, unless a playlist still holds them.
     /// Songs that are not in history stay until the size budget removes them.
-    func applyPhoneOnlineCacheRetention(
+    func applyPhoneOnlineSaveRetention(
         playlistProtected: Set<String>,
         recentHistory: Set<String>,
         staleHistory: Set<String>
@@ -441,13 +441,13 @@ actor PlaybackMediaStore {
             return staleHistory.contains(videoId)
         }
         for videoId in victims {
-            removePhoneOnlineCache(videoId: videoId)
+            removePhoneOnlineSave(videoId: videoId)
         }
-        publishPhoneOnlineCacheIdsToUI()
+        publishPhoneOnlineSaveIdsToUI()
     }
 
     @discardableResult
-    func schedulePhoneOnlineCachePersist(
+    func schedulePhoneOnlineSavePersist(
         videoId: String,
         sourceURL: URL,
         itag: Int,
@@ -455,13 +455,13 @@ actor PlaybackMediaStore {
         thumbnailURL: URL? = nil
     ) async -> Bool {
         loadPhoneOnlineIndexIfNeeded()
-        if phoneOnlineCacheFileURL(videoId: videoId) != nil {
+        if phoneOnlineSaveFileURL(videoId: videoId) != nil {
             await persistCoverIfNeeded(videoId: videoId, thumbnailURL: thumbnailURL)
             return true
         }
         if inflightVideoIds.contains(videoId) {
             await persistTasks[videoId]?.value
-            return phoneOnlineCacheFileURL(videoId: videoId) != nil
+            return phoneOnlineSaveFileURL(videoId: videoId) != nil
         }
 
         inflightVideoIds.insert(videoId)
@@ -480,14 +480,14 @@ actor PlaybackMediaStore {
                     itag: itag,
                     mimeType: mimeType,
                     destinationRoot: self.phoneOnlineRoot,
-                    recordsPhoneOnlineCache: true
+                    recordsPhoneOnlineSave: true
                 )
-                saved = self.phoneOnlineCacheFileURL(videoId: videoId) != nil
+                saved = self.phoneOnlineSaveFileURL(videoId: videoId) != nil
                 if saved {
-                    self.evictPhoneOnlineCacheIfNeeded(keeping: videoId)
-                    PlayProbe.log(SaltedLiteral.probeSaved, videoId: videoId, "itag=\(itag) online-cache")
+                    self.evictPhoneOnlineSaveIfNeeded(keeping: videoId)
+                    PlayProbe.log(SaltedLiteral.probeSaved, videoId: videoId, "itag=\(itag) online-save")
                     await self.persistCoverIfNeeded(videoId: videoId, thumbnailURL: thumbnailURL)
-                    self.publishPhoneOnlineCacheIdsToUI()
+                    self.publishPhoneOnlineSaveIdsToUI()
                 }
             } catch is CancellationError {
                 PlayProbe.log(SaltedLiteral.probeCancelled, videoId: videoId)
@@ -534,7 +534,7 @@ actor PlaybackMediaStore {
             ownsUI = false
         } else {
             boundGeneration = await MainActor.run {
-                MacCachedMediaIndex.shared.beginDownload(videoId: videoId)
+                MacSavedMediaIndex.shared.beginDownload(videoId: videoId)
             }
             ownsUI = true
         }
@@ -573,7 +573,7 @@ actor PlaybackMediaStore {
                 let id = videoId
                 let gen = boundGeneration
                 Task { @MainActor in
-                    MacCachedMediaIndex.shared.clearFraction(videoId: id, generation: gen)
+                    MacSavedMediaIndex.shared.clearFraction(videoId: id, generation: gen)
                 }
             }
             return saved
@@ -611,10 +611,10 @@ actor PlaybackMediaStore {
         if fileManager.fileExists(atPath: phoneOnlineRoot.path) {
             try? fileManager.removeItem(at: phoneOnlineRoot)
         }
-        publishPhoneOnlineCacheIdsToUI()
+        publishPhoneOnlineSaveIdsToUI()
         #endif
         #if targetEnvironment(macCatalyst)
-        publishCachedIdsToUI(clearProgress: true)
+        publishSavedIdsToUI(clearProgress: true)
         #endif
     }
 
@@ -634,21 +634,21 @@ actor PlaybackMediaStore {
         }
         persistIndex()
         #if !targetEnvironment(macCatalyst)
-        removePhoneOnlineCache(videoId: videoId)
+        removePhoneOnlineSave(videoId: videoId)
         #endif
         #if targetEnvironment(macCatalyst)
-        publishCachedIdsToUI()
+        publishSavedIdsToUI()
         #endif
     }
 
     #if targetEnvironment(macCatalyst)
-    func publishCachedIdsToUI(clearProgress: Bool = false) {
-        let ids = Set(cachedSnapshots().map(\.videoId))
+    func publishSavedIdsToUI(clearProgress: Bool = false) {
+        let ids = Set(savedSnapshots().map(\.videoId))
         Task { @MainActor in
             if clearProgress {
-                MacCachedMediaIndex.shared.removeAll()
+                MacSavedMediaIndex.shared.removeAll()
             } else {
-                MacCachedMediaIndex.shared.replace(ids)
+                MacSavedMediaIndex.shared.replace(ids)
             }
         }
     }
@@ -657,17 +657,17 @@ actor PlaybackMediaStore {
     // MARK: - Private
 
     private var rootDirectory: URL {
-        PlaybackCachedCover.rootDirectory
+        PlaybackSavedCover.rootDirectory
     }
 
     private var indexURL: URL {
         rootDirectory.appendingPathComponent(SaltedLiteral.indexFileName)
     }
 
-    private func waitForCacheHoldToEnd() async {
-        while resolveCacheHoldCount > 0 {
+    private func waitForSaveHoldToEnd() async {
+        while resolveSaveHoldCount > 0 {
             await withCheckedContinuation { continuation in
-                resolveCacheHoldWaiters.append(continuation)
+                resolveSaveHoldWaiters.append(continuation)
             }
         }
     }
@@ -709,7 +709,7 @@ actor PlaybackMediaStore {
             ) else { continue }
             guard let media = files.first(where: { url in
                 let name = url.lastPathComponent
-                return name != PlaybackCachedCover.fileName && !name.hasSuffix(".partial")
+                return name != PlaybackSavedCover.fileName && !name.hasSuffix(".partial")
             }) else { continue }
             let size = (try? media.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
             let itag = Int(media.deletingPathExtension().lastPathComponent) ?? 0
@@ -758,7 +758,7 @@ actor PlaybackMediaStore {
         mimeType: String,
         generation: UInt? = nil,
         destinationRoot: URL? = nil,
-        recordsPhoneOnlineCache: Bool = false
+        recordsPhoneOnlineSave: Bool = false
     ) async throws {
         let relativePath = destinationRelativePath(videoId: videoId, itag: itag, mimeType: mimeType)
         let destination = (destinationRoot ?? rootDirectory).appendingPathComponent(relativePath)
@@ -783,7 +783,7 @@ actor PlaybackMediaStore {
             }
         }
 
-        await waitForCacheHoldToEnd()
+        await waitForSaveHoldToEnd()
         try Task.checkCancellation()
 
         let downloader = PlaybackFileDownloader(startByte: startByte) { fraction in
@@ -791,7 +791,7 @@ actor PlaybackMediaStore {
             let id = videoId
             let gen = generation
             Task { @MainActor in
-                MacCachedMediaIndex.shared.setFraction(videoId: id, fraction, generation: gen)
+                MacSavedMediaIndex.shared.setFraction(videoId: id, fraction, generation: gen)
             }
             #else
             _ = fraction
@@ -800,7 +800,7 @@ actor PlaybackMediaStore {
         }
         let downloaderID = UUID()
         activeDownloaders[downloaderID] = downloader
-        if resolveCacheHoldCount > 0 {
+        if resolveSaveHoldCount > 0 {
             downloader.setPaused(true)
         }
         defer { activeDownloaders.removeValue(forKey: downloaderID) }
@@ -838,7 +838,7 @@ actor PlaybackMediaStore {
                 itag: itag,
                 relativePath: relativePath,
                 fileURL: destination,
-                recordsPhoneOnlineCache: recordsPhoneOnlineCache
+                recordsPhoneOnlineSave: recordsPhoneOnlineSave
             )
             return
         }
@@ -852,7 +852,7 @@ actor PlaybackMediaStore {
             itag: itag,
             relativePath: relativePath,
             fileURL: destination,
-            recordsPhoneOnlineCache: recordsPhoneOnlineCache
+            recordsPhoneOnlineSave: recordsPhoneOnlineSave
         )
     }
 
@@ -880,15 +880,15 @@ actor PlaybackMediaStore {
         guard !coverBlocked.contains(videoId) else { return nil }
         await persistCoverIfNeeded(videoId: videoId, thumbnailURL: thumbnailURL)
         guard !coverBlocked.contains(videoId) else {
-            let dest = PlaybackCachedCover.fileURL(videoId: videoId)
+            let dest = PlaybackSavedCover.fileURL(videoId: videoId)
             if fileManager.fileExists(atPath: dest.path) {
                 try? fileManager.removeItem(at: dest)
             }
             return nil
         }
-        let url = PlaybackCachedCover.fileURL(videoId: videoId)
+        let url = PlaybackSavedCover.fileURL(videoId: videoId)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
-        PlaybackCachedCover.invalidateCoverLookup(videoId: videoId)
+        PlaybackSavedCover.invalidateCoverLookup(videoId: videoId)
         return url
     }
 
@@ -896,12 +896,12 @@ actor PlaybackMediaStore {
     private func discardLocalCover(videoId: String) {
         coverBlocked.insert(videoId)
         coverGeneration[videoId, default: 0] &+= 1
-        let dest = PlaybackCachedCover.fileURL(videoId: videoId)
+        let dest = PlaybackSavedCover.fileURL(videoId: videoId)
         if fileManager.fileExists(atPath: dest.path) {
             try? fileManager.removeItem(at: dest)
         }
-        PlaybackCachedCover.invalidateCoverLookup(videoId: videoId)
-        Task { await invalidateCoverImageCache(at: dest) }
+        PlaybackSavedCover.invalidateCoverLookup(videoId: videoId)
+        Task { await invalidateCoverImageSave(at: dest) }
     }
 
     private func coverStamp(videoId: String) -> (epoch: UInt, generation: UInt) {
@@ -915,7 +915,7 @@ actor PlaybackMediaStore {
     private func persistCoverIfNeeded(videoId: String, thumbnailURL: URL?) async {
         guard !coverBlocked.contains(videoId) else { return }
         let stamp = coverStamp(videoId: videoId)
-        let dest = PlaybackCachedCover.fileURL(videoId: videoId)
+        let dest = PlaybackSavedCover.fileURL(videoId: videoId)
         if fileManager.fileExists(atPath: dest.path) { return }
 
         var candidates: [URL] = []
@@ -958,7 +958,7 @@ actor PlaybackMediaStore {
                 try? fileManager.removeItem(at: dest)
                 return false
             }
-            await invalidateCoverImageCache(at: dest)
+            await invalidateCoverImageSave(at: dest)
             PlayProbe.log("play.cover_saved", videoId: videoId, "local")
             return true
         } catch {
@@ -973,7 +973,7 @@ actor PlaybackMediaStore {
         stamp: (epoch: UInt, generation: UInt)
     ) async -> Bool {
         do {
-            // ImageStore returns disk or URL-cache bytes and only downloads when neither has the cover.
+            // ImageStore returns disk or URL-save bytes and only downloads when neither has the cover.
             guard let data = await ImageStore.shared.data(for: url), !data.isEmpty else { return false }
             try Task.checkCancellation()
             guard let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9), !jpeg.isEmpty else {
@@ -990,7 +990,7 @@ actor PlaybackMediaStore {
                 try? fileManager.removeItem(at: dest)
                 return false
             }
-            await invalidateCoverImageCache(at: dest)
+            await invalidateCoverImageSave(at: dest)
             PlayProbe.log("play.cover_saved", videoId: videoId)
             return true
         } catch is CancellationError {
@@ -1014,10 +1014,10 @@ actor PlaybackMediaStore {
         return URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg")
     }
 
-    private func invalidateCoverImageCache(at dest: URL) async {
+    private func invalidateCoverImageSave(at dest: URL) async {
         await MainActor.run {
             ImageStore.shared.invalidate(url: dest)
-            if let busted = PlaybackCachedCover.resolveURL(
+            if let busted = PlaybackSavedCover.resolveURL(
                 videoId: dest.deletingLastPathComponent().lastPathComponent
             ) {
                 ImageStore.shared.invalidate(url: busted)
@@ -1030,7 +1030,7 @@ actor PlaybackMediaStore {
         itag: Int,
         relativePath: String,
         fileURL: URL,
-        recordsPhoneOnlineCache: Bool
+        recordsPhoneOnlineSave: Bool
     ) {
         let attrs = try? fileManager.attributesOfItem(atPath: fileURL.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
@@ -1045,7 +1045,7 @@ actor PlaybackMediaStore {
             lastPlayedAt: now
         )
         #if !targetEnvironment(macCatalyst)
-        if recordsPhoneOnlineCache {
+        if recordsPhoneOnlineSave {
             phoneOnlineIndex[videoId] = entry
             persistPhoneOnlineIndex()
             return
@@ -1055,7 +1055,7 @@ actor PlaybackMediaStore {
         index[videoId] = entry
         persistIndex()
         #else
-        _ = recordsPhoneOnlineCache
+        _ = recordsPhoneOnlineSave
         #endif
     }
 
@@ -1063,7 +1063,10 @@ actor PlaybackMediaStore {
     private var phoneOnlineRoot: URL {
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL.applicationSupportDirectory
-        return base.appendingPathComponent("PlaybackOnlineCache", isDirectory: true)
+        let root = base.appendingPathComponent("PlaybackOnlineSave", isDirectory: true)
+        let legacy = base.appendingPathComponent("PlaybackOnlineCache", isDirectory: true)
+        SaveFolderMigration.migrateDirectory(from: legacy, to: root)
+        return root
     }
 
     private var phoneOnlineIndexURL: URL {
@@ -1087,7 +1090,7 @@ actor PlaybackMediaStore {
             }
         }
         if changed { persistPhoneOnlineIndex() }
-        publishPhoneOnlineCacheIdsToUI()
+        publishPhoneOnlineSaveIdsToUI()
     }
 
     private func persistPhoneOnlineIndex() {
@@ -1096,7 +1099,7 @@ actor PlaybackMediaStore {
         try? data.write(to: phoneOnlineIndexURL, options: .atomic)
     }
 
-    private func removePhoneOnlineCache(videoId: String) {
+    private func removePhoneOnlineSave(videoId: String) {
         loadPhoneOnlineIndexIfNeeded()
         if let entry = phoneOnlineIndex.removeValue(forKey: videoId) {
             let fileURL = phoneOnlineRoot.appendingPathComponent(entry.relativePath)
@@ -1108,11 +1111,11 @@ actor PlaybackMediaStore {
             try? fileManager.removeItem(at: videoDir)
         }
         persistPhoneOnlineIndex()
-        publishPhoneOnlineCacheIdsToUI()
+        publishPhoneOnlineSaveIdsToUI()
     }
 
-    private func evictPhoneOnlineCacheIfNeeded(keeping videoId: String) {
-        let budget = ImportCachePolicy.budgetBytes
+    private func evictPhoneOnlineSaveIfNeeded(keeping videoId: String) {
+        let budget = ImportSavePolicy.budgetBytes
         var total = phoneOnlineIndex.values.reduce(Int64(0)) { $0 + $1.fileSize }
         guard total > budget else { return }
         let victims = phoneOnlineIndex.values
@@ -1121,7 +1124,7 @@ actor PlaybackMediaStore {
         for entry in victims {
             guard total > budget else { break }
             total -= entry.fileSize
-            removePhoneOnlineCache(videoId: entry.videoId)
+            removePhoneOnlineSave(videoId: entry.videoId)
         }
     }
     #endif

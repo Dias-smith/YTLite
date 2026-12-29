@@ -73,11 +73,11 @@ struct YTLiteApp: App {
                     async let remoteConfig = RemoteConfigStore.fetchAndActivate()
                     await VipStore.shared.refresh()
                     #if targetEnvironment(macCatalyst)
-                    let cachedIds = await PlaybackMediaStore.shared.cachedSnapshots().map(\.videoId)
-                    MacCachedMediaIndex.shared.replace(Set(cachedIds))
+                    let savedIds = await PlaybackMediaStore.shared.savedSnapshots().map(\.videoId)
+                    MacSavedMediaIndex.shared.replace(Set(savedIds))
                     #else
-                    let phoneCachedIds = await PlaybackMediaStore.shared.phoneOnlineCachedIds()
-                    PhoneOnlineCacheIndex.shared.replace(phoneCachedIds)
+                    let phoneSavedIds = await PlaybackMediaStore.shared.phoneOnlineSavedIds()
+                    PhoneOnlineSaveIndex.shared.replace(phoneSavedIds)
                     #endif
                     _ = await remoteConfig
 
@@ -135,7 +135,7 @@ struct YTLiteApp: App {
                         playback.flushSession()
                         playback.prepareForBackgroundPlayback()
                         #if !targetEnvironment(macCatalyst)
-                        MacCacheLinkCenter.shared.disconnectForBackground()
+                        MacSaveLinkCenter.shared.disconnectForBackground()
                         #endif
                     } else if phase == .inactive {
                         playback.flushSession()

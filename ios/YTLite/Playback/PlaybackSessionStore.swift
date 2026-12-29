@@ -102,7 +102,7 @@ struct PersistedQueueItem: Codable, Equatable, Sendable {
             videoId: videoId,
             title: title,
             channelName: channelName,
-            thumbnailURL: PlaybackCachedCover.resolvedThumbnail(
+            thumbnailURL: PlaybackSavedCover.resolvedThumbnail(
                 videoId: videoId,
                 remote: thumbnailURL.flatMap(URL.init(string:))
             ),
@@ -127,9 +127,9 @@ enum PlaybackSessionStore {
 
     static func load() -> PlaybackSessionSnapshot? {
         lock.lock()
-        let cached = memory
+        let saved = memory
         lock.unlock()
-        guard var snapshot = cached ?? readSnapshotFromDisk() else { return nil }
+        guard var snapshot = saved ?? readSnapshotFromDisk() else { return nil }
         applyPosition(to: &snapshot)
         return snapshot
     }

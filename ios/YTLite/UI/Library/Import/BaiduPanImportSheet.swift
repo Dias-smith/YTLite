@@ -104,8 +104,8 @@ struct BaiduPanImportSheet: View {
             return
         }
         guard let store else { return }
-        guard await ImportNetworkGate.allowAutoCacheDownload() else {
-            message = L("import.settings.wifi_only_cache")
+        guard await ImportNetworkGate.allowAutoSaveDownload() else {
+            message = L("import.settings.wifi_only_save")
             return
         }
         isBusy = true
@@ -120,7 +120,7 @@ struct BaiduPanImportSheet: View {
                 sourceKind: .baidu,
                 store: store,
                 remoteURI: "baidu:\(file.id)",
-                cacheEligible: true
+                saveEligible: true
             )
             message = Lf("import.status.imported_n", 1)
             onImported()

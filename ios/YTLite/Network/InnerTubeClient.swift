@@ -1322,12 +1322,12 @@ enum InnerTubeClient {
 
     /// Hot keywords from Data API `videos.list` mostPopular Music titles — Android `SearchRepository.fetchHotKeywords`.
     static func fetchHotKeywords(limit: Int = CatalogConstants.hotKeywordsLimit) async -> [String] {
-        await HotKeywordsCache.shared.keywords(limit: limit)
+        await HotKeywordsSave.shared.keywords(limit: limit)
     }
 
     /// Drop all locale buckets (call when Content Region / app language changes).
-    static func invalidateHotKeywordsCache() {
-        Task { await HotKeywordsCache.shared.invalidate() }
+    static func invalidateHotKeywordsSave() {
+        Task { await HotKeywordsSave.shared.invalidate() }
     }
 
     private static func fetchCatalogMostPopularMusicTitles(limit: Int) async -> [String] {
@@ -1372,8 +1372,8 @@ enum InnerTubeClient {
     }
 
     /// One disk bucket per content locale. Refreshed on the first Search open of each local day.
-    private actor HotKeywordsCache {
-        static let shared = HotKeywordsCache()
+    private actor HotKeywordsSave {
+        static let shared = HotKeywordsSave()
         private let defaultsKey = "search.hotKeywords.daily.v1"
         private var buckets: [String: Bucket] = [:]
         private var didLoadDisk = false

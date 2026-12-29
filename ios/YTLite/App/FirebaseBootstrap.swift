@@ -130,7 +130,7 @@ enum AppAnalytics {
         log("home_feed_load", ["ok": ok, "count": count, "category": category])
     }
 
-    /// Home tab was on screen, including a cached feed. `home_feed_load` stays network-only.
+    /// Home tab was on screen, including a saved feed. `home_feed_load` stays network-only.
     static func homeSeen(category: String) {
         log("home_seen", ["category": category])
     }

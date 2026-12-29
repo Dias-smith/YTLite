@@ -90,7 +90,7 @@ struct MiniPlayerBar: View {
     private var transportControls: some View {
         #if targetEnvironment(macCatalyst)
         if let item = playback.nowPlaying {
-            MacSongCacheButton(
+            MacSongSaveButton(
                 videoId: item.videoId,
                 thumbnailURL: item.thumbnailURL,
                 isLive: currentItemIsLive,
@@ -418,7 +418,7 @@ private struct MacShrunkMiniPlayer: View {
     @ViewBuilder
     private var shrunkTransport: some View {
         if let item = playback.nowPlaying {
-            MacSongCacheButton(
+            MacSongSaveButton(
                 videoId: item.videoId,
                 thumbnailURL: item.thumbnailURL,
                 isLive: currentItemIsLive,

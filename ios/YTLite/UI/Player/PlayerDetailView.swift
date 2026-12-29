@@ -565,7 +565,7 @@ private struct AudioVinylFace: View {
     var body: some View {
         ZStack {
             // Grooves stay rasterized. The cover is loaded after the first frame,
-            // so it stays outside the raster or a cached photo never replaces the blank label.
+            // so it stays outside the raster or a saved photo never replaces the blank label.
             ZStack {
                 Circle()
                     .fill(Color.black)
@@ -624,7 +624,7 @@ private struct VinylCenterCover: View {
     /// Paint a cover that is already in memory on the first frame, instead of a gray label.
     private var labelImage: UIImage? {
         if circleKey == taskId, let circle { return circle }
-        return Self.cachedCircle(url: url, pixels: pixelBudget)
+        return Self.savedCircle(url: url, pixels: pixelBudget)
     }
 
     private var pixelBudget: Int {
@@ -642,14 +642,14 @@ private struct VinylCenterCover: View {
             return
         }
         let pixels = pixelBudget
-        if let ready = Self.cachedCircle(url: url, pixels: pixels) {
+        if let ready = Self.savedCircle(url: url, pixels: pixels) {
             circle = ready
             circleKey = taskId
         }
         // 640 matches Now Playing and the prefetch, so a weak network downloads the cover once.
         let fetchPixels = 640
         if ImageStore.shared.memoryHit(url, maxPixelSize: fetchPixels) != nil,
-           let ready = Self.cachedCircle(url: url, pixels: pixels) {
+           let ready = Self.savedCircle(url: url, pixels: pixels) {
             circle = ready
             circleKey = taskId
             return
@@ -670,31 +670,31 @@ private struct VinylCenterCover: View {
         }
     }
 
-    private static let circleCache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 48
-        return cache
+    private static let circleSave: NSCache<NSString, UIImage> = {
+        let save = NSCache<NSString, UIImage>()
+        save.countLimit = 48
+        return save
     }()
 
-    private static func circleCacheKey(url: URL, pixels: Int) -> NSString {
+    private static func circleSaveKey(url: URL, pixels: Int) -> NSString {
         "\(url.absoluteString)|\(pixels)" as NSString
     }
 
-    private static func cachedCircle(url: URL?, pixels: Int) -> UIImage? {
+    private static func savedCircle(url: URL?, pixels: Int) -> UIImage? {
         guard let url, pixels > 1 else { return nil }
-        let key = circleCacheKey(url: url, pixels: pixels)
-        if let hit = circleCache.object(forKey: key) { return hit }
+        let key = circleSaveKey(url: url, pixels: pixels)
+        if let hit = circleSave.object(forKey: key) { return hit }
         // Local cover files are already on disk. Decode them now so the label is not blank.
         let raw = ImageStore.shared.memoryImage(for: url, maxPixelSize: pixels)
             ?? (url.isFileURL ? ImageStore.shared.syncImage(for: url, maxPixelSize: pixels) : nil)
         guard let raw else { return nil }
         let cropped = centerCircle(raw)
-        circleCache.setObject(cropped, forKey: key)
+        circleSave.setObject(cropped, forKey: key)
         return cropped
     }
 
     private static func storeCircle(_ image: UIImage, url: URL, pixels: Int) {
-        circleCache.setObject(image, forKey: circleCacheKey(url: url, pixels: pixels))
+        circleSave.setObject(image, forKey: circleSaveKey(url: url, pixels: pixels))
     }
 
     /// Center-crop to a square, then clear everything outside the circle.
@@ -1000,7 +1000,7 @@ struct PlayerDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #if !targetEnvironment(macCatalyst)
-    @ObservedObject private var macLink = MacCacheLinkCenter.shared
+    @ObservedObject private var macLink = MacSaveLinkCenter.shared
     @Environment(\.selectAppTab) private var selectAppTab
     #endif
     @ObservedObject private var musicModeQuota = MusicModeQuota.shared
@@ -1304,7 +1304,7 @@ struct PlayerDetailView: View {
         .sheet(item: $playerTrackMenu, onDismiss: {
             trackActions.dismissAllOverlays()
             #if !targetEnvironment(macCatalyst)
-            MacCacheLinkCenter.shared.openTransferPageIfArmed()
+            MacSaveLinkCenter.shared.openTransferPageIfArmed()
             #endif
         }) { context in
             TrackActionSheet(context: context)
@@ -1318,7 +1318,7 @@ struct PlayerDetailView: View {
         }
         #if !targetEnvironment(macCatalyst)
         .fullScreenCover(isPresented: $macLink.showsTransferPage) {
-            MacCacheReceiveSheet {
+            MacSaveReceiveSheet {
                 trackActions.notifyListsChanged()
             }
             .environmentObject(appModel)
@@ -2011,7 +2011,7 @@ struct PlayerDetailView: View {
                 showAddPlaylist = true
             }
             #if targetEnvironment(macCatalyst)
-            MacSongCacheButton(
+            MacSongSaveButton(
                 videoId: playback.nowPlaying?.videoId ?? "",
                 thumbnailURL: playback.nowPlaying?.thumbnailURL,
                 isLive: nowPlayingIsLive,
@@ -2250,7 +2250,7 @@ struct PlayerDetailView: View {
             #if targetEnvironment(macCatalyst)
             Button {
                 let items = currentListItems.filter { selectedIds.contains($0.videoId) }
-                MacSongCacheDownloads.start(items: items, libraryStore: store, playback: playback)
+                MacSongSaveDownloads.start(items: items, libraryStore: store, playback: playback)
             } label: {
                 Image(systemName: "arrow.down.circle")
                     .font(.system(size: 17, weight: .semibold))
@@ -2260,7 +2260,7 @@ struct PlayerDetailView: View {
             }
             .buttonStyle(.plain)
             .disabled(selectedIds.isEmpty)
-            .accessibilityLabel(L("mac.cache.download"))
+            .accessibilityLabel(L("mac.save.download"))
             #endif
 
             if tab == .upNext {
@@ -2771,7 +2771,7 @@ private struct PlayerQueueRowView: View, Equatable {
             Button(action: onSelect) {
                 HStack(spacing: YTLiteLayout.stackLoose) {
                     VideoThumbnail(
-                        url: PlaybackCachedCover.resolvedThumbnail(
+                        url: PlaybackSavedCover.resolvedThumbnail(
                             videoId: item.videoId,
                             remote: item.thumbnailURL
                         ),
@@ -2801,7 +2801,7 @@ private struct PlayerQueueRowView: View, Equatable {
             .buttonStyle(.plain)
             #if targetEnvironment(macCatalyst)
             if isSelectionMode {
-                MacSongCacheButton(
+                MacSongSaveButton(
                     videoId: item.videoId,
                     thumbnailURL: item.thumbnailURL,
                     isLive: item.isLive
@@ -2827,7 +2827,7 @@ private struct PlayerQueueRowView: View, Equatable {
     }
 
     private var queueRowMenu: some View {
-        MacSongCacheSlot(videoId: item.videoId, thumbnailURL: item.thumbnailURL, isLive: item.isLive) {
+        MacSongSaveSlot(videoId: item.videoId, thumbnailURL: item.thumbnailURL, isLive: item.isLive) {
             Button(action: onMore) {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 17, weight: .semibold))
@@ -3333,7 +3333,7 @@ struct AddToPlaylistSheet: View {
                 }
                 guard !savedIds.isEmpty else { continue }
                 await MainActor.run {
-                    store.applyCachedCovers(videoIds: savedIds)
+                    store.applySavedCovers(videoIds: savedIds)
                     trackActions.notifyListsChanged()
                 }
             }

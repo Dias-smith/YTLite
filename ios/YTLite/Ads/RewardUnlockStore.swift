@@ -44,9 +44,12 @@ final class VipStore: ObservableObject {
     private var loadProductsTask: Task<Void, Never>?
     private let debugForceKey = "debug_force_vip"
     private var lastLoggedStatusKey: String?
-    private static let cachedActiveKey = "vip.cached.active"
-    private static let cachedProductKey = "vip.cached.product"
-    private static let cachedExpiryKey = "vip.cached.expiry"
+    private static let savedActiveKey = "vip.saved.active"
+    private static let savedProductKey = "vip.saved.product"
+    private static let savedExpiryKey = "vip.saved.expiry"
+    private static let legacyActiveKey = "vip.cached.active"
+    private static let legacyProductKey = "vip.cached.product"
+    private static let legacyExpiryKey = "vip.cached.expiry"
 
     private init() {
         VipProbe.log("init")
@@ -56,7 +59,7 @@ final class VipStore: ObservableObject {
         hasResolvedEntitlement = true
         VipProbe.log("init.mac", "vip_forced=1 ads=off")
         #else
-        restoreCachedEntitlement()
+        restoreSavedEntitlement()
         transactionListener = Task { await listenForTransactions() }
         storefrontListener = Task { await listenForStorefront() }
         Task {
@@ -106,7 +109,7 @@ final class VipStore: ObservableObject {
     }
 
     /// Re-fetch App Store prices / offers whenever the VIP paywall is shown.
-    /// Cached entitlement and any preloaded products stay on screen while this runs.
+    /// Saved entitlement and any preloaded products stay on screen while this runs.
     func reloadPricing() async {
         VipProbe.log("paywall.open")
         AppAnalytics.vipPaywallOpen()
@@ -301,7 +304,7 @@ final class VipStore: ObservableObject {
             VipProbe.log("entitlement.refresh.ok", "unchanged active=\(isVipActive)")
         }
         hasResolvedEntitlement = true
-        persistCachedEntitlement(active: active, productID: activeID, expiry: expiry)
+        persistSavedEntitlement(active: active, productID: activeID, expiry: expiry)
         AdEligibility.refreshInventoryIfEligible()
         // VIP → free: start ads SDK if it was skipped at launch.
         if !isVipActive {
@@ -311,15 +314,16 @@ final class VipStore: ObservableObject {
     }
 
     /// Show the last StoreKit result immediately. Expiry is checked locally.
-    private func restoreCachedEntitlement() {
+    private func restoreSavedEntitlement() {
         let defaults = UserDefaults.standard
-        guard defaults.object(forKey: Self.cachedActiveKey) != nil else { return }
-        let expiryInterval = defaults.double(forKey: Self.cachedExpiryKey)
+        migrateSavedEntitlementKeysIfNeeded(defaults)
+        guard defaults.object(forKey: Self.savedActiveKey) != nil else { return }
+        let expiryInterval = defaults.double(forKey: Self.savedExpiryKey)
         let expiry = expiryInterval > 0 ? Date(timeIntervalSince1970: expiryInterval) : nil
-        let cachedActive = defaults.bool(forKey: Self.cachedActiveKey)
-        let stillActive = cachedActive && (expiry == nil || expiry! > Date())
+        let savedActive = defaults.bool(forKey: Self.savedActiveKey)
+        let stillActive = savedActive && (expiry == nil || expiry! > Date())
         isVipActive = stillActive
-        activeProductID = stillActive ? defaults.string(forKey: Self.cachedProductKey) : nil
+        activeProductID = stillActive ? defaults.string(forKey: Self.savedProductKey) : nil
         expirationDate = stillActive ? expiry : nil
         #if DEBUG
         if debugForceVip { isVipActive = true }
@@ -327,16 +331,31 @@ final class VipStore: ObservableObject {
         hasResolvedEntitlement = true
         revision += 1
         VipProbe.log(
-            "entitlement.cache",
+            "entitlement.save",
             "active=\(isVipActive) product=\(activeProductID ?? "nil")"
         )
     }
 
-    private func persistCachedEntitlement(active: Bool, productID: String?, expiry: Date?) {
+    private func persistSavedEntitlement(active: Bool, productID: String?, expiry: Date?) {
         let defaults = UserDefaults.standard
-        defaults.set(active, forKey: Self.cachedActiveKey)
-        defaults.set(productID, forKey: Self.cachedProductKey)
-        defaults.set(expiry?.timeIntervalSince1970 ?? 0, forKey: Self.cachedExpiryKey)
+        defaults.set(active, forKey: Self.savedActiveKey)
+        defaults.set(productID, forKey: Self.savedProductKey)
+        defaults.set(expiry?.timeIntervalSince1970 ?? 0, forKey: Self.savedExpiryKey)
+    }
+
+    private func migrateSavedEntitlementKeysIfNeeded(_ defaults: UserDefaults) {
+        if defaults.object(forKey: Self.savedActiveKey) == nil,
+           let legacy = defaults.object(forKey: Self.legacyActiveKey) {
+            defaults.set(legacy, forKey: Self.savedActiveKey)
+        }
+        if defaults.object(forKey: Self.savedProductKey) == nil,
+           let legacy = defaults.object(forKey: Self.legacyProductKey) {
+            defaults.set(legacy, forKey: Self.savedProductKey)
+        }
+        if defaults.object(forKey: Self.savedExpiryKey) == nil,
+           let legacy = defaults.object(forKey: Self.legacyExpiryKey) {
+            defaults.set(legacy, forKey: Self.savedExpiryKey)
+        }
     }
 
     private static func introEligibility(for products: [Product]) async -> [String: Bool] {

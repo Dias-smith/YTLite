@@ -240,7 +240,7 @@ struct TrackActionSheet: View {
     private var canImportFromMac: Bool {
         guard let store else { return false }
         let id = context.videoId
-        guard MacCacheHTTP.isSafeTrackID(id), !LocalTrackID.isLocal(id) else { return false }
+        guard MacSaveHTTP.isSafeTrackID(id), !LocalTrackID.isLocal(id) else { return false }
         return !store.hasLocalAudioFile(videoId: id)
     }
 
@@ -248,13 +248,13 @@ struct TrackActionSheet: View {
     private func beginMacImport() {
         let item = context.asVideoItem
         let library = store
-        let connected = MacCacheLinkCenter.shared.isConnected
-        MacCacheProbe.log("menu", "id=\(item.videoId) connected=\(connected ? 1 : 0) title=\(item.title)")
+        let connected = MacSaveLinkCenter.shared.isConnected
+        MacSaveProbe.log("menu", "id=\(item.videoId) connected=\(connected ? 1 : 0) title=\(item.title)")
         if connected {
             dismiss()
             MacSingleImportBoard.shared.start(item: item, store: library)
         } else {
-            MacCacheLinkCenter.shared.armTransferPageAfterMenuDismiss()
+            MacSaveLinkCenter.shared.armTransferPageAfterMenuDismiss()
             dismiss()
         }
     }

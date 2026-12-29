@@ -260,7 +260,7 @@ struct LibraryView: View {
             .onAppear {
                 reload()
                 consumeOfflinePlaylistRequest()
-                Task { await store?.refreshOfflinePlaylistFromCache() }
+                Task { await store?.refreshOfflinePlaylistFromSave() }
                 if appModel.isLibrarySyncing {
                     handleLibrarySyncingChange(true)
                 }
@@ -1970,7 +1970,7 @@ private struct LibrarySongsPane: View, Equatable {
                     )
                     #if targetEnvironment(macCatalyst)
                     Spacer(minLength: 4)
-                    MacSongCacheButton(
+                    MacSongSaveButton(
                         videoId: item.videoId,
                         thumbnailURL: item.thumbnailURL,
                         isLive: item.isLive
@@ -2016,7 +2016,7 @@ struct LibrarySongRow: View, Equatable {
                 )
             }
             Spacer(minLength: 0)
-            MacSongCacheSlot(videoId: item.videoId, thumbnailURL: item.thumbnailURL, isLive: item.isLive) {
+            MacSongSaveSlot(videoId: item.videoId, thumbnailURL: item.thumbnailURL, isLive: item.isLive) {
                 Button {
                     onMore?()
                 } label: {
@@ -2800,7 +2800,7 @@ private struct HistorySongRow: View, Equatable {
             }
             Spacer(minLength: 0)
             if showsMore {
-                MacSongCacheSlot(
+                MacSongSaveSlot(
                     videoId: entry.item.videoId,
                     thumbnailURL: entry.item.thumbnailURL,
                     isLive: entry.item.isLive

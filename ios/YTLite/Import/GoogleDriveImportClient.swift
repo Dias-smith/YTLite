@@ -221,19 +221,19 @@ final class GoogleDriveImportClient: NSObject, ObservableObject {
     }
 
     private func resolvedAccessToken() async throws -> String {
-        if let cached = ImportSourceStore.shared.token(provider: provider) {
-            if let expiry = cached.expiry, expiry > Date().addingTimeInterval(60),
-               !cached.access.isEmpty
+        if let saved = ImportSourceStore.shared.token(provider: provider) {
+            if let expiry = saved.expiry, expiry > Date().addingTimeInterval(60),
+               !saved.access.isEmpty
             {
-                return cached.access
+                return saved.access
             }
-            if let refresh = cached.refresh, !refresh.isEmpty,
+            if let refresh = saved.refresh, !refresh.isEmpty,
                let fresh = await refreshAccessToken(using: refresh)
             {
                 return fresh
             }
-            if !cached.access.isEmpty {
-                return cached.access
+            if !saved.access.isEmpty {
+                return saved.access
             }
         }
         isAuthorized = false

@@ -18,15 +18,15 @@ final class WatchLibraryClient: ObservableObject {
     private init() {}
 
     func start() {
-        if snapshot == nil, let cached = WatchLibraryMirrorStore.load() {
-            snapshot = cached
+        if snapshot == nil, let saved = WatchLibraryMirrorStore.load() {
+            snapshot = saved
         }
         let bridge = WatchConnectivityBridge.shared
         bridge.activate()
         bindIfNeeded()
         guard !didStart else { return }
         didStart = true
-        // Launch always asks the phone once, even when a cached library is already on screen.
+        // Launch always asks the phone once, even when a saved library is already on screen.
         requestSnapshot()
         scheduleLaunchSync()
     }

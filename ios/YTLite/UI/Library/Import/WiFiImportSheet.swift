@@ -157,16 +157,16 @@ func mixtubeQRImage(for string: String) -> UIImage? {
 }
 
 #if targetEnvironment(macCatalyst)
-struct MacCacheSendSheet: View {
+struct MacSaveSendSheet: View {
     /// Sidebar page has no cover to dismiss. The transfer still stops when the page disappears.
     var showsCloseButton: Bool = true
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var server = MacCacheTransferServer.shared
+    @ObservedObject private var server = MacSaveTransferServer.shared
     #if targetEnvironment(macCatalyst)
-    @ObservedObject private var cacheIndex = MacCachedMediaIndex.shared
+    @ObservedObject private var saveIndex = MacSavedMediaIndex.shared
     #endif
-    @State private var tracks: [MacCacheTrackRecord] = []
+    @State private var tracks: [MacSaveTrackRecord] = []
     @State private var audioById: [String: URL] = [:]
     @State private var coverById: [String: URL] = [:]
     @State private var selected: Set<String> = []
@@ -217,7 +217,7 @@ struct MacCacheSendSheet: View {
                 await reload()
             }
             #if targetEnvironment(macCatalyst)
-            .onChange(of: cacheIndex.videoIds) { _, _ in
+            .onChange(of: saveIndex.videoIds) { _, _ in
                 guard loaded else { return }
                 Task { await reload() }
             }
@@ -272,7 +272,7 @@ struct MacCacheSendSheet: View {
                         .font(YTLiteType.body)
                         .foregroundStyle(YTLiteColor.onSurfaceVariant)
                         .multilineTextAlignment(.center)
-                    if let qr = mixtubeQRImage(for: MacCacheLink.payload(host: address, code: server.pairingCode)) {
+                    if let qr = mixtubeQRImage(for: MacSaveLink.payload(host: address, code: server.pairingCode)) {
                         Image(uiImage: qr)
                             .interpolation(.none)
                             .resizable()
@@ -348,7 +348,7 @@ struct MacCacheSendSheet: View {
     private var offerColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 16) {
-                Text(Lf("import.mac.cached_count", Int64(selected.count)))
+                Text(Lf("import.mac.saved_count", Int64(selected.count)))
                     .font(YTLiteType.sectionTitle)
                     .foregroundStyle(YTLiteColor.onSurface)
                 Spacer(minLength: 8)
@@ -473,8 +473,8 @@ struct MacCacheSendSheet: View {
         _ = store?.repairPlaceholderTitlesLocally()
         _ = await store?.repairPlaceholderTitlesFromNetwork()
         let hints = localSongHints()
-        let snapshots = await PlaybackMediaStore.shared.cachedDetails()
-        var records: [MacCacheTrackRecord] = []
+        let snapshots = await PlaybackMediaStore.shared.savedDetails()
+        var records: [MacSaveTrackRecord] = []
         var audio: [String: URL] = [:]
         var covers: [String: URL] = [:]
         var finished: [String: Date] = [:]
@@ -492,7 +492,7 @@ struct MacCacheSendSheet: View {
             let cover = await offerCover(videoId: snapshot.videoId, storedThumbnail: row?.thumbnailURLString)
             let hasCover = cover != nil
             records.append(
-                MacCacheTrackRecord(
+                MacSaveTrackRecord(
                     videoId: snapshot.videoId,
                     title: fields.title,
                     artist: fields.artist,
@@ -509,7 +509,7 @@ struct MacCacheSendSheet: View {
         var seen = Set(records.map(\.videoId))
         for track in store?.importedTracks() ?? [] {
             guard seen.insert(track.trackId).inserted else { continue }
-            guard MacCacheHTTP.isSafeTrackID(track.trackId) else { continue }
+            guard MacSaveHTTP.isSafeTrackID(track.trackId) else { continue }
             guard let file = LocalMediaStore.shared.audioURL(
                 trackId: track.trackId,
                 relativePath: track.localRelativePath
@@ -528,7 +528,7 @@ struct MacCacheSendSheet: View {
             let cover = await offerCover(videoId: track.trackId, storedThumbnail: track.thumbnailURLString)
             let hasCover = cover != nil
             records.append(
-                MacCacheTrackRecord(
+                MacSaveTrackRecord(
                     videoId: track.trackId,
                     title: fields.title,
                     artist: fields.artist,
@@ -596,7 +596,7 @@ struct MacCacheSendSheet: View {
     }
 
     /// Look up songs whose only stored name is the video id, then never show that id.
-    private func filledPlaceholders(_ records: [MacCacheTrackRecord]) async -> [MacCacheTrackRecord] {
+    private func filledPlaceholders(_ records: [MacSaveTrackRecord]) async -> [MacSaveTrackRecord] {
         let missing = records
             .filter { TrackTitle.isPlaceholder($0.title, videoId: $0.videoId) }
             .map(\.videoId)
@@ -608,7 +608,7 @@ struct MacCacheSendSheet: View {
             let duration = record.durationSeconds > 0
                 ? record.durationSeconds
                 : DurationFormat.seconds(from: item?.durationText)
-            return MacCacheTrackRecord(
+            return MacSaveTrackRecord(
                 videoId: record.videoId,
                 title: item?.title ?? L("import.mac.unknown_song"),
                 artist: record.artist.isEmpty ? (item?.channelName ?? "") : record.artist,
@@ -622,8 +622,8 @@ struct MacCacheSendSheet: View {
 
     /// Local `cover.jpg` when it exists. Otherwise save the artwork the library already shows, including a remote thumbnail.
     private func offerCover(videoId: String, storedThumbnail: String?) async -> URL? {
-        let cached = PlaybackCachedCover.fileURL(videoId: videoId)
-        if FileManager.default.fileExists(atPath: cached.path) { return cached }
+        let saved = PlaybackSavedCover.fileURL(videoId: videoId)
+        if FileManager.default.fileExists(atPath: saved.path) { return saved }
         let imported = ImportCoverStorage.fileURL(trackId: videoId)
         if FileManager.default.fileExists(atPath: imported.path) { return imported }
         await PlaybackMediaStore.shared.allowCovers(videoIds: [videoId])
@@ -644,7 +644,7 @@ struct MacCacheSendSheet: View {
         return url
     }
 
-    private var orderedTracks: [MacCacheTrackRecord] {
+    private var orderedTracks: [MacSaveTrackRecord] {
         tracks.sorted { sort.comesBefore($0, $1, finishedAt: finishedAt) }
     }
 
@@ -695,7 +695,7 @@ private enum MacSendSort: String, CaseIterable, Identifiable {
         }
     }
 
-    func comesBefore(_ lhs: MacCacheTrackRecord, _ rhs: MacCacheTrackRecord, finishedAt: [String: Date]) -> Bool {
+    func comesBefore(_ lhs: MacSaveTrackRecord, _ rhs: MacSaveTrackRecord, finishedAt: [String: Date]) -> Bool {
         switch self {
         case .downloadedNewest, .downloadedOldest:
             let left = finishedAt[lhs.videoId] ?? .distantPast
@@ -750,7 +750,7 @@ final class MacPhoneSyncBoard: ObservableObject {
 
     private init() {}
 
-    func present(_ requests: [MacCacheDownloadRequest], ready: Set<String>) {
+    func present(_ requests: [MacSaveDownloadRequest], ready: Set<String>) {
         rows = requests.map { request in
             let title = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return Row(
@@ -835,7 +835,7 @@ enum MacPhoneSyncPanel {
     static func show() {
         if panel == nil {
             guard let created = makePanel() else {
-                MacCacheProbe.log("sync-window", "panel=missing")
+                MacSaveProbe.log("sync-window", "panel=missing")
                 return
             }
             panel = created
@@ -1018,11 +1018,11 @@ enum MacPhoneSyncPanel {
             renderedIDs = ids
             renderedWidth = width
         }
-        let cache = MacCachedMediaIndex.shared
+        let save = MacSavedMediaIndex.shared
         let board = MacPhoneSyncBoard.shared
         for row in rows {
             guard let card = cards[row.videoId] else { continue }
-            let download = downloadFraction(row.videoId, board: board, cache: cache)
+            let download = downloadFraction(row.videoId, board: board, save: save)
             let sync = min(1, max(0, board.syncFractions[row.videoId] ?? 0))
             setFill(card.downloadFill, fraction: download, width: card.barWidth)
             setFill(card.syncFill, fraction: sync, width: card.barWidth)
@@ -1034,10 +1034,10 @@ enum MacPhoneSyncPanel {
     private static func downloadFraction(
         _ videoId: String,
         board: MacPhoneSyncBoard,
-        cache: MacCachedMediaIndex
+        save: MacSavedMediaIndex
     ) -> Double {
-        if board.downloaded.contains(videoId) || cache.videoIds.contains(videoId) { return 1 }
-        return min(1, max(0, cache.fractions[videoId] ?? 0))
+        if board.downloaded.contains(videoId) || save.videoIds.contains(videoId) { return 1 }
+        return min(1, max(0, save.fractions[videoId] ?? 0))
     }
 
     private static func contentWidth() -> CGFloat {
@@ -1352,21 +1352,21 @@ enum MacPhoneSyncPanel {
 #endif
 
 #if !targetEnvironment(macCatalyst)
-struct MacCacheReceiveSheet: View {
+struct MacSaveReceiveSheet: View {
     var onImported: () -> Void
 
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.selectAppTab) private var selectAppTab
     @EnvironmentObject private var appModel: AppModel
-    @ObservedObject private var link = MacCacheLinkCenter.shared
-    @StateObject private var browser = MacCacheTransferBrowser()
+    @ObservedObject private var link = MacSaveLinkCenter.shared
+    @StateObject private var browser = MacSaveTransferBrowser()
     @State private var selectedDeviceID: String?
     @State private var address = Self.storedAddress()
     @State private var code = ""
     @FocusState private var focusedField: MacField?
-    @State private var session: MacCacheTransferSession?
-    @State private var tracks: [MacCacheTrackRecord] = []
+    @State private var session: MacSaveTransferSession?
+    @State private var tracks: [MacSaveTrackRecord] = []
     @State private var selected: Set<String> = []
     @State private var message: String?
     @State private var toastMessage: String?
@@ -1374,7 +1374,7 @@ struct MacCacheReceiveSheet: View {
     @State private var importSummaryCount = 0
     @State private var isBusy = false
     @State private var progressText: String?
-    @StateObject private var transfer = MacCacheImportProgress()
+    @StateObject private var transfer = MacSaveImportProgress()
     @State private var importTask: Task<Void, Never>?
     @State private var showScanner = false
     @State private var showDisconnectConfirm = false
@@ -1583,8 +1583,8 @@ struct MacCacheReceiveSheet: View {
                 browser.stop()
             }
             .sheet(isPresented: $showScanner) {
-                MacCacheQRScanner { raw in
-                    guard let link = MacCacheLink.parse(raw) else { return false }
+                MacSaveQRScanner { raw in
+                    guard let link = MacSaveLink.parse(raw) else { return false }
                     address = link.host
                     code = link.code
                     showScanner = false
@@ -1888,7 +1888,7 @@ struct MacCacheReceiveSheet: View {
         var seen = Set<String>()
         return store.historyVideos().filter { item in
             guard seen.insert(item.videoId).inserted else { return false }
-            guard MacCacheHTTP.isSafeTrackID(item.videoId) else { return false }
+            guard MacSaveHTTP.isSafeTrackID(item.videoId) else { return false }
             return !phoneAlreadyKeeps(item.videoId)
         }
     }
@@ -1902,7 +1902,7 @@ struct MacCacheReceiveSheet: View {
             .compactMap { entry -> VideoItem? in
                 guard let track = store.storedTrack(for: entry, live: live) else { return nil }
                 guard seen.insert(track.trackId).inserted else { return nil }
-                guard MacCacheHTTP.isSafeTrackID(track.trackId) else { return nil }
+                guard MacSaveHTTP.isSafeTrackID(track.trackId) else { return nil }
                 guard !phoneAlreadyKeeps(track.trackId) else { return nil }
                 return track.asVideoItem
             }
@@ -2067,10 +2067,16 @@ struct MacCacheReceiveSheet: View {
         case code
     }
 
-    private static let addressKey = "ytlite.mac-cache.last-address"
+    private static let addressKey = "ytlite.mac-save.last-address"
+    private static let legacyAddressKey = "ytlite.mac-cache.last-address"
 
     private static func storedAddress() -> String {
-        let raw = UserDefaults.standard.string(forKey: addressKey)?
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: addressKey) == nil,
+           let legacy = defaults.string(forKey: legacyAddressKey) {
+            defaults.set(legacy, forKey: addressKey)
+        }
+        let raw = defaults.string(forKey: addressKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return isIPv4(raw) ? raw : ""
     }
@@ -2108,7 +2114,7 @@ struct MacCacheReceiveSheet: View {
         !isBusy && pairEndpoint != nil && code.trimmingCharacters(in: .whitespaces).count >= 4
     }
 
-    private var selectedDevice: MacCacheTransferBrowser.Device? {
+    private var selectedDevice: MacSaveTransferBrowser.Device? {
         browser.devices.first { $0.id == selectedDeviceID } ?? browser.devices.first
     }
 
@@ -2116,7 +2122,7 @@ struct MacCacheReceiveSheet: View {
     private var pairEndpoint: NWEndpoint? {
         let host = address.trimmingCharacters(in: .whitespacesAndNewlines)
         if Self.isIPv4(host) {
-            return .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: MacCacheHTTP.port)!)
+            return .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: MacSaveHTTP.port)!)
         }
         return selectedDevice?.endpoint
     }
@@ -2146,14 +2152,14 @@ struct MacCacheReceiveSheet: View {
     }
 
     /// Reloads the Mac's current offer. Songs the user already unchecked stay unchecked.
-    private func loadOffer(_ session: MacCacheTransferSession) async {
+    private func loadOffer(_ session: MacSaveTransferSession) async {
         do {
             let listed = try await session.tracks()
             showMacOffer(listed, selectingNew: true)
             self.message = nil
         } catch is CancellationError {
             return
-        } catch MacCacheTransferError.unauthorized {
+        } catch MacSaveTransferError.unauthorized {
             noteLinkRejected()
         } catch {
             message = error.localizedDescription
@@ -2166,7 +2172,7 @@ struct MacCacheReceiveSheet: View {
         message = nil
         defer { isBusy = false }
         do {
-            let paired = try await MacCacheTransferSession.pair(
+            let paired = try await MacSaveTransferSession.pair(
                 endpoint: endpoint,
                 code: code.trimmingCharacters(in: .whitespacesAndNewlines)
             )
@@ -2175,14 +2181,14 @@ struct MacCacheReceiveSheet: View {
             link.adopt(paired)
             showMacOffer(listed, selectingNew: false)
             browser.stop()
-            MacCacheProbe.log("pair", "tracks=\(listed.count)")
+            MacSaveProbe.log("pair", "tracks=\(listed.count)")
         } catch is CancellationError {
             return
-        } catch MacCacheTransferError.unauthorized {
-            MacCacheProbe.log("pair-fail", "unauthorized")
+        } catch MacSaveTransferError.unauthorized {
+            MacSaveProbe.log("pair-fail", "unauthorized")
             message = L("import.mac.pair_failed")
         } catch {
-            MacCacheProbe.log("pair-fail", error.localizedDescription)
+            MacSaveProbe.log("pair-fail", error.localizedDescription)
             message = L("import.mac.same_wifi")
         }
     }
@@ -2191,13 +2197,13 @@ struct MacCacheReceiveSheet: View {
     private func syncFromPhone(_ items: [VideoItem]) async {
         guard let session, let store else { return }
         var seen = Set<String>()
-        let requests: [MacCacheDownloadRequest] = items.compactMap { item in
+        let requests: [MacSaveDownloadRequest] = items.compactMap { item in
             guard seen.insert(item.videoId).inserted,
                   !item.isLive,
-                  MacCacheHTTP.isSafeTrackID(item.videoId),
+                  MacSaveHTTP.isSafeTrackID(item.videoId),
                   !phoneAlreadyKeeps(item.videoId)
             else { return nil }
-            return MacCacheDownloadRequest(
+            return MacSaveDownloadRequest(
                 videoId: item.videoId,
                 title: item.title,
                 artist: item.channelName,
@@ -2211,7 +2217,7 @@ struct MacCacheReceiveSheet: View {
         }
         isSyncing = true
         message = nil
-        MacCacheProbe.log("sync-start", "count=\(requests.count)")
+        MacSaveProbe.log("sync-start", "count=\(requests.count)")
         defer {
             isSyncing = false
             progressText = nil
@@ -2232,7 +2238,7 @@ struct MacCacheReceiveSheet: View {
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 if Task.isCancelled { return }
                 status = try await session.downloadStatuses()
-                MacCacheProbe.log(
+                MacSaveProbe.log(
                     "sync-wait",
                     "ready=\(status.filter { $0.state == "ready" && requestedIDs.contains($0.videoId) }.count) pending=\(status.filter { $0.state == "queued" && requestedIDs.contains($0.videoId) }.count) failed=\(status.filter { $0.state == "failed" && requestedIDs.contains($0.videoId) }.count) total=\(requests.count)"
                 )
@@ -2248,7 +2254,7 @@ struct MacCacheReceiveSheet: View {
                 records = listed.filter { ready.contains($0.videoId) }
             }
             if records.isEmpty {
-                MacCacheProbe.log("sync-empty", "failed=\(failed.count)")
+                MacSaveProbe.log("sync-empty", "failed=\(failed.count)")
                 message = failed.isEmpty ? L("import.mac.sync_none") : Lf("import.mac.sync_failed", Int64(failed.count))
                 return
             }
@@ -2261,11 +2267,11 @@ struct MacCacheReceiveSheet: View {
             }
         } catch is CancellationError {
             return
-        } catch MacCacheTransferError.unauthorized {
-            MacCacheProbe.log("sync-fail", "unauthorized")
+        } catch MacSaveTransferError.unauthorized {
+            MacSaveProbe.log("sync-fail", "unauthorized")
             noteLinkRejected()
         } catch {
-            MacCacheProbe.log("sync-fail", error.localizedDescription)
+            MacSaveProbe.log("sync-fail", error.localizedDescription)
             message = L("import.mac.same_wifi")
         }
     }
@@ -2285,7 +2291,7 @@ struct MacCacheReceiveSheet: View {
         }
         isBusy = true
         message = nil
-        MacCacheProbe.log("import-start", "count=\(pending.count) already=\(already.count)")
+        MacSaveProbe.log("import-start", "count=\(pending.count) already=\(already.count)")
         defer { isBusy = false }
         var done = 0
         var failed = 0
@@ -2295,7 +2301,7 @@ struct MacCacheReceiveSheet: View {
             done += 1
             progressText = Lf("import.mac.progress", Int64(done), Int64(pending.count))
             transfer.begin(title: track.title)
-            let uri = "mac-cache:\(track.videoId)"
+            let uri = MacSaveLink.uri(for: track.videoId)
             let ext = track.fileExtension.filter { $0.isLetter || $0.isNumber }
             let safeExt = ext.isEmpty ? "m4a" : ext.lowercased()
             let audioURL = FileManager.default.temporaryDirectory
@@ -2308,7 +2314,7 @@ struct MacCacheReceiveSheet: View {
                 }
                 try Task.checkCancellation()
                 transfer.flush()
-                MacCacheProbe.log("ingest-start", "title=\(track.title) pct=\(transfer.percent)")
+                MacSaveProbe.log("ingest-start", "title=\(track.title) pct=\(transfer.percent)")
                 let result = try await ImportIngestService.shared.ingestFileURL(
                     audioURL,
                     sourceKind: .mac,
@@ -2316,7 +2322,7 @@ struct MacCacheReceiveSheet: View {
                     titleHint: track.title,
                     artistHint: track.artist,
                     remoteURI: uri,
-                    cacheEligible: false
+                    saveEligible: false
                 )
                 if let row = store.track(id: result.trackId),
                    row.remoteURI == nil || row.remoteURI?.isEmpty == true {
@@ -2339,12 +2345,12 @@ struct MacCacheReceiveSheet: View {
                     try? FileManager.default.removeItem(at: audioURL)
                     break
                 }
-                MacCacheProbe.log("import-fail", "id=\(track.videoId) \(error.localizedDescription)")
+                MacSaveProbe.log("import-fail", "id=\(track.videoId) \(error.localizedDescription)")
                 failed += 1
                 try? FileManager.default.removeItem(at: audioURL)
             }
         }
-        MacCacheProbe.log("import-done", "imported=\(importedCount) failed=\(failed) cancelled=\(Task.isCancelled ? 1 : 0)")
+        MacSaveProbe.log("import-done", "imported=\(importedCount) failed=\(failed) cancelled=\(Task.isCancelled ? 1 : 0)")
         progressText = nil
         transfer.begin(title: "")
         if Task.isCancelled { return }
@@ -2369,14 +2375,14 @@ struct MacCacheReceiveSheet: View {
            ) != nil {
             return true
         }
-        guard let transferred = store.importedTrack(remoteURI: "mac-cache:\(videoId)") else { return false }
+        guard let transferred = store.importedTrack(remoteURI: MacSaveLink.uri(for: videoId)) else { return false }
         return LocalMediaStore.shared.audioURL(
             trackId: transferred.trackId,
             relativePath: transferred.localRelativePath
         ) != nil
     }
 
-    private func showMacOffer(_ listed: [MacCacheTrackRecord], selectingNew: Bool) {
+    private func showMacOffer(_ listed: [MacSaveTrackRecord], selectingNew: Bool) {
         let previous = Set(tracks.map(\.videoId))
         let visible = listed.filter { !phoneAlreadyKeeps($0.videoId) }
         let ids = Set(visible.map(\.videoId))
@@ -2398,13 +2404,13 @@ struct MacCacheReceiveSheet: View {
 
     /// Fills a cover for a song that is already on the phone but never received artwork.
     private func repairExistingCovers(
-        _ tracks: [MacCacheTrackRecord],
-        session: MacCacheTransferSession,
+        _ tracks: [MacSaveTrackRecord],
+        session: MacSaveTransferSession,
         store: LibraryStore
     ) async {
         for track in tracks {
             if Task.isCancelled { return }
-            guard let row = store.importedTrack(remoteURI: "mac-cache:\(track.videoId)") else { continue }
+            guard let row = store.importedTrack(remoteURI: MacSaveLink.uri(for: track.videoId)) else { continue }
             await attachTransferredCover(
                 videoId: track.videoId,
                 trackId: row.trackId,
@@ -2417,7 +2423,7 @@ struct MacCacheReceiveSheet: View {
     private func attachTransferredCover(
         videoId: String,
         trackId: String,
-        session: MacCacheTransferSession,
+        session: MacSaveTransferSession,
         store: LibraryStore
     ) async {
         guard ImportIngestService.shared.coverNeedsReplacement(trackId: trackId) else { return }
@@ -2471,7 +2477,7 @@ struct MacCacheReceiveSheet: View {
     }
 
     private func noteLinkRejected() {
-        MacCacheProbe.log("link", "rejected")
+        MacSaveProbe.log("link", "rejected")
         message = L("import.mac.pair_failed")
         link.disconnect()
     }
@@ -2940,7 +2946,7 @@ private struct MacKeyboardDismissInstaller: UIViewRepresentable {
 
 /// Phone-side transfer meter. Socket callbacks publish through this object.
 /// Writing `@State` from those callbacks captured a view copy that stayed at 0%.
-final class MacCacheImportProgress: ObservableObject, @unchecked Sendable {
+final class MacSaveImportProgress: ObservableObject, @unchecked Sendable {
     @MainActor @Published private(set) var fraction: Double = 0
     @MainActor @Published private(set) var title = ""
     @MainActor var percent: Int { Int((fraction * 100).rounded()) }
@@ -2957,10 +2963,10 @@ final class MacCacheImportProgress: ObservableObject, @unchecked Sendable {
         latestReceived = 0
         latestTotal = 0
         lock.unlock()
-        MacCacheProbe.reset("cb")
-        MacCacheProbe.reset("ui")
-        MacCacheProbe.reset("ui-flush")
-        MacCacheProbe.log("ui-reset", "title=\(title)")
+        MacSaveProbe.reset("cb")
+        MacSaveProbe.reset("ui")
+        MacSaveProbe.reset("ui-flush")
+        MacSaveProbe.log("ui-reset", "title=\(title)")
     }
 
     /// Called from the socket queue. The sample is stored immediately and published on the main queue.
@@ -2969,7 +2975,7 @@ final class MacCacheImportProgress: ObservableObject, @unchecked Sendable {
         latestReceived = received
         latestTotal = total
         lock.unlock()
-        MacCacheProbe.logProgress("cb", received: received, total: total)
+        MacSaveProbe.logProgress("cb", received: received, total: total)
         DispatchQueue.main.async { [weak self] in
             self?.publish(received: received, total: total, stage: "ui")
         }
@@ -2983,7 +2989,7 @@ final class MacCacheImportProgress: ObservableObject, @unchecked Sendable {
         let total = latestTotal
         lock.unlock()
         guard total > 0 else {
-            MacCacheProbe.log("ui-flush", "no samples — callback never reported a length")
+            MacSaveProbe.log("ui-flush", "no samples — callback never reported a length")
             return
         }
         publish(received: received, total: total, stage: "ui-flush")
@@ -2993,26 +2999,26 @@ final class MacCacheImportProgress: ObservableObject, @unchecked Sendable {
     private func publish(received: Int64, total: Int64, stage: String) {
         let next = total > 0 ? min(1, Double(received) / Double(total)) : 0
         fraction = next
-        MacCacheProbe.logProgress(stage, received: received, total: total)
+        MacSaveProbe.logProgress(stage, received: received, total: total)
     }
 }
 
 #if !targetEnvironment(macCatalyst)
-private struct MacCacheQRScanner: UIViewControllerRepresentable {
+private struct MacSaveQRScanner: UIViewControllerRepresentable {
     var onCode: (String) -> Bool
 
-    func makeUIViewController(context: Context) -> MacCacheQRScannerController {
-        let controller = MacCacheQRScannerController()
+    func makeUIViewController(context: Context) -> MacSaveQRScannerController {
+        let controller = MacSaveQRScannerController()
         controller.onCode = onCode
         return controller
     }
 
-    func updateUIViewController(_ controller: MacCacheQRScannerController, context: Context) {
+    func updateUIViewController(_ controller: MacSaveQRScannerController, context: Context) {
         controller.onCode = onCode
     }
 }
 
-private final class MacCacheQRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+private final class MacSaveQRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onCode: ((String) -> Bool)?
     private let session = AVCaptureSession()
     private let preview = AVCaptureVideoPreviewLayer()

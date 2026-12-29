@@ -45,10 +45,10 @@ final class LibrarySyncService {
         SyncProbe.logTrace("save.local", "phase=after_push ms=\(SyncProbe.ms(since: tSave2))")
 
         if playlistPull.ready, let userId = auth.userId {
-            store.persistAccountLibraryCache(userId: userId)
+            store.persistAccountLibrarySave(userId: userId)
         }
 
-        await store.refreshPhoneOnlineCacheRetention()
+        await store.refreshPhoneOnlineSaveRetention()
         SyncProbe.logTrace("bidirectional.end", "total_ms=\(SyncProbe.ms(since: t0))")
     }
 
@@ -400,7 +400,7 @@ final class LibrarySyncService {
             )
             return PlaylistPullOutcome(orphans: adoptedOrphans, ready: true)
         } catch {
-            // Soft-fail. Keep the previous account cache.
+            // Soft-fail. Keep the previous account save.
             SyncProbe.logTrace("pull.playlists.end", "error=1 ms=\(SyncProbe.ms(since: t0))")
             return PlaylistPullOutcome(orphans: adoptedOrphans, ready: false)
         }

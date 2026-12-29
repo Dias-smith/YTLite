@@ -28,8 +28,8 @@ final class LibraryTrack {
     var contentHash: String?
     /// Remote locator for NAS/cloud re-fetch (`webdav://…`, `gdrive:fileId`, …).
     var remoteURI: String?
-    /// When true, file may be LRU-evicted under import cache budget (NAS/cloud caches only).
-    var cacheEligible: Bool = false
+    /// When true, file may be LRU-evicted under import save budget (NAS/cloud saves only).
+    @Attribute(originalName: "cacheEligible") var saveEligible: Bool = false
     /// Title is blank or equal to the video id. Startup repair queries this instead of every row.
     var titleIsPlaceholder: Bool = false
 
@@ -52,7 +52,7 @@ final class LibraryTrack {
         bookmarkData: Data? = nil,
         contentHash: String? = nil,
         remoteURI: String? = nil,
-        cacheEligible: Bool = false
+        saveEligible: Bool = false
     ) {
         self.trackId = trackId
         self.title = title
@@ -72,7 +72,7 @@ final class LibraryTrack {
         self.bookmarkData = bookmarkData
         self.contentHash = contentHash
         self.remoteURI = remoteURI
-        self.cacheEligible = cacheEligible
+        self.saveEligible = saveEligible
         self.titleIsPlaceholder = TrackTitle.isPlaceholder(title, videoId: trackId)
     }
 
@@ -99,7 +99,7 @@ final class LibraryTrack {
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: " · "),
-            thumbnailURL: PlaybackCachedCover.resolvedThumbnail(
+            thumbnailURL: PlaybackSavedCover.resolvedThumbnail(
                 videoId: trackId,
                 remote: ImportCoverStorage.resolveURL(
                     trackId: trackId,
