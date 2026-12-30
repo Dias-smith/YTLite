@@ -70,7 +70,7 @@ enum PlaybackStorePolicy {
     }
 }
 
-/// Current network path. Phone replay-save files are readable only while this is connected.
+/// Current network path. A phone replay-save file can start only while this is connected.
 enum PlaybackNetworkReachability {
     static let pathDidChangeNotification = Notification.Name("ytlite.playback.networkPathDidChange")
 

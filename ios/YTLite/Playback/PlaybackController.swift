@@ -340,9 +340,6 @@ final class PlaybackController: ObservableObject {
     private var playbackStoreContext: PlaybackStoreContext?
     /// Set once the current song has passed the save threshold, or is already a local file.
     private var playbackStoreThresholdMet = false
-    /// True while the current item is a phone replay-save file. That file may play only while online.
-    private var playingFromPhoneOnlineSave = false
-    private var phoneSaveNetworkObserver: NSObjectProtocol?
     /// How many songs in a row failed with `consecutiveAutoSkipError`.
     private var consecutiveAutoSkipFailures = 0
     /// Error kind of the current auto-skip streak. A different kind starts over.
@@ -467,7 +464,6 @@ final class PlaybackController: ObservableObject {
         restoreSession()
         refreshRemoteCommandEnabled()
         installPlaybackSurfaceSync()
-        installPhoneSaveNetworkGuard()
     }
 
     /// Song or play/pause changes. `@Published` emits in `willSet`, so the push
@@ -1167,7 +1163,6 @@ final class PlaybackController: ObservableObject {
         audioFedFromMuxed = false
         playbackStoreContext = nil
         playbackStoreThresholdMet = false
-        playingFromPhoneOnlineSave = false
         cancelScheduledNextPrepare()
         AdSceneLifecycle.cancelPlayStartInterstitial()
         AdSceneLifecycle.recordFirstInteraction(source: "play_request")
@@ -1370,7 +1365,6 @@ final class PlaybackController: ObservableObject {
                     await PlaybackMediaStore.shared.touchPhoneOnlineSave(videoId: expectedVideoId)
                     lastError = nil
                     playingFromPrepare = false
-                    playingFromPhoneOnlineSave = true
                     playbackStoreContext = nil
                     playbackStoreThresholdMet = true
                     PlayProbe.log(
@@ -2060,10 +2054,6 @@ final class PlaybackController: ObservableObject {
             "play.item",
             "video=\(nowPlaying?.videoId ?? "-") resume=\(resumePlaying) \(handoffItemSummary(avItem))"
         )
-        if playingFromPhoneOnlineSave, !PlaybackNetworkReachability.isConnectedNow() {
-            stopPhoneOnlineSaveForMissingNetwork(videoId: nowPlaying?.videoId)
-            return
-        }
         observePlayerItem(avItem, videoId: nowPlaying?.videoId)
         if let player {
             player.replaceCurrentItem(with: avItem)
@@ -3437,31 +3427,7 @@ final class PlaybackController: ObservableObject {
         resumePlayback()
     }
 
-    private func installPhoneSaveNetworkGuard() {
-        #if targetEnvironment(macCatalyst)
-        return
-        #else
-        PlaybackNetworkReachability.prepare()
-        guard phoneSaveNetworkObserver == nil else { return }
-        phoneSaveNetworkObserver = NotificationCenter.default.addObserver(
-            forName: PlaybackNetworkReachability.pathDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let connected = (note.userInfo?["connected"] as? Bool) ?? PlaybackNetworkReachability.isConnectedNow()
-            Task { @MainActor in
-                self?.handlePhoneSaveNetworkPath(connected: connected)
-            }
-        }
-        #endif
-    }
-
-    private func handlePhoneSaveNetworkPath(connected: Bool) {
-        guard playingFromPhoneOnlineSave, !connected else { return }
-        stopPhoneOnlineSaveForMissingNetwork(videoId: nowPlaying?.videoId)
-    }
-
-    /// Phone replay-save files stay on disk, but playback stops until the network is back.
+    /// A phone replay-save file can start only while the network is connected.
     private func stopPhoneOnlineSaveForMissingNetwork(videoId: String?) {
         resolveTask?.cancel()
         player?.pause()
@@ -3480,10 +3446,6 @@ final class PlaybackController: ObservableObject {
     /// mode, can start as soon as the player has data.
     private func resumePlayback() {
         guard let player else { return }
-        if playingFromPhoneOnlineSave, !PlaybackNetworkReachability.isConnectedNow() {
-            stopPhoneOnlineSaveForMissingNetwork(videoId: nowPlaying?.videoId)
-            return
-        }
         if currentItemUsesAudioLoader {
             player.automaticallyWaitsToMinimizeStalling = true
             player.rate = playbackSpeed
