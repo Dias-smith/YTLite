@@ -565,6 +565,40 @@ final class PlaybackController: ObservableObject {
         persistSession(immediate: true)
     }
 
+    /// Start a library playlist from the player. If the first song is already loaded,
+    /// keep that playback and still replace Up Next with this playlist.
+    func playPlaylist(
+        items: [VideoItem],
+        sourcePlaylistId: String,
+        analyticsSource: String = "player_playlist"
+    ) {
+        guard !items.isEmpty else { return }
+        if nowPlaying?.videoId == items[0].videoId {
+            analyticsPlaySource = analyticsSource
+            self.sourcePlaylistId = sourcePlaylistId
+            originalOrder = items
+            if shuffleEnabled {
+                var rest = items
+                let current = rest.remove(at: 0)
+                rest.shuffle()
+                queue = [current] + rest
+                queueIndex = 0
+            } else {
+                queue = items
+                queueIndex = 0
+            }
+            persistSession(immediate: true)
+            resumeCurrentPlaybackIfNeeded()
+            return
+        }
+        play(
+            items: items,
+            startAt: 0,
+            sourcePlaylistId: sourcePlaylistId,
+            analyticsSource: analyticsSource
+        )
+    }
+
     /// Consume a song queued by tapping the daily listen notification.
     func consumePendingDailyListenIfNeeded() {
         guard let item = PendingDailyListenPlayback.consume() else { return }

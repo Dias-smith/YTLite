@@ -1014,6 +1014,7 @@ struct PlayerDetailView: View {
     @State private var shareURL: URL?
     @State private var showAddPlaylist = false
     @State private var showSaveList = false
+    @State private var showSwitchPlaylist = false
     @State private var overlayVisible = true
     @State private var hideTask: Task<Void, Never>?
     @State private var tab: PlayerTab = .upNext
@@ -1277,6 +1278,19 @@ struct PlayerDetailView: View {
             AddToPlaylistSheet(items: currentTrackItems)
                 .environmentObject(trackActions)
                 .environmentObject(playback)
+        }
+        .sheet(isPresented: $showSwitchPlaylist) {
+            PlayerSwitchPlaylistSheet(
+                currentPlaylistId: playback.sourcePlaylistId,
+                onSelect: { playlistId in
+                    playLibraryPlaylist(id: playlistId)
+                    showSwitchPlaylist = false
+                }
+            )
+            .environment(\.libraryStore, store)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(YTLiteColor.surfaceElevated)
         }
         .sheet(isPresented: $showSaveList) {
             AddToPlaylistSheet(items: playlistSaveItems)
@@ -2123,6 +2137,9 @@ struct PlayerDetailView: View {
                     tab = item
                 }
             }
+            YTLiteChip(title: L("player.switch_playlist"), selected: false) {
+                showSwitchPlaylist = true
+            }
             Spacer(minLength: 0)
         }
     }
@@ -2422,6 +2439,33 @@ struct PlayerDetailView: View {
         guard let index = related.firstIndex(where: { $0.videoId == videoId }) else { return }
         playback.play(items: related, startAt: index, analyticsSource: "related")
         AppAnalytics.relatedTap()
+    }
+
+    private func playLibraryPlaylist(id playlistId: String) {
+        guard let store, let playlist = store.playlist(id: playlistId) else { return }
+        let items = switchPlaylistItems(playlist, store: store)
+        guard !items.isEmpty else { return }
+        playback.playPlaylist(
+            items: items,
+            sourcePlaylistId: playlist.playlistId,
+            analyticsSource: "player_playlist"
+        )
+    }
+
+    private func switchPlaylistItems(_ playlist: LibraryPlaylist, store: LibraryStore) -> [VideoItem] {
+        let metaById = Dictionary(uniqueKeysWithValues: store.allMetadata().map { ($0.trackId, $0) })
+        if playlist.systemType == SystemPlaylistType.imported {
+            return store.offlinePlaylistTracks().map {
+                store.displayItem(for: $0.asVideoItem, metaById: metaById)
+            }
+        }
+        let live = store.liveTracksByIdentifier()
+        return playlist.entries
+            .sorted { $0.position < $1.position }
+            .compactMap { entry -> VideoItem? in
+                guard let track = store.storedTrack(for: entry, live: live) else { return nil }
+                return store.displayItem(for: track.asVideoItem, metaById: metaById)
+            }
     }
 
     private func applySort(_ sort: PlayerListSort) {
@@ -3357,4 +3401,99 @@ struct AddToPlaylistSheet: View {
         default: return "music.note.list"
         }
     }
+}
+
+/// Player chip sheet: pick a library playlist and start playing it.
+private struct PlayerSwitchPlaylistSheet: View {
+    let currentPlaylistId: String?
+    var onSelect: (String) -> Void
+    @Environment(\.libraryStore) private var store
+    @State private var playlists: [SwitchPlaylistRow] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            YTLiteSheetGrabHandle()
+            YTLiteSheetTitle(title: L("player.switch_playlist"))
+            Divider().overlay(YTLiteColor.surfaceVariant)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(playlists) { row in
+                        let playlist = row.playlist
+                        let isCurrent = playlist.playlistId == currentPlaylistId
+                        Button {
+                            onSelect(playlist.playlistId)
+                        } label: {
+                            HStack(spacing: YTLiteLayout.stackLoose) {
+                                Image(systemName: playlistRowIcon(for: playlist))
+                                    .font(.system(size: YTLiteSheetChrome.iconSize, weight: .regular))
+                                    .foregroundStyle(YTLiteColor.onSurface)
+                                    .frame(width: YTLiteSheetChrome.iconColumn, alignment: .center)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(displayName(playlist))
+                                        .font(isCurrent ? YTLiteType.labelEmphasized : YTLiteType.body)
+                                        .foregroundStyle(isCurrent ? YTLiteColor.accent : YTLiteColor.onSurface)
+                                    Text(Lf("common.n_songs", row.songCount))
+                                        .font(YTLiteType.meta)
+                                        .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, YTLiteLayout.screenPadding)
+                            .padding(.vertical, YTLiteSheetChrome.rowVertical)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(YTLiteColor.surfaceElevated)
+        .onAppear { reloadPlaylists() }
+    }
+
+    private func reloadPlaylists() {
+        var items = store?.playlistsInLibraryOrder() ?? []
+        if let imported = store?.importedPlaylist() {
+            if let likedIndex = items.firstIndex(where: { $0.systemType == SystemPlaylistType.favorites }) {
+                items.insert(imported, at: likedIndex + 1)
+            } else {
+                items.insert(imported, at: 0)
+            }
+        }
+        let importedCount = store?.offlinePlaylistTracks().count ?? 0
+        playlists = items.compactMap { playlist in
+            guard let store else { return nil }
+            let count = playlist.systemType == SystemPlaylistType.imported
+                ? importedCount
+                : store.resolvedTrackCount(for: playlist)
+            guard count > 0 else { return nil }
+            return SwitchPlaylistRow(playlist: playlist, songCount: count)
+        }
+    }
+
+    private func displayName(_ playlist: LibraryPlaylist) -> String {
+        switch playlist.systemType {
+        case SystemPlaylistType.favorites: return L("library.liked")
+        case SystemPlaylistType.watchLater: return L("library.watch_later")
+        case SystemPlaylistType.imported: return L("import.list.title")
+        default: return playlist.name
+        }
+    }
+
+    private func playlistRowIcon(for playlist: LibraryPlaylist) -> String {
+        switch playlist.systemType {
+        case SystemPlaylistType.favorites: return "hand.thumbsup"
+        case SystemPlaylistType.imported: return "square.and.arrow.down"
+        default: return "music.note.list"
+        }
+    }
+}
+
+private struct SwitchPlaylistRow: Identifiable {
+    var id: String { playlist.playlistId }
+    let playlist: LibraryPlaylist
+    let songCount: Int
 }
