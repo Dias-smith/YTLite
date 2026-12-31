@@ -6,6 +6,7 @@ struct TrackActionHost<Content: View>: View {
     @StateObject private var presenter = TrackActionPresenter()
     @StateObject private var playlistPresenter = PlaylistActionPresenter()
     @ViewBuilder var content: () -> Content
+    @EnvironmentObject private var appModel: AppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var renameText = ""
@@ -26,6 +27,7 @@ struct TrackActionHost<Content: View>: View {
                 if let context = presenter.context {
                     TrackActionSheet(context: context)
                         .environmentObject(presenter)
+                        .environmentObject(appModel)
                         .environment(\.libraryStore, libraryStore)
                         .presentationDetents(
                             YTLiteAdaptive.sheetDetents(

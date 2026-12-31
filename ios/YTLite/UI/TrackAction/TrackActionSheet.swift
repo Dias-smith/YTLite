@@ -4,6 +4,7 @@ struct TrackActionSheet: View {
     let context: TrackActionContext
     @EnvironmentObject private var playback: PlaybackController
     @EnvironmentObject private var trackActions: TrackActionPresenter
+    @EnvironmentObject private var appModel: AppModel
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -159,6 +160,7 @@ struct TrackActionSheet: View {
         .sheet(isPresented: $trackActions.showEditInfo) {
             EditTrackMetadataSheet(context: context)
                 .environmentObject(trackActions)
+                .environmentObject(appModel)
                 .environment(\.libraryStore, store)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)

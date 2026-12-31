@@ -547,6 +547,7 @@ struct VipView: View {
             )
             benefitRow(icon: "paintpalette", text: L("vip.benefit_themes"))
             benefitRow(icon: "photo", text: L("vip.benefit_photo_background"))
+            benefitRow(icon: "pencil", text: L("vip.benefit_edit_info"))
         }
         .frame(maxWidth: 320, alignment: .leading)
         .frame(maxWidth: .infinity)

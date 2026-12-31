@@ -7,8 +7,10 @@ struct EditTrackMetadataSheet: View {
     @Environment(\.libraryStore) private var store
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var appModel: AppModel
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var rewardUnlocks = RewardUnlockStore.shared
+    @ObservedObject private var vip = VipStore.shared
 
     @State private var titleText = ""
     @State private var artistText = ""
@@ -23,6 +25,7 @@ struct EditTrackMetadataSheet: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var previewRevision = 0
     @State private var showSaveRewardPrompt = false
+    @State private var showVip = false
     @State private var isPresentingReward = false
 
     private var previewURL: URL? {
@@ -75,15 +78,20 @@ struct EditTrackMetadataSheet: View {
         .onDisappear {
             AdSceneLifecycle.setUIBlocked("edit_track_info", blocked: false)
         }
-        .alert(
-            L("ad.reward.edit_title"),
-            isPresented: $showSaveRewardPrompt
-        ) {
-            Button(L("ad.reward.watch")) { presentRewardedAdForSave() }
-            Button(L("common.cancel"), role: .cancel) {}
-        } message: {
-            Text(L("ad.reward.edit_message"))
+        .overlay {
+            if showSaveRewardPrompt {
+                saveRewardPrompt
+            }
         }
+        .fullScreenCover(isPresented: $showVip, onDismiss: {
+            if vip.isVipActive {
+                commitSave()
+            }
+        }) {
+            VipView()
+                .environmentObject(appModel)
+        }
+        .disabled(isPresentingReward)
         .sheet(isPresented: $showArtworkOptions) {
             ChangeArtworkOptionsSheet(
                 onChoosePhoto: {
@@ -227,6 +235,67 @@ struct EditTrackMetadataSheet: View {
         }
         thumbText = newValue
         previewRevision += 1
+    }
+
+    private var saveRewardPrompt: some View {
+        ZStack {
+            Color.black.opacity(0.45)
+                .ignoresSafeArea()
+                .onTapGesture { showSaveRewardPrompt = false }
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(L("ad.reward.edit_title"))
+                        .font(YTLiteType.sectionTitle)
+                        .foregroundStyle(YTLiteColor.onSurface)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    YTLiteCompactCloseButton {
+                        showSaveRewardPrompt = false
+                    }
+                }
+
+                Text(L("ad.reward.edit_message"))
+                    .font(YTLiteType.body)
+                    .foregroundStyle(YTLiteColor.onSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(spacing: 10) {
+                    Button {
+                        showSaveRewardPrompt = false
+                        presentRewardedAdForSave()
+                    } label: {
+                        Text(L("ad.reward.watch"))
+                            .font(YTLiteType.labelEmphasized)
+                            .foregroundStyle(YTLiteColor.onAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(YTLiteColor.accent, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        showSaveRewardPrompt = false
+                        showVip = true
+                    } label: {
+                        Text(L("ad.reward.buy_vip"))
+                            .font(YTLiteType.labelEmphasized)
+                            .foregroundStyle(YTLiteColor.onSurface)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(YTLiteColor.surfaceVariant, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 340)
+            .background(
+                YTLiteColor.surfaceElevated,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .padding(.horizontal, 28)
+        }
+        .accessibilityAddTraits(.isModal)
     }
 
     private func requestSave() {
