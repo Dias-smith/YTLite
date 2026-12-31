@@ -38,6 +38,8 @@ struct PlaylistDetailView: View {
     @State private var isReorderArmed = false
     @State private var reorderEditMode: EditMode = .inactive
     @State private var scrollBridge = PlaylistDetailScrollBridge()
+    /// Extra space under a short song list so the header can still finish collapsing.
+    @State private var collapseFillHeight: CGFloat = 0
     @State private var showsPause = false
     @State private var playlistPlaybackActive = false
     /// Current song id only. The list does not observe playback progress.
@@ -173,13 +175,30 @@ struct PlaylistDetailView: View {
                     .onMove(perform: canReorder ? moveTracks : nil)
                 }
             }
+
+            if collapseFillHeight > 0.5 {
+                Color.clear
+                    .frame(height: collapseFillHeight)
+                    .accessibilityHidden(true)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(YTLiteColor.background)
+                    .listRowSeparator(.hidden)
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .listSectionSpacing(0)
         .background(YTLiteColor.background)
         .background(
-            PlaylistDetailScrollOffsetReader(bridge: scrollBridge, collapseDistance: collapseDistance) { offset in
+            PlaylistDetailScrollOffsetReader(
+                bridge: scrollBridge,
+                collapseDistance: collapseDistance,
+                onFillHeight: { height in
+                    if abs(collapseFillHeight - height) > 0.5 {
+                        collapseFillHeight = height
+                    }
+                }
+            ) { offset in
                 scrollBridge.setHeaderOffset(offset)
             }
         )
@@ -1291,12 +1310,22 @@ private final class PlaylistDetailScrollBridge {
         let current = max(0, raw - (restOffset ?? raw))
         return scrollView.contentOffset.y + (displayed - current)
     }
+
+    /// How far this list can scroll, ignoring any collapse fill already added under the songs.
+    func maxDisplayedOffset(of scrollView: UIScrollView, excludingFill fill: CGFloat) -> CGFloat {
+        _ = displayedOffset(of: scrollView)
+        let contentHeight = max(0, scrollView.contentSize.height - max(0, fill))
+        let maxOffsetY = contentHeight - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+        let maxRaw = maxOffsetY + scrollView.adjustedContentInset.top
+        return max(0, maxRaw - (restOffset ?? 0))
+    }
 }
 
 /// Reads the playlist list's content offset. Lives on the list, not inside a recycled row.
 private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
     let bridge: PlaylistDetailScrollBridge
     var collapseDistance: CGFloat
+    var onFillHeight: (CGFloat) -> Void
     var onChange: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> UIView {
@@ -1308,20 +1337,27 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.onChange = onChange
+        context.coordinator.onFillHeight = onFillHeight
         context.coordinator.bridge = bridge
         bridge.collapseDistance = collapseDistance
         context.coordinator.attach(from: uiView)
+        context.coordinator.refreshCollapseFill()
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(bridge: bridge, onChange: onChange)
+        Coordinator(bridge: bridge, onChange: onChange, onFillHeight: onFillHeight)
     }
 
     final class Coordinator: NSObject {
         var bridge: PlaylistDetailScrollBridge
         var onChange: (CGFloat) -> Void
+        var onFillHeight: (CGFloat) -> Void
         private weak var observed: UIScrollView?
         private var token: NSKeyValueObservation?
+        private var sizeToken: NSKeyValueObservation?
+        private var boundsToken: NSKeyValueObservation?
+        /// Bottom spacer currently reserved so a short list can still finish the header collapse.
+        private var collapseFillHeight: CGFloat = 0
         private var fingerDown = false
         private var gestureID = 0
         /// Captured when the finger lifts. +1 collapses, −1 expands.
@@ -1334,9 +1370,14 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
         private var snapDuration: CFTimeInterval = 0.32
         private var settleWork: DispatchWorkItem?
 
-        init(bridge: PlaylistDetailScrollBridge, onChange: @escaping (CGFloat) -> Void) {
+        init(
+            bridge: PlaylistDetailScrollBridge,
+            onChange: @escaping (CGFloat) -> Void,
+            onFillHeight: @escaping (CGFloat) -> Void
+        ) {
             self.bridge = bridge
             self.onChange = onChange
+            self.onFillHeight = onFillHeight
         }
 
         deinit {
@@ -1369,7 +1410,14 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
                     }
                 }
                 scroll.panGestureRecognizer.addTarget(self, action: #selector(handlePan(_:)))
+                sizeToken = scroll.observe(\.contentSize, options: [.new]) { [weak self] scroll, _ in
+                    self?.refreshCollapseFill(scroll)
+                }
+                boundsToken = scroll.observe(\.bounds, options: [.new]) { [weak self] scroll, _ in
+                    self?.refreshCollapseFill(scroll)
+                }
                 onChange(bridge.displayedOffset(of: scroll))
+                refreshCollapseFill(scroll)
                 return
             }
             guard attemptsLeft > 0 else { return }
@@ -1405,6 +1453,31 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
             }
         }
 
+        func refreshCollapseFill(_ scroll: UIScrollView? = nil) {
+            guard let scroll = scroll ?? observed else { return }
+            let apply = { [weak self, weak scroll] in
+                guard let self, let scroll else { return }
+                self.updateCollapseFill(scroll)
+            }
+            if Thread.isMainThread {
+                apply()
+            } else {
+                DispatchQueue.main.async(execute: apply)
+            }
+        }
+
+        /// Short playlists cannot scroll far enough to pin the compact header. Leave that missing
+        /// distance under the songs so the list can still sit against the top bar.
+        private func updateCollapseFill(_ scroll: UIScrollView) {
+            let distance = bridge.collapseDistance
+            guard distance > 1, scroll.bounds.height > 1 else { return }
+            let maxDisplayed = bridge.maxDisplayedOffset(of: scroll, excludingFill: collapseFillHeight)
+            let fill = max(0, distance - maxDisplayed)
+            guard abs(fill - collapseFillHeight) > 0.5 else { return }
+            collapseFillHeight = fill
+            onFillHeight(fill)
+        }
+
         /// If the list coasts to a stop between the two header forms, finish the snap.
         private func noteSettled(_ scroll: UIScrollView, displayed: CGFloat) {
             settleWork?.cancel()
@@ -1422,6 +1495,7 @@ private struct PlaylistDetailScrollOffsetReader: UIViewRepresentable {
         /// Finger is up and the hero is between its two forms. Finish the collapse or the expand.
         private func snapToEnd(_ scroll: UIScrollView) {
             guard !applyingSnap else { return }
+            updateCollapseFill(scroll)
             let distance = bridge.collapseDistance
             guard distance > 1 else { return }
             let displayed = bridge.displayedOffset(of: scroll)
