@@ -1001,6 +1001,7 @@ struct PlayerDetailView: View {
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     #if !targetEnvironment(macCatalyst)
     @ObservedObject private var macLink = MacSaveLinkCenter.shared
     @Environment(\.selectAppTab) private var selectAppTab
@@ -1083,12 +1084,25 @@ struct PlayerDetailView: View {
             .onAppear {
                 playback.libraryStore = store ?? playback.libraryStore
                 playback.refreshFavoriteState()
-                if !playback.isBuffering {
+                if voiceOverEnabled {
+                    overlayVisible = true
+                } else if !playback.isBuffering {
+                    bumpOverlayAutoHide()
+                }
+            }
+            .onChange(of: voiceOverEnabled) { _, enabled in
+                if enabled {
+                    hideTask?.cancel()
+                    overlayVisible = true
+                } else if overlayVisible {
                     bumpOverlayAutoHide()
                 }
             }
             .onChange(of: isPresentingAdBlockingSheet) { _, blocked in
                 AdSceneLifecycle.setUIBlocked("player_detail_sheet", blocked: blocked)
+                if !blocked {
+                    YTLiteAccessibility.restoreFocus()
+                }
             }
             .onDisappear {
                 // leave_player is owned by the presenting host onDismiss —
@@ -1412,8 +1426,12 @@ struct PlayerDetailView: View {
             PlayerBufferingWatcher { buffering in
                 if buffering {
                     hideTask?.cancel()
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        overlayVisible = false
+                    if voiceOverEnabled {
+                        overlayVisible = true
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            overlayVisible = false
+                        }
                     }
                 } else if overlayVisible {
                     bumpOverlayAutoHide()
@@ -1509,6 +1527,7 @@ struct PlayerDetailView: View {
                     overlayIconButton(systemName: "chevron.down") {
                         dismiss()
                     }
+                    .accessibilityLabel(L("common.close"))
                     Spacer()
                 }
                 .padding(.horizontal, YTLiteLayout.stackLoose)
@@ -1592,7 +1611,7 @@ struct PlayerDetailView: View {
                 // Rubber-band a bit past the midpoint for a natural feel.
                 let resistance = dy > 280 ? 0.55 : 1
                 dismissDragOffset = dy * resistance
-                if overlayVisible {
+                if overlayVisible, !voiceOverEnabled {
                     hideTask?.cancel()
                     withAnimation(.easeInOut(duration: 0.12)) { overlayVisible = false }
                 }
@@ -1621,6 +1640,11 @@ struct PlayerDetailView: View {
     }
 
     private func toggleOverlay() {
+        if voiceOverEnabled {
+            hideTask?.cancel()
+            overlayVisible = true
+            return
+        }
         guard !playback.isBuffering else { return }
         withAnimation(.easeInOut(duration: 0.15)) {
             overlayVisible.toggle()
@@ -1756,14 +1780,14 @@ struct PlayerDetailView: View {
 
                 #if !targetEnvironment(macCatalyst)
                 if appModel.pictureInPictureEnabled, !playback.playsAudioOnly {
-                    overlayPlainIcon("pip.enter") {
+                    overlayPlainIcon("pip.enter", label: L("a11y.pip")) {
                         pipRequestID += 1
                         bumpOverlayAutoHide()
                     }
                 }
                 #endif
                 if !playback.playsAudioOnly {
-                    overlayPlainIcon(macFullscreenSymbol) {
+                    overlayPlainIcon(macFullscreenSymbol, label: L("a11y.fullscreen")) {
                         #if targetEnvironment(macCatalyst)
                         MacAppLifetime.toggleVideoFullscreen()
                         #else
@@ -1780,25 +1804,29 @@ struct PlayerDetailView: View {
     private var overlayTransport: some View {
         HStack(spacing: YTLiteLayout.stackTight) {
             if !playback.isPlayingHLS {
-                overlayPlainIcon("gobackward.15", size: 20) {
+                overlayPlainIcon("gobackward.15", size: 20, label: L("a11y.skip_back")) {
                     playback.seekRelative(by: -15)
                     bumpOverlayAutoHide()
                 }
             }
-            overlayPlainIcon("backward.fill", size: 20) {
+            overlayPlainIcon("backward.fill", size: 20, label: L("common.previous")) {
                 playback.playPrevious()
                 bumpOverlayAutoHide()
             }
-            overlayPlainIcon(playback.isPlaying ? "pause.fill" : "play.fill", size: 26) {
+            overlayPlainIcon(
+                playback.isPlaying ? "pause.fill" : "play.fill",
+                size: 26,
+                label: playback.isPlaying ? L("common.pause") : L("common.play")
+            ) {
                 playback.togglePlayPause()
                 bumpOverlayAutoHide()
             }
-            overlayPlainIcon("forward.fill", size: 20) {
+            overlayPlainIcon("forward.fill", size: 20, label: L("common.next")) {
                 playback.playNext()
                 bumpOverlayAutoHide()
             }
             if !playback.isPlayingHLS {
-                overlayPlainIcon("goforward.30", size: 20) {
+                overlayPlainIcon("goforward.30", size: 20, label: L("a11y.skip_forward")) {
                     playback.seekRelative(by: 30)
                     bumpOverlayAutoHide()
                 }
@@ -1874,6 +1902,7 @@ struct PlayerDetailView: View {
     private func overlayPlainIcon(
         _ systemName: String,
         size: CGFloat = 18,
+        label: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1884,16 +1913,21 @@ struct PlayerDetailView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private func bumpOverlayAutoHide() {
         hideTask?.cancel()
+        if voiceOverEnabled {
+            overlayVisible = true
+            return
+        }
         guard playback.isPlaying, !playback.isBuffering else { return }
         hideTask = Task {
             try? await Task.sleep(nanoseconds: overlayAutoHideSeconds)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard !playback.isBuffering else { return }
+                guard !playback.isBuffering, !voiceOverEnabled else { return }
                 withAnimation(.easeInOut(duration: 0.2)) {
                     overlayVisible = false
                 }
@@ -1922,6 +1956,7 @@ struct PlayerDetailView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(L("common.more"))
         }
     }
 
@@ -2111,6 +2146,7 @@ struct PlayerDetailView: View {
                     .font(.title2)
                     .foregroundStyle(YTLiteColor.onSurface)
             }
+            .accessibilityLabel(L("common.previous"))
             Spacer()
             Button { playback.togglePlayPause() } label: {
                 ZStack {
@@ -2123,6 +2159,7 @@ struct PlayerDetailView: View {
                         .offset(x: playback.isPlaying ? 0 : 2)
                 }
             }
+            .accessibilityLabel(playback.isPlaying ? L("common.pause") : L("common.play"))
             Spacer()
             Button { playback.playNext() } label: {
                 Image(systemName: "forward.fill")
@@ -2134,6 +2171,7 @@ struct PlayerDetailView: View {
                     )
             }
             .disabled(!playback.hasNextInQueue)
+            .accessibilityLabel(L("common.next"))
             Spacer()
             Button {
                 let mode = playback.cycleRepeatMode()
@@ -2560,6 +2598,27 @@ struct PlayerOverlayProgress: View {
                 trackColor: YTLiteColor.onMedia.opacity(0.35),
                 onSeek: onSeek
             )
+            .accessibilityElement()
+            .accessibilityLabel(L("a11y.progress"))
+            .accessibilityValue(
+                Lf(
+                    "a11y.progress_value",
+                    YTLiteAccessibility.formatClock(progressClock.positionSeconds),
+                    YTLiteAccessibility.formatClock(progressClock.durationSeconds)
+                )
+            )
+            .accessibilityAdjustableAction { direction in
+                let duration = max(progressClock.durationSeconds, 0)
+                let step: Double = 15
+                switch direction {
+                case .increment:
+                    onSeek(min(duration, progressClock.positionSeconds + step))
+                case .decrement:
+                    onSeek(max(0, progressClock.positionSeconds - step))
+                @unknown default:
+                    break
+                }
+            }
 
             Text(Self.formatTime(progressClock.durationSeconds))
                 .font(YTLiteType.tabLabel.monospacedDigit())
@@ -2880,6 +2939,12 @@ private struct PlayerQueueRowView: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .playableSongAccessibility(
+                title: item.title,
+                artist: item.channelName,
+                duration: item.durationText,
+                isLive: item.isLive
+            )
             #if targetEnvironment(macCatalyst)
             if isSelectionMode {
                 MacSongSaveButton(
@@ -2917,6 +2982,7 @@ private struct PlayerQueueRowView: View, Equatable {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel(L("common.more"))
         }
     }
 }

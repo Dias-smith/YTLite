@@ -100,7 +100,12 @@ final class MusicModeQuota: ObservableObject {
 
 @MainActor
 final class PlaybackController: ObservableObject {
-    @Published private(set) var nowPlaying: NowPlayingItem?
+    @Published private(set) var nowPlaying: NowPlayingItem? {
+        didSet {
+            guard nowPlaying?.videoId != oldValue?.videoId, let item = nowPlaying else { return }
+            YTLiteAccessibility.announce(Lf("a11y.announce.now_playing", item.title))
+        }
+    }
     @Published private(set) var queue: [VideoItem] = [] {
         didSet { refreshQueuePresentationToken(from: oldValue) }
     }
@@ -142,7 +147,12 @@ final class PlaybackController: ObservableObject {
             noteSpinnerFlagChanged()
         }
     }
-    @Published var lastError: String?
+    @Published var lastError: String? {
+        didSet {
+            guard let lastError, lastError != oldValue else { return }
+            YTLiteAccessibility.announce(lastError)
+        }
+    }
     /// True when resolve failed because catalog asked for a signed-in session.
     @Published private(set) var needsLoginForPlayback: Bool = false
     /// Short reason shown after a resolve failure or an automatic skip.
@@ -3861,6 +3871,7 @@ final class PlaybackController: ObservableObject {
         guard Date() >= sleepTimerEndsAt else { return }
         pause()
         cancelSleepTimer()
+        YTLiteAccessibility.announce(L("a11y.announce.sleep_ended"))
     }
 
     /// Record history / gates only after AVPlayer is actually playing (not resolve-only).

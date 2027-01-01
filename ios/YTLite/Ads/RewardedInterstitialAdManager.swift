@@ -145,6 +145,7 @@ extension RewardedInterstitialAdManager: FullScreenContentDelegate {
         let earned = didEarnReward
         AdProbe.log("rewarded.dismiss", "earned=\(earned)")
         finishPresentation(earned: earned)
+        YTLiteAccessibility.restoreFocus()
     }
 
     func ad(

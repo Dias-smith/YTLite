@@ -128,6 +128,7 @@ extension InterstitialAdManager: FullScreenContentDelegate {
         isShowingAd = false
         AdProbe.log("interstitial.dismiss", "placement=\(placement.rawValue)")
         AdFullScreenCoordinator.finish(didShowOrdinaryAd: true)
+        YTLiteAccessibility.restoreFocus()
         loadAd()
     }
 

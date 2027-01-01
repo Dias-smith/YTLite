@@ -95,6 +95,7 @@ extension AppOpenAdManager: FullScreenContentDelegate {
         isShowingAd = false
         AdProbe.log("app_open.dismiss")
         AdFullScreenCoordinator.finish(didShowOrdinaryAd: true)
+        YTLiteAccessibility.restoreFocus()
         loadAd()
     }
 

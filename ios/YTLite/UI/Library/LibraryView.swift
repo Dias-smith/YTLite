@@ -891,6 +891,7 @@ struct LibraryView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L("common.more"))
                 .padding(.trailing, YTLiteLayout.screenPadding - 8)
             }
         }
@@ -1048,6 +1049,7 @@ struct LibraryView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L("common.more"))
                 .padding(.trailing, YTLiteLayout.screenPadding - 8)
             }
         }
@@ -1925,6 +1927,13 @@ private struct LibrarySongsPane: View, Equatable {
             }
         }
         .buttonStyle(.plain)
+        .playableSongAccessibility(
+            title: item.title,
+            artist: item.channelName,
+            duration: item.durationText,
+            isLive: item.isLive,
+            moreAction: isSelectionMode ? nil : { onMore(item) }
+        )
     }
 
     @ViewBuilder
@@ -2026,6 +2035,7 @@ struct LibrarySongRow: View, Equatable {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(L("common.more"))
             }
         }
         .padding(.leading, compactLeading ? 0 : YTLiteLayout.screenPadding)
@@ -2753,6 +2763,13 @@ private struct HistoryTracksPane: View, Equatable {
             }
         }
         .buttonStyle(.plain)
+        .playableSongAccessibility(
+            title: entry.item.title,
+            artist: entry.item.channelName,
+            duration: entry.item.durationText,
+            isLive: entry.item.isLive,
+            moreAction: isSelectionMode ? nil : { onMore(entry.item) }
+        )
     }
 }
 
@@ -2814,6 +2831,7 @@ private struct HistorySongRow: View, Equatable {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel(L("common.more"))
                 }
             }
         }

@@ -425,6 +425,7 @@ struct SearchView: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(YTLiteColor.onSurfaceVariant)
                     }
+                    .accessibilityLabel(L("a11y.clear_search"))
                 }
             }
             .padding(.horizontal, YTLiteLayout.screenPadding)
@@ -804,6 +805,7 @@ private struct SearchVideoResultRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(L("common.more"))
             }
         }
         .padding(.horizontal, YTLiteLayout.screenPadding)
@@ -1181,6 +1183,13 @@ private struct SearchResultsPane: View, Equatable {
                 }
             }
             .buttonStyle(.plain)
+            .playableSongAccessibility(
+                title: item.title,
+                artist: item.channelName,
+                duration: item.durationText,
+                isLive: item.isLive,
+                moreAction: { onMore(item) }
+            )
         case .channel(let channel):
             NavigationLink {
                 ChannelVideosView(channel: channel)

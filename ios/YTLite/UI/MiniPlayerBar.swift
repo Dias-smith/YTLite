@@ -68,8 +68,22 @@ struct MiniPlayerBar: View {
             )
             .bubbleGuideTarget(.miniPlayerSwipe)
             .clipped()
+            .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(item.title)
+            .accessibilityLabel(
+                Lf(
+                    "a11y.now_playing",
+                    item.title,
+                    item.channelName
+                )
+            )
+            .accessibilityHint(L("a11y.hint.open_player"))
+            .accessibilityAction(named: Text(L("common.next"))) {
+                playback.playNext()
+            }
+            .accessibilityAction(named: Text(L("common.previous"))) {
+                playback.playPrevious()
+            }
 
             transportControls
         }
@@ -290,6 +304,7 @@ private struct MiniPlayerProgressBar: View {
         }
         .frame(height: YTLiteLayout.miniProgressHeight)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

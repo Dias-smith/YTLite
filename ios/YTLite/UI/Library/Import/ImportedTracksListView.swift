@@ -393,6 +393,12 @@ struct ImportedTracksListView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .playableSongAccessibility(
+                title: entry.item.title,
+                artist: entry.item.channelName,
+                duration: entry.item.durationText,
+                isLive: entry.item.isLive
+            )
 
             if !isSelectionMode {
                 MacSongSaveSlot(
@@ -410,6 +416,7 @@ struct ImportedTracksListView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L("common.more"))
                 }
                 .padding(.trailing, YTLiteLayout.screenPadding - 8)
             } else {

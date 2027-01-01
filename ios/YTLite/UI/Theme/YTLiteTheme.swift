@@ -193,7 +193,7 @@ struct LiveBadge: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
-            .accessibilityLabel("Live")
+            .accessibilityLabel(L("a11y.live"))
     }
 }
 
@@ -700,6 +700,7 @@ struct FeedVideoCard: View {
             .padding(.horizontal, thumbHorizontal)
             .contentShape(Rectangle())
             .onTapGesture { onTap?() }
+            .accessibilityHidden(true)
 
             HStack(alignment: .top, spacing: YTLiteLayout.feedAvatarTextGap) {
                 Button {
@@ -731,6 +732,12 @@ struct FeedVideoCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .playableSongAccessibility(
+                    title: item.title,
+                    artist: item.channelName,
+                    duration: item.durationText,
+                    isLive: item.isLive
+                )
 
                 MacSongSaveSlot(
                     videoId: item.videoId,
@@ -911,6 +918,12 @@ private struct MacMediaTrackRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .playableSongAccessibility(
+                title: item.title,
+                artist: item.channelName,
+                duration: item.durationText,
+                isLive: item.isLive
+            )
 
             if let onMore {
                 MacSongSaveSlot(
@@ -951,3 +964,107 @@ private struct MacMediaTrackRow: View {
     }
 }
 #endif
+
+/// VoiceOver helpers. Announcements are skipped when VoiceOver is off.
+enum YTLiteAccessibility {
+    static func announce(_ message: String) {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, UIAccessibility.isVoiceOverRunning else { return }
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+
+    static func restoreFocus() {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+    }
+
+    static func songLabel(
+        title: String,
+        artist: String? = nil,
+        duration: String? = nil,
+        isLive: Bool = false
+    ) -> String {
+        var parts: [String] = []
+        if isLive {
+            parts.append(L("a11y.live"))
+        }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty {
+            parts.append(trimmedTitle)
+        }
+        if let artist {
+            let trimmedArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedArtist.isEmpty {
+                parts.append(trimmedArtist)
+            }
+        }
+        if let duration {
+            let trimmedDuration = duration.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedDuration.isEmpty {
+                parts.append(trimmedDuration)
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    static func formatClock(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+}
+
+private struct PlayableSongAccessibilityModifier: ViewModifier {
+    let label: String
+    var moreAction: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(label)
+            .modifier(OptionalNamedAccessibilityAction(name: L("common.more"), action: moreAction))
+    }
+}
+
+private struct OptionalNamedAccessibilityAction: ViewModifier {
+    let name: String
+    var action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction(named: Text(name), action)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// Combine a song row into one VoiceOver element. Nested more buttons need `moreAction`.
+    func playableSongAccessibility(
+        title: String,
+        artist: String? = nil,
+        duration: String? = nil,
+        isLive: Bool = false,
+        moreAction: (() -> Void)? = nil
+    ) -> some View {
+        modifier(
+            PlayableSongAccessibilityModifier(
+                label: YTLiteAccessibility.songLabel(
+                    title: title,
+                    artist: artist,
+                    duration: duration,
+                    isLive: isLive
+                ),
+                moreAction: moreAction
+            )
+        )
+    }
+}

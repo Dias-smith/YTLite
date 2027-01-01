@@ -748,6 +748,12 @@ private struct PlaylistDetailTrackRow: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .playableSongAccessibility(
+                title: row.item.title,
+                artist: row.item.channelName,
+                duration: row.item.durationText,
+                isLive: row.item.isLive
+            )
 
             if !isReordering {
                 #if targetEnvironment(macCatalyst)
@@ -784,6 +790,7 @@ private struct PlaylistDetailTrackRow: View, Equatable {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel(L("common.more"))
         }
     }
 
@@ -964,12 +971,12 @@ private struct PlaylistCollapsingHeader: View {
                 .lineLimit(1)
             HStack(spacing: 28) {
                 if canEdit {
-                    roundButton(systemName: "pencil", side: 48, icon: 18, action: onRename)
+                    roundButton(systemName: "pencil", side: 48, icon: 18, label: L("library.edit_playlist"), action: onRename)
                 } else {
                     Color.clear.frame(width: 48, height: 48)
                 }
                 playButton(side: 72, icon: 28)
-                roundButton(systemName: "ellipsis", side: 48, icon: 18, action: onMore)
+                roundButton(systemName: "ellipsis", side: 48, icon: 18, label: L("common.more"), action: onMore)
             }
             .padding(.top, 8)
         }
@@ -995,10 +1002,10 @@ private struct PlaylistCollapsingHeader: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
                 if canEdit {
-                    roundButton(systemName: "pencil", side: 32, icon: 15, action: onRename)
+                    roundButton(systemName: "pencil", side: 32, icon: 15, label: L("library.edit_playlist"), action: onRename)
                 }
                 playButton(side: 36, icon: 16)
-                roundButton(systemName: "ellipsis", side: 32, icon: 15, action: onMore)
+                roundButton(systemName: "ellipsis", side: 32, icon: 15, label: L("common.more"), action: onMore)
             }
         }
         .padding(.horizontal, YTLiteLayout.screenPadding)
@@ -1028,7 +1035,7 @@ private struct PlaylistCollapsingHeader: View {
             onCover()
         }
         .accessibilityAddTraits(canEdit ? .isButton : [])
-        .accessibilityLabel(canEdit ? "Change cover" : "Playlist cover")
+        .accessibilityLabel(canEdit ? L("a11y.change_cover") : L("a11y.playlist_cover"))
     }
 
     private func playButton(side: CGFloat, icon: CGFloat) -> some View {
@@ -1041,12 +1048,14 @@ private struct PlaylistCollapsingHeader: View {
         }
         .buttonStyle(.plain)
         .disabled(playDisabled)
+        .accessibilityLabel(showPause ? L("common.pause") : L("common.play"))
     }
 
     private func roundButton(
         systemName: String,
         side: CGFloat,
         icon: CGFloat,
+        label: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1057,6 +1066,7 @@ private struct PlaylistCollapsingHeader: View {
                 .background(YTLiteColor.surfaceVariant, in: Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

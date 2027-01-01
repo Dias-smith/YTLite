@@ -1877,6 +1877,12 @@ private struct ChartTrackRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .playableSongAccessibility(
+                title: item.title,
+                artist: item.channelName,
+                duration: item.durationText,
+                isLive: item.isLive
+            )
 
             Button(action: onMore) {
                 Image(systemName: "ellipsis")
@@ -2456,6 +2462,12 @@ struct AlbumTracksView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .playableSongAccessibility(
+                title: item.title,
+                artist: item.channelName,
+                duration: item.durationText,
+                isLive: item.isLive
+            )
 
             MacSongSaveSlot(
                 videoId: item.videoId,
