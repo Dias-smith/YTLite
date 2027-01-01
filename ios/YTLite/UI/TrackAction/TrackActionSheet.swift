@@ -158,7 +158,7 @@ struct TrackActionSheet: View {
                 .environment(\.libraryStore, store)
         }
         .sheet(isPresented: $trackActions.showEditInfo) {
-            EditTrackMetadataSheet(context: context)
+            EditTrackMetadataSheet(context: context, draftTitle: trackActions.editInfoDraftTitle)
                 .environmentObject(trackActions)
                 .environmentObject(appModel)
                 .environment(\.libraryStore, store)

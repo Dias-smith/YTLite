@@ -7,6 +7,9 @@ struct TrackActionHost<Content: View>: View {
     @StateObject private var playlistPresenter = PlaylistActionPresenter()
     @ViewBuilder var content: () -> Content
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var playerPresentation: PlayerPresentation
+    @ObservedObject private var shortcutsUI = ShortcutsUIBridge.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var renameText = ""
@@ -102,10 +105,50 @@ struct TrackActionHost<Content: View>: View {
             .onDisappear {
                 AdSceneLifecycle.setUIBlocked("track_action_host", blocked: false)
             }
+            .sheet(isPresented: Binding(
+                get: { presenter.showEditInfo && !presenter.showActions && !playerPresentation.isPresented },
+                set: { presenter.showEditInfo = $0 }
+            )) {
+                if let context = presenter.context {
+                    EditTrackMetadataSheet(context: context, draftTitle: presenter.editInfoDraftTitle)
+                        .environmentObject(presenter)
+                        .environmentObject(appModel)
+                        .environmentObject(playback)
+                        .environment(\.libraryStore, libraryStore)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.hidden)
+                        .presentationBackground(YTLiteColor.surfaceElevated)
+                }
+            }
+            .onChange(of: shortcutsUI.editTitleToken) { _, token in
+                guard token > 0, !playerPresentation.isPresented else { return }
+                presentShortcutEditTitle()
+            }
+            .onAppear {
+                if shortcutsUI.editTitleToken > 0, !playerPresentation.isPresented {
+                    presentShortcutEditTitle()
+                }
+            }
             .ytLiteToast(
                 presenter.toastMessage ?? playlistPresenter.toastMessage,
                 bottomPadding: 96
             )
+    }
+
+    private func presentShortcutEditTitle() {
+        guard let title = shortcutsUI.consumeEditTitle(),
+              let item = playback.nowPlaying
+        else { return }
+        presenter.presentEditInfo(
+            item: VideoItem(
+                videoId: item.videoId,
+                title: item.title,
+                channelName: item.channelName,
+                thumbnailURL: item.thumbnailURL,
+                durationText: item.durationText
+            ),
+            draftTitle: title
+        )
     }
 
     private func commitRename() {

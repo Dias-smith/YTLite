@@ -996,6 +996,8 @@ struct PlayerDetailView: View {
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var playerPresentation: PlayerPresentation
+    @ObservedObject private var shortcutsUI = ShortcutsUIBridge.shared
+    @State private var shortcutEditTitle: String?
     @Environment(\.libraryStore) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -1314,6 +1316,41 @@ struct PlayerDetailView: View {
             .presentationDetents([.height(300)])
             .presentationDragIndicator(.hidden)
             .presentationBackground(YTLiteColor.surfaceElevated)
+        }
+        .sheet(isPresented: Binding(
+            get: { shortcutEditTitle != nil },
+            set: { if !$0 { shortcutEditTitle = nil } }
+        )) {
+            if let item = playback.nowPlaying {
+                EditTrackMetadataSheet(
+                    context: TrackActionContext(
+                        item: VideoItem(
+                            videoId: item.videoId,
+                            title: item.title,
+                            channelName: item.channelName,
+                            thumbnailURL: item.thumbnailURL,
+                            durationText: item.durationText
+                        )
+                    ),
+                    draftTitle: shortcutEditTitle
+                )
+                .environmentObject(trackActions)
+                .environmentObject(playback)
+                .environmentObject(appModel)
+                .environment(\.libraryStore, store)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+                .presentationBackground(YTLiteColor.surfaceElevated)
+            }
+        }
+        .onChange(of: shortcutsUI.editTitleToken) { _, token in
+            guard token > 0 else { return }
+            shortcutEditTitle = shortcutsUI.consumeEditTitle()
+        }
+        .onAppear {
+            if shortcutsUI.editTitleToken > 0, shortcutEditTitle == nil {
+                shortcutEditTitle = shortcutsUI.consumeEditTitle()
+            }
         }
         .sheet(item: $playerTrackMenu, onDismiss: {
             trackActions.dismissAllOverlays()

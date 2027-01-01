@@ -23,6 +23,7 @@ struct YTLiteApp: App {
         let playbackController = PlaybackController()
         _playback = StateObject(wrappedValue: playbackController)
         PhoneWidgetCommandBridge.shared.start(playback: playbackController)
+        ShortcutsRuntime.shared.bind(playback: playbackController)
         // Activate WC + playback host in init so a Watch `transferUserInfo` that wakes a
         // killed app can be handled before SwiftUI `.task` runs.
         WatchConnectivityBridge.shared.activate()

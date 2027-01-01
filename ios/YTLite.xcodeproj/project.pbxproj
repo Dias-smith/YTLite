@@ -87,6 +87,8 @@
 		41A4FE9320F3E3E551B57301 /* FirebaseRemoteConfig in Frameworks */ = {isa = PBXBuildFile; productRef = 01513DC3B5C475CE1993B021 /* FirebaseRemoteConfig */; };
 		41ACE81A8242C4F56D559B24 /* YouView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E80A808EFF06E12007EBE3B4 /* YouView.swift */; };
 		41D72394E736D472D9FD50A7 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 723AC8550AD0E6C810588CF2 /* Localizable.xcstrings */; };
+		B8D4F02C5E3A7192D6B0F158 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A7C3E91B4D2F6081C5A9E047 /* AppShortcuts.xcstrings */; };
+		C9E5013D6F4B82A3E7C10269 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A7C3E91B4D2F6081C5A9E047 /* AppShortcuts.xcstrings */; };
 		4219E70DC4FCC5FC0FE5F31B /* AuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0D829B6D0AECE937F00F00B /* AuthService.swift */; };
 		423C6E7CB9B51DA859474FF1 /* WatchL10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = 855C3C286749985AA739263C /* WatchL10n.swift */; };
 		4364F3831FB199C48AE20975 /* AppOpenAdManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F682ACDF7A8982F71824A43E /* AppOpenAdManager.swift */; };
@@ -449,6 +451,7 @@
 		5990766B993E6CB574693875 /* resolution.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = resolution.js; sourceTree = "<group>"; };
 		5A11CDF83668D8A9A2C3E19C /* PhoneNowPlayingWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNowPlayingWidget.swift; sourceTree = "<group>"; };
 		5A76E914564581D50AA61C93 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		A7C3E91B4D2F6081C5A9E047 /* AppShortcuts.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = AppShortcuts.xcstrings; sourceTree = "<group>"; };
 		5AFE9EE0EA45B07E50D60070 /* AppBackgroundSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBackgroundSettingsView.swift; sourceTree = "<group>"; };
 		5BD940F58CB5E24CE6D14334 /* MixtubeWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MixtubeWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5CC3E87622C393A7C74ACF92 /* PlaybackSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSessionStore.swift; sourceTree = "<group>"; };
@@ -1023,6 +1026,7 @@
 				88C861F7CCE788FEFD78C175 /* GoogleService-Info.plist */,
 				6B84EDDCCC216705C7DEB5E1 /* Info.plist */,
 				170B1D755BE24DFE60E09D15 /* InfoPlist.xcstrings */,
+				A7C3E91B4D2F6081C5A9E047 /* AppShortcuts.xcstrings */,
 				5A76E914564581D50AA61C93 /* Localizable.xcstrings */,
 				37C2F08AB6A2F5D3CA68773E /* PrivacyInfo.xcprivacy */,
 				F8153A84024FB28B0A0E73D3 /* YTLite.entitlements */,
@@ -1324,6 +1328,7 @@
 				B2BB95E3E9EF1863E8E890A1 /* Assets.xcassets in Resources */,
 				CD0642FE901B05C992F8CFCB /* GoogleService-Info.plist in Resources */,
 				B1E22E0A0E88381A7926E3B8 /* InfoPlist.xcstrings in Resources */,
+				B8D4F02C5E3A7192D6B0F158 /* AppShortcuts.xcstrings in Resources */,
 				575E084B0BD8FE5EAC0730FE /* Localizable.xcstrings in Resources */,
 				782027D6AD9C0F605EFE2002 /* PrivacyInfo.xcprivacy in Resources */,
 				B366256C3613A2B5CE4B5DCD /* bridge-ios.html in Resources */,
@@ -1357,6 +1362,7 @@
 				13559DCB6D5CC79D85ED673E /* Assets.xcassets in Resources */,
 				30C8C12F18982FE5EFE7DE75 /* GoogleService-Info.plist in Resources */,
 				D2F3519557BF0747FF4A5699 /* InfoPlist.xcstrings in Resources */,
+				C9E5013D6F4B82A3E7C10269 /* AppShortcuts.xcstrings in Resources */,
 				C51704BD3190BB63AA376DA7 /* Localizable.xcstrings in Resources */,
 				CA6F392059E163936F670236 /* PrivacyInfo.xcprivacy in Resources */,
 				B9093E7DE23680A666AB00EE /* bridge-ios.html in Resources */,

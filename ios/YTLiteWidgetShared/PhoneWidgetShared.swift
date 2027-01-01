@@ -205,6 +205,7 @@ struct PhoneWidgetTogglePlayIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Play/Pause"
     static var description = IntentDescription("Play or pause Mixtube")
     static var openAppWhenRun: Bool = false
+    static var isDiscoverable: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -220,6 +221,7 @@ struct PhoneWidgetPlayNextIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Next"
     static var description = IntentDescription("Skip to the next track")
     static var openAppWhenRun: Bool = false
+    static var isDiscoverable: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -233,6 +235,7 @@ struct PhoneWidgetPlayPreviousIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Previous"
     static var description = IntentDescription("Go to the previous track")
     static var openAppWhenRun: Bool = false
+    static var isDiscoverable: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult {

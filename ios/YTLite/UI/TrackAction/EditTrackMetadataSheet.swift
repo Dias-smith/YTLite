@@ -4,6 +4,7 @@ import UIKit
 
 struct EditTrackMetadataSheet: View {
     let context: TrackActionContext
+    var draftTitle: String? = nil
     @Environment(\.libraryStore) private var store
     @EnvironmentObject private var trackActions: TrackActionPresenter
     @EnvironmentObject private var playback: PlaybackController
@@ -190,7 +191,8 @@ struct EditTrackMetadataSheet: View {
 
     private func load() {
         let meta = store?.metadata(for: context.videoId)
-        titleText = meta?.customTitle ?? context.title
+        let drafted = draftTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        titleText = drafted.isEmpty ? (meta?.customTitle ?? context.title) : drafted
         artistText = meta?.customArtistName ?? context.channelName
         albumText = meta?.customAlbum ?? ""
         yearText = meta?.customYear ?? ""

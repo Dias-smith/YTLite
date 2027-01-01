@@ -15,6 +15,7 @@ struct RootView: View {
     @State private var selectedTab: AppTab = .restored
     /// Survives leaving the Search tab so the query and results are still there.
     @StateObject private var searchModel = SearchViewModel()
+    @ObservedObject private var shortcutsUI = ShortcutsUIBridge.shared
     /// Survives leaving the You tab so the last shelves stay on screen.
     @StateObject private var youModel = YouViewModel()
     @State private var libraryStore: LibraryStore?
@@ -83,6 +84,19 @@ struct RootView: View {
             .environment(\.selectAppTab) { tab in
                 selectedTab = tab
                 AdSceneLifecycle.recordFirstInteraction(source: "tab")
+            }
+            .onChange(of: shortcutsUI.searchQuery) { _, query in
+                applyShortcutSearch(query)
+            }
+            .onChange(of: shortcutsUI.openPlayerToken) { _, token in
+                guard token > 0, playback.nowPlaying != nil else { return }
+                playerPresentation.present()
+            }
+            .onAppear {
+                applyShortcutSearch(shortcutsUI.searchQuery)
+                if shortcutsUI.openPlayerToken > 0, playback.nowPlaying != nil {
+                    playerPresentation.present()
+                }
             }
             .onChange(of: selectedTab) { _, tab in
                 tab.persist()
@@ -272,6 +286,21 @@ enum AppTab: String, Hashable {
 }
 
 extension RootView {
+    fileprivate func applyShortcutSearch(_ query: String?) {
+        guard let query else { return }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            _ = shortcutsUI.consumeSearch()
+            return
+        }
+        if playerPresentation.isPresented {
+            playerPresentation.dismiss()
+        }
+        selectedTab = .search
+        searchModel.requestShortcutSearch(trimmed)
+        _ = shortcutsUI.consumeSearch()
+    }
+
     fileprivate static func debugTabName(_ tab: AppTab) -> String {
         switch tab {
         case .home: return "home"
@@ -441,6 +470,7 @@ private struct RootPlaybackBridge: View {
         let store = LibraryStore(modelContext: modelContext, ownerKey: ownerKey)
         libraryStore = store
         playback.libraryStore = store
+        ShortcutsRuntime.shared.bind(libraryStore: store)
         AdEligibility.bind(libraryStore: store)
         ColdStartVipOffer.shared.updateLibrary(
             count: store.savedLibrarySongCount(),

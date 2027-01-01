@@ -13,6 +13,8 @@ final class SearchViewModel: ObservableObject {
     @Published var isSuggestionsLoading = false
     @Published var errorMessage: String?
     @Published private(set) var phase: SearchPhase = .hub
+    /// Set by a shortcut so Search can submit after the tab is on screen.
+    @Published var shortcutSubmitQuery: String?
     @Published private(set) var activeResultsQuery: String = ""
     /// Same duration / views buckets as Home (`HomeFeedFilter`).
     @Published private(set) var resultsFilter: HomeFeedFilter
@@ -106,6 +108,10 @@ final class SearchViewModel: ObservableObject {
     /// Submit search and go straight to results (never via suggestions).
     /// Prefer `query:` when tapping history / chips so assigning the text field
     /// does not briefly flip `phase` to `.suggestions`.
+    func requestShortcutSearch(_ query: String) {
+        shortcutSubmitQuery = query
+    }
+
     func submit(memory: SearchMemoryStore, query overrideQuery: String? = nil, tab: SearchResultTab? = nil) {
         let q = (overrideQuery ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
@@ -363,9 +369,15 @@ struct SearchView: View {
             .onAppear {
                 viewModel.bind(memory: memory)
                 viewModel.loadHotKeywordsIfNeeded()
+                submitShortcutSearchIfNeeded()
+            }
+            .onChange(of: viewModel.shortcutSubmitQuery) { _, _ in
+                submitShortcutSearchIfNeeded()
             }
             .onChange(of: isActive) { _, active in
-                if !active {
+                if active {
+                    submitShortcutSearchIfNeeded()
+                } else {
                     searchFocused = false
                 }
             }
@@ -428,6 +440,12 @@ struct SearchView: View {
             }
             .accessibilityLabel(L("settings.title"))
         }
+    }
+
+    private func submitShortcutSearchIfNeeded() {
+        guard isActive, let query = viewModel.shortcutSubmitQuery else { return }
+        viewModel.shortcutSubmitQuery = nil
+        viewModel.submit(memory: memory, query: query, tab: .all)
     }
 
     private var resultsPane: some View {

@@ -8,6 +8,8 @@ final class TrackActionPresenter: ObservableObject {
     @Published var showActions = false
     @Published var showPlaylistPicker = false
     @Published var showEditInfo = false
+    /// Prefills Title when a shortcut opens the editor. Cleared after the sheet reads it.
+    var editInfoDraftTitle: String?
     @Published var showLyrics = false
     @Published var toastMessage: String?
     /// Bumps when lists should drop not-interested / refresh after mutations.
@@ -61,8 +63,16 @@ final class TrackActionPresenter: ObservableObject {
         showPlaylistPicker = true
     }
 
-    func openEditInfo() {
+    func openEditInfo(draftTitle: String? = nil) {
+        editInfoDraftTitle = draftTitle
         showEditInfo = true
+    }
+
+    /// Opens the metadata editor without the track action menu.
+    func presentEditInfo(item: VideoItem, draftTitle: String) {
+        context = TrackActionContext(item: item)
+        showActions = false
+        openEditInfo(draftTitle: draftTitle)
     }
 
     func openLyrics() {
