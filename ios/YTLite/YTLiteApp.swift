@@ -166,6 +166,7 @@ struct YTLiteApp: App {
             LibraryPlaylistEntry.self,
             PlaybackHistoryItem.self,
             UserTrackLastPlayed.self,
+            UserTrackListenStats.self,
             UserTrackMetadata.self,
             UserSubscribedChannel.self,
             NotInterestedItem.self,

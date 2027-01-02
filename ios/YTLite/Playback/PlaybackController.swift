@@ -252,6 +252,12 @@ final class PlaybackController: ObservableObject {
     private var pendingResolvedDurationSeconds: Int = 0
     /// Prevents duplicate successful-play bookkeeping for the same queue item.
     private var successfulPlaybackRecordedVideoId: String?
+    /// Active listen used for local play / complete / skip totals.
+    private var listenStatsVideoId: String?
+    private var listenStatsTickAt: Date?
+    private var listenStatsListenedMs: Int64 = 0
+    private var listenStatsMaxPosition: Double = 0
+    private var listenStatsSourceKind: String = ImportSourceKind.youtube.rawValue
     /// Product analytics: where the current play request came from.
     private var analyticsPlaySource: String = "unknown"
     private var analyticsResolveStartedAt: CFAbsoluteTime?
@@ -746,6 +752,7 @@ final class PlaybackController: ObservableObject {
         lastError = nil
         needsLoginForPlayback = false
         analyticsPlaySource = "auto_skip_on_fail"
+        finalizeListenStats(completed: false, skipped: false)
         playNext(reason: "auto_fail")
         return true
     }
@@ -1167,6 +1174,7 @@ final class PlaybackController: ObservableObject {
         // Flush previous track progress before swapping Now Playing.
         if nowPlaying?.videoId != item.videoId {
             persistHistoryProgressIfNeeded(force: true)
+            finalizeListenStats(completed: false, skipped: true)
         }
         // New queue target → allow one timeout / prepare re-resolve again.
         if nowPlaying?.videoId != item.videoId {
@@ -3285,6 +3293,7 @@ final class PlaybackController: ObservableObject {
             return
         }
         guard isPlaying else { return }
+        noteListenStatsTick()
         player?.pause()
         isPlaying = false
         persistHistoryProgressIfNeeded(force: true)
@@ -3312,6 +3321,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func stop() {
+        finalizeListenStats(completed: false, skipped: false)
         resolveTask?.cancel()
         cancelScheduledNextPrepare()
         PlaybackPreparer.shared.clear()
@@ -3361,6 +3371,7 @@ final class PlaybackController: ObservableObject {
 
     /// End-of-queue with Repeat Off — mirrors Android `handlePlaybackEnded` clear path.
     private func stopAndClearQueueForRepeatOff() {
+        finalizeListenStats(completed: false, skipped: false)
         resolveTask?.cancel()
         cancelScheduledNextPrepare()
         PlaybackPreparer.shared.clear()
@@ -3495,6 +3506,9 @@ final class PlaybackController: ObservableObject {
             player.rate = playbackSpeed
         } else {
             player.playImmediately(atRate: playbackSpeed)
+        }
+        if listenStatsVideoId != nil, isPlaying, listenStatsTickAt == nil {
+            listenStatsTickAt = Date()
         }
     }
 
@@ -3810,6 +3824,7 @@ final class PlaybackController: ObservableObject {
                     self.progress.setPosition(position)
                     self.checkNextPrepareNearEnd(position: position, duration: duration)
                     self.checkPlaybackStoreThreshold(position: position, duration: duration)
+                    self.noteListenStatsTick()
                     self.persistHistoryProgressIfNeeded(force: false)
                     self.noteLibrarySavePrompt(position: position, duration: duration)
                 }
@@ -3849,6 +3864,7 @@ final class PlaybackController: ObservableObject {
         }
         lastHistoryProgressPersistAt = now
         lastHistoryProgressVideoId = videoId
+        noteListenStatsTick()
         libraryStore?.updateLastPlayedProgress(trackId: videoId, progressMs: progressMs)
         if force {
             libraryStore?.flushLastPlayedProgressForSync()
@@ -3874,6 +3890,59 @@ final class PlaybackController: ObservableObject {
         YTLiteAccessibility.announce(L("a11y.announce.sleep_ended"))
     }
 
+    private func beginListenStats(videoId: String) {
+        guard !videoId.isEmpty else { return }
+        if listenStatsVideoId == videoId { return }
+        finalizeListenStats(completed: false, skipped: true)
+        listenStatsVideoId = videoId
+        listenStatsTickAt = Date()
+        listenStatsListenedMs = 0
+        listenStatsMaxPosition = max(0, positionSeconds)
+        let source = libraryStore?.track(id: videoId)?.sourceKind
+            ?? (LocalTrackID.isLocal(videoId) ? ImportSourceKind.local.rawValue : ImportSourceKind.youtube.rawValue)
+        listenStatsSourceKind = source
+        libraryStore?.beginListenSession(trackId: videoId, sourceKind: source)
+    }
+
+    private func noteListenStatsTick() {
+        guard let videoId = listenStatsVideoId, videoId == nowPlaying?.videoId else { return }
+        listenStatsMaxPosition = max(listenStatsMaxPosition, positionSeconds)
+        let now = Date()
+        if let last = listenStatsTickAt {
+            let delta = now.timeIntervalSince(last)
+            if delta > 0, delta < 30 {
+                listenStatsListenedMs += Int64((delta * 1000).rounded())
+            }
+        }
+        listenStatsTickAt = isPlaying ? now : nil
+    }
+
+    private func finalizeListenStats(completed: Bool, skipped: Bool) {
+        noteListenStatsTick()
+        guard let videoId = listenStatsVideoId else { return }
+        let duration = max(durationSeconds, 0)
+        let ratio: Double
+        if completed {
+            ratio = 1
+        } else if duration > 0 {
+            ratio = min(1, max(0, listenStatsMaxPosition / duration))
+        } else {
+            ratio = 0
+        }
+        libraryStore?.finishListenSession(
+            trackId: videoId,
+            listenedMs: listenStatsListenedMs,
+            completionRatio: ratio,
+            completed: completed,
+            skipped: skipped,
+            sourceKind: listenStatsSourceKind
+        )
+        listenStatsVideoId = nil
+        listenStatsTickAt = nil
+        listenStatsListenedMs = 0
+        listenStatsMaxPosition = 0
+    }
+
     /// Record history / gates only after AVPlayer is actually playing (not resolve-only).
     private func noteSuccessfulPlaybackIfNeeded(videoId: String?) {
         guard let videoId, !videoId.isEmpty else { return }
@@ -3895,6 +3964,7 @@ final class PlaybackController: ObservableObject {
             durationSeconds: pendingResolvedDurationSeconds,
             progressMs: Int64(max(0, positionSeconds) * 1000)
         )
+        beginListenStats(videoId: videoId)
         resolveFailureCounts[videoId] = nil
         ReviewPromptCoordinator.shared.recordSuccessfulPlay(videoId: videoId)
         refreshFavoriteState()
@@ -4050,6 +4120,7 @@ final class PlaybackController: ObservableObject {
         if let videoId = nowPlaying?.videoId {
             AppAnalytics.playComplete(videoId: videoId, source: analyticsPlaySource)
         }
+        finalizeListenStats(completed: true, skipped: false)
         if loginPromptAfterSongEnds {
             loginPromptAfterSongEnds = false
             loginPromptPausedQueue = true
@@ -4073,6 +4144,9 @@ final class PlaybackController: ObservableObject {
             isPlaying = true
             syncPlayingState()
             resumePlayback()
+            if let videoId = nowPlaying?.videoId {
+                beginListenStats(videoId: videoId)
+            }
             return
         }
         if queueIndex + 1 < queue.count {

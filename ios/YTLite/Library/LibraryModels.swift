@@ -232,6 +232,43 @@ final class UserTrackLastPlayed {
     }
 }
 
+/// Per-song listen totals for recommendations. Kept after a song leaves the 500-song History list.
+@Model
+final class UserTrackListenStats {
+    var ownerKey: String = ""
+    var trackId: String
+    var playCount: Int
+    var completeCount: Int
+    var earlySkipCount: Int
+    var totalListenMs: Int64
+    var lastCompletionRatio: Double
+    var lastPlayedAt: Date
+    /// `youtube` or an import kind such as `local`.
+    var sourceKind: String
+
+    init(
+        ownerKey: String,
+        trackId: String,
+        playCount: Int = 0,
+        completeCount: Int = 0,
+        earlySkipCount: Int = 0,
+        totalListenMs: Int64 = 0,
+        lastCompletionRatio: Double = 0,
+        lastPlayedAt: Date = .now,
+        sourceKind: String = ImportSourceKind.youtube.rawValue
+    ) {
+        self.ownerKey = ownerKey
+        self.trackId = trackId
+        self.playCount = playCount
+        self.completeCount = completeCount
+        self.earlySkipCount = earlySkipCount
+        self.totalListenMs = totalListenMs
+        self.lastCompletionRatio = lastCompletionRatio
+        self.lastPlayedAt = lastPlayedAt
+        self.sourceKind = sourceKind
+    }
+}
+
 @Model
 final class UserTrackMetadata {
     var ownerKey: String = ""

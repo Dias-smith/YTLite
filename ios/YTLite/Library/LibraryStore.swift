@@ -50,6 +50,7 @@ final class LibraryStore {
         self.ownerKey = ownerKey
         MusicModeQuota.shared.setOwnerKey(ownerKey)
         migrateUnscopedRowsIfNeeded(to: ownerKey)
+        backfillListenStatsIfNeeded()
         ensureSystemPlaylists()
         migrateLegacyPlaylistCovers()
         restoreAccountLibrarySaveIfNeeded()
@@ -70,6 +71,7 @@ final class LibraryStore {
         noteSongListChanged()
         savedHistorySongCount = nil
         savedOfflineSongCount = nil
+        backfillListenStatsIfNeeded()
         ensureSystemPlaylists()
         restoreAccountLibrarySaveIfNeeded()
         trimHistoryIfNeeded()
@@ -132,6 +134,14 @@ final class LibraryStore {
             changed = true
         }
 
+        let listenStats = (try? modelContext.fetch(
+            FetchDescriptor<UserTrackListenStats>(predicate: #Predicate { $0.ownerKey == empty })
+        )) ?? []
+        for row in listenStats {
+            row.ownerKey = key
+            changed = true
+        }
+
         let metadata = (try? modelContext.fetch(
             FetchDescriptor<UserTrackMetadata>(predicate: #Predicate { $0.ownerKey == empty })
         )) ?? []
@@ -189,6 +199,8 @@ final class LibraryStore {
         deduplicateSystemPlaylists(for: userKey)
 
         mergeLastPlayed(from: guestKey, to: userKey)
+        backfillListenStatsIfNeeded(for: userKey)
+        mergeListenStats(from: guestKey, to: userKey)
         mergeHistory(from: guestKey, to: userKey)
         mergeMetadata(from: guestKey, to: userKey)
         mergeChannels(from: guestKey, to: userKey)
@@ -263,6 +275,45 @@ final class LibraryStore {
                 kept.firstSuccessfulPlayAt = incomingFirst
                 kept.isSynced = false
             }
+        }
+    }
+
+    private func mergeListenStats(from guestKey: String, to userKey: String) {
+        let guestRows = (try? modelContext.fetch(
+            FetchDescriptor<UserTrackListenStats>(predicate: #Predicate { $0.ownerKey == guestKey })
+        )) ?? []
+        let userRows = (try? modelContext.fetch(
+            FetchDescriptor<UserTrackListenStats>(predicate: #Predicate { $0.ownerKey == userKey })
+        )) ?? []
+        var userById: [String: UserTrackListenStats] = [:]
+        for row in userRows {
+            if let kept = userById[row.trackId] {
+                absorbListenStats(row, into: kept)
+                modelContext.delete(row)
+            } else {
+                userById[row.trackId] = row
+            }
+        }
+        for guest in guestRows {
+            if let user = userById[guest.trackId] {
+                absorbListenStats(guest, into: user)
+                modelContext.delete(guest)
+            } else {
+                guest.ownerKey = userKey
+                userById[guest.trackId] = guest
+            }
+        }
+    }
+
+    private func absorbListenStats(_ incoming: UserTrackListenStats, into kept: UserTrackListenStats) {
+        kept.playCount += incoming.playCount
+        kept.completeCount += incoming.completeCount
+        kept.earlySkipCount += incoming.earlySkipCount
+        kept.totalListenMs += incoming.totalListenMs
+        if incoming.lastPlayedAt >= kept.lastPlayedAt {
+            kept.lastPlayedAt = incoming.lastPlayedAt
+            kept.lastCompletionRatio = incoming.lastCompletionRatio
+            kept.sourceKind = incoming.sourceKind
         }
     }
 
@@ -1304,6 +1355,148 @@ final class LibraryStore {
         Task { await refreshPhoneOnlineSaveRetention() }
     }
 
+    /// Count one confirmed audible start. History trimming does not delete these totals.
+    func beginListenSession(trackId: String, sourceKind: String, lastPlayedAt: Date = .now) {
+        let trimmed = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let row = listenStatsRow(for: trimmed, createIfMissing: true)
+        row.playCount += 1
+        row.lastPlayedAt = lastPlayedAt
+        if !sourceKind.isEmpty {
+            row.sourceKind = sourceKind
+        }
+        save()
+    }
+
+    /// Close one listen. Completion is a natural end or at least 80% heard.
+    /// An early skip is a manual leave before 30 seconds and under 30% heard.
+    func finishListenSession(
+        trackId: String,
+        listenedMs: Int64,
+        completionRatio: Double,
+        completed: Bool,
+        skipped: Bool,
+        sourceKind: String
+    ) {
+        let trimmed = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let row = listenStats(for: trimmed) else { return }
+        let heardMs = max(0, listenedMs)
+        let ratio = min(max(completionRatio, 0), 1)
+        row.totalListenMs += heardMs
+        row.lastCompletionRatio = ratio
+        if !sourceKind.isEmpty {
+            row.sourceKind = sourceKind
+        }
+        if completed || ratio >= 0.8 {
+            row.completeCount += 1
+        } else if skipped, heardMs < 30_000, ratio < 0.3 {
+            row.earlySkipCount += 1
+        }
+        save()
+    }
+
+    func listenStats(for trackId: String) -> UserTrackListenStats? {
+        let trimmed = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let key = ownerKey
+        var descriptor = FetchDescriptor<UserTrackListenStats>(
+            predicate: #Predicate { $0.ownerKey == key && $0.trackId == trimmed }
+        )
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
+    }
+
+    func allListenStats() -> [UserTrackListenStats] {
+        let key = ownerKey
+        let descriptor = FetchDescriptor<UserTrackListenStats>(
+            predicate: #Predicate { $0.ownerKey == key },
+            sortBy: [SortDescriptor(\.lastPlayedAt, order: .reverse)]
+        )
+        return (try? modelContext.fetch(descriptor)) ?? []
+    }
+
+    private func listenStatsRow(for trackId: String, createIfMissing: Bool) -> UserTrackListenStats {
+        let key = ownerKey
+        var descriptor = FetchDescriptor<UserTrackListenStats>(
+            predicate: #Predicate { $0.ownerKey == key && $0.trackId == trackId }
+        )
+        descriptor.fetchLimit = 1
+        if let existing = try? modelContext.fetch(descriptor).first {
+            return existing
+        }
+        let created = UserTrackListenStats(ownerKey: key, trackId: trackId)
+        if createIfMissing {
+            modelContext.insert(created)
+        }
+        return created
+    }
+
+    /// Seed play counts from existing play events. Past completions stay unknown.
+    private func backfillListenStatsIfNeeded() {
+        backfillListenStatsIfNeeded(for: ownerKey)
+    }
+
+    private func backfillListenStatsIfNeeded(for key: String) {
+        let flag = "ytlite.library.listenStatsBackfill.v1.\(key)"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        let events = (try? modelContext.fetch(
+            FetchDescriptor<PlaybackHistoryItem>(predicate: #Predicate { $0.ownerKey == key })
+        )) ?? []
+        var counts: [String: Int] = [:]
+        var latest: [String: Date] = [:]
+        for event in events {
+            counts[event.trackId, default: 0] += 1
+            if let current = latest[event.trackId] {
+                if event.playedAt > current { latest[event.trackId] = event.playedAt }
+            } else {
+                latest[event.trackId] = event.playedAt
+            }
+        }
+        let lastPlayed = (try? modelContext.fetch(
+            FetchDescriptor<UserTrackLastPlayed>(predicate: #Predicate { $0.ownerKey == key })
+        )) ?? []
+        for row in lastPlayed {
+            if counts[row.trackId] == nil {
+                counts[row.trackId] = 1
+            }
+            if let current = latest[row.trackId] {
+                if row.lastPlayedAt > current { latest[row.trackId] = row.lastPlayedAt }
+            } else {
+                latest[row.trackId] = row.lastPlayedAt
+            }
+        }
+        let tracksById = Dictionary(
+            uniqueKeysWithValues: tracks(ids: Array(counts.keys)).map { ($0.trackId, $0) }
+        )
+        for (trackId, count) in counts {
+            var descriptor = FetchDescriptor<UserTrackListenStats>(
+                predicate: #Predicate { $0.ownerKey == key && $0.trackId == trackId }
+            )
+            descriptor.fetchLimit = 1
+            let row: UserTrackListenStats
+            if let existing = try? modelContext.fetch(descriptor).first {
+                row = existing
+            } else {
+                row = UserTrackListenStats(ownerKey: key, trackId: trackId, lastPlayedAt: latest[trackId] ?? .now)
+                modelContext.insert(row)
+            }
+            if row.playCount == 0 {
+                row.playCount = count
+            }
+            if let playedAt = latest[trackId] {
+                row.lastPlayedAt = playedAt
+            }
+            if let source = tracksById[trackId]?.sourceKind, !source.isEmpty {
+                row.sourceKind = source
+            } else if LocalTrackID.isLocal(trackId) {
+                row.sourceKind = ImportSourceKind.local.rawValue
+            }
+        }
+        save()
+        UserDefaults.standard.set(true, forKey: flag)
+    }
+
     /// Drop History songs past `historyLimit`, oldest first.
     func trimHistoryIfNeeded(persist: Bool = true) {
         let key = ownerKey
@@ -2311,6 +2504,11 @@ final class LibraryStore {
             FetchDescriptor<UserTrackLastPlayed>(predicate: #Predicate { $0.ownerKey == key })
         )) ?? []
         for row in lastPlayed { modelContext.delete(row) }
+
+        let listenStats = (try? modelContext.fetch(
+            FetchDescriptor<UserTrackListenStats>(predicate: #Predicate { $0.ownerKey == key })
+        )) ?? []
+        for row in listenStats { modelContext.delete(row) }
 
         let metadata = (try? modelContext.fetch(
             FetchDescriptor<UserTrackMetadata>(predicate: #Predicate { $0.ownerKey == key })
